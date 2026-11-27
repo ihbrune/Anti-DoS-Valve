@@ -40,10 +40,10 @@
                 <div>
                     <label for="diag-ua"
                         style="display: block; font-size: 12px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">
-                        User-Agent (Full Header or Substring)
+                        User-Agent (Full Header, Reduced Summary, Substring, or Hash)
                     </label>
                     <input id="diag-ua" type="text" name="ua" th:value="${diagUa}"
-                        placeholder="e.g. CustomClient/2.0 or Headless"
+                        placeholder="e.g. Windows/10 (Chrome/149.0), CustomClient/2.0, or 0x98af6905"
                         style="width: 100%; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); background: var(--bg-input, var(--bg-primary)); color: var(--text-primary); font-size: 13px;">
                 </div>
 
@@ -191,8 +191,8 @@
                 <div class="stat-card">
                     <div class="stat-label">3. Dynamic CIDR &amp; UA Rules</div>
                     <div style="font-size: 12px; color: var(--text-secondary); margin-top: 6px; line-height: 1.45;">
-                        Checks overlapping active/historical CIDR rules, User-Agent hash signatures, context bypasses
-                        (Auth / Returning / Private IP), and audit history.
+                        Checks overlapping active/historical CIDR rules, resolves reduced User-Agent log summaries into
+                        full header candidates &amp; 32-bit hashes, evaluates context bypasses, and inspects audit history.
                     </div>
                 </div>
                 <div class="stat-card">
@@ -256,6 +256,10 @@
                     <span th:if="${diagnosisReport.formattedHexUaHash32() != null}" class="badge badge-purple">
                         UA Hash32: <span style="font-family: monospace; margin-left: 4px;"
                             th:text="${diagnosisReport.formattedHexUaHash32()}">0x1234abcd</span>
+                    </span>
+                    <span th:if="${diagnosisReport.openUaExpansion()}" class="badge badge-purple"
+                        th:text="${'Open UA Match: ' + diagnosisReport.resolvedUaCandidates().size() + ' candidate(s)'}">
+                        Open UA Match
                     </span>
                     <span th:if="${diagnosisReport.assumeAuthenticated()}" class="badge badge-success">
                         Context: Authenticated
@@ -453,6 +457,60 @@
                     </div>
                 </div>
 
+                <!-- Resolved Full User-Agent Candidates (Two-Stage Open Lookup) -->
+                <div th:if="${diagnosisReport.openUaExpansion() and !diagnosisReport.resolvedUaCandidates().isEmpty()}"
+                    style="margin-bottom: 16px;">
+                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">
+                        Resolved Full User-Agent Candidates
+                        <span class="badge badge-purple"
+                            th:text="${diagnosisReport.resolvedUaCandidates().size()}">0</span>
+                    </div>
+                    <div class="table-responsive">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Hash32</th>
+                                    <th>Family</th>
+                                    <th>Resolved Full User-Agent</th>
+                                    <th>Matched In</th>
+                                    <th>Narrow Lookup</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr th:each="cand : ${diagnosisReport.resolvedUaCandidates()}">
+                                    <td style="font-family: monospace; white-space: nowrap;">
+                                        <span th:text="${cand.hexHash32()}">0x1234</span>
+                                        <div style="font-size: 10px; color: var(--text-muted);"
+                                            th:text="'UA:' + ${cand.uaHash32()}">UA:123456</div>
+                                    </td>
+                                    <td style="font-size: 12px;" th:text="${cand.browserFamily()}">CHROME_DESKTOP</td>
+                                    <td style="font-family: monospace; font-size: 12px; max-width: 420px; word-break: break-word;"
+                                        th:text="${cand.rawUserAgent()}">Mozilla/5.0 ...</td>
+                                    <td style="font-size: 11px;">
+                                        <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                                            <span th:each="src : ${cand.sources()}" class="badge"
+                                                th:classappend="${src == 'Mitigation Rule' and cand.hasActiveOrWindowRule() ? 'badge-danger' : 'badge-secondary'}"
+                                                th:text="${src}">UA Memory</span>
+                                        </div>
+                                        <div th:if="${cand.last24hRequests() > 0}"
+                                            style="color: var(--text-muted); margin-top: 2px;"
+                                            th:text="${#numbers.formatInteger(cand.last24hRequests(), 1, 'COMMA')} + ' req / 24h'">
+                                            0 req / 24h</div>
+                                    </td>
+                                    <td>
+                                        <button type="button" class="btn"
+                                            style="font-size: 11px; padding: 3px 8px; white-space: nowrap;"
+                                            th:attr="data-exact-ua=${cand.rawUserAgent()}"
+                                            onclick="const inp = document.getElementById('diag-ua'); if (inp) { inp.value = this.getAttribute('data-exact-ua'); document.getElementById('block-diagnosis-form').requestSubmit(); }">
+                                            <span>&#x1F3AF;</span> Diagnose Exact UA
+                                        </button>
+                                    </td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
                 <!-- Dynamic UA Rules -->
                 <div th:if="${!diagnosisReport.dynamicUaMatches().isEmpty()}" style="margin-bottom: 16px;">
                     <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">Matching Dynamic User-Agent
@@ -480,8 +538,17 @@
                                     <td>
                                         <span th:if="${u.exactHashMatch()}" class="badge badge-danger">Exact
                                             Hash32</span>
-                                        <span th:if="${!u.exactHashMatch()}" class="badge badge-warning">Substring
-                                            Match</span>
+                                        <span th:if="${!u.exactHashMatch()}" class="badge badge-warning"
+                                            th:text="${u.matchBadgeLabel()}">Substring Match</span>
+                                        <div th:if="${!u.exactHashMatch() and u.rule().rawUserAgent() != null and !u.rule().rawUserAgent().isBlank()}"
+                                            style="margin-top: 4px;">
+                                            <button type="button" class="btn"
+                                                style="font-size: 10px; padding: 2px 6px; white-space: nowrap;"
+                                                th:attr="data-exact-ua=${u.rule().rawUserAgent()}"
+                                                onclick="const inp = document.getElementById('diag-ua'); if (inp) { inp.value = this.getAttribute('data-exact-ua'); document.getElementById('block-diagnosis-form').requestSubmit(); }">
+                                                <span>&#x1F3AF;</span> Diagnose Exact UA
+                                            </button>
+                                        </div>
                                     </td>
                                     <td style="font-size: 12px; max-width: 340px; word-break: break-word;">
                                         <strong th:text="${u.rule().browserFamily()}">CUSTOM</strong><br>

@@ -3,7 +3,10 @@ package org.henbru.antidos.collector.storage;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.henbru.antidos.collector.model.MitigationUaRule;
@@ -251,6 +254,41 @@ public class MitigationUaRuleRepository {
 		return jdbcTemplate.query(
 				"SELECT * FROM mitigation_ua_rules WHERE user_agent_hash = ? ORDER BY created_at DESC, id DESC",
 				ROW_MAPPER, sha);
+	}
+
+	public List<MitigationUaRule> findRulesByUaHashes32(Collection<Integer> uaHashes32, int limit) {
+		if (uaHashes32 == null || uaHashes32.isEmpty()) {
+			return List.of();
+		}
+		List<Integer> distinct = uaHashes32.stream()
+				.filter(Objects::nonNull)
+				.distinct()
+				.limit(100)
+				.toList();
+		if (distinct.isEmpty()) {
+			return List.of();
+		}
+		String placeholders = String.join(",", Collections.nCopies(distinct.size(), "?"));
+		String sql = "SELECT * FROM mitigation_ua_rules WHERE ua_hash_32 IN (" + placeholders + ") "
+				+ "ORDER BY updated_at DESC, id DESC LIMIT ?";
+		List<Object> params = new ArrayList<>(distinct);
+		params.add(Math.max(1, limit));
+		return jdbcTemplate.query(sql, ROW_MAPPER, params.toArray());
+	}
+
+	public List<MitigationUaRule> searchRulesByAnchorGroups(List<List<String>> anchorDisjunctions, int limit) {
+		if (anchorDisjunctions == null || anchorDisjunctions.isEmpty()) {
+			return List.of();
+		}
+		StringBuilder where = new StringBuilder();
+		List<Object> params = new ArrayList<>();
+		if (!UserAgentMemoryRepository.appendAnchorDisjunctions(where, params, "raw_user_agent", anchorDisjunctions)) {
+			return List.of();
+		}
+		String sql = "SELECT * FROM mitigation_ua_rules WHERE " + where
+				+ " ORDER BY updated_at DESC, id DESC LIMIT ?";
+		params.add(Math.max(1, limit));
+		return jdbcTemplate.query(sql, ROW_MAPPER, params.toArray());
 	}
 
 	public record UaDeterrenceUpdate(

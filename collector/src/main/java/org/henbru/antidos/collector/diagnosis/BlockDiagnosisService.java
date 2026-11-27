@@ -7,20 +7,26 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
+import java.util.stream.Collectors;
 
+import org.henbru.antidos.collector.aggregation.UserAgentClassifier;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.DynamicCidrMatch;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.DynamicUaMatch;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.Finding;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.NetworkContext;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.ObservedEventMatch;
+import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.ResolvedUaCandidate;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.ValvePipelineEvaluation;
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.VerdictLevel;
 import org.henbru.antidos.collector.enrichment.IntelRegistry;
@@ -149,7 +155,6 @@ public class BlockDiagnosisService {
 		}
 
 		String normalizedUrlPath = normalizeUrlToPath(rawUrl, transparencyNotes);
-		Integer computedUaHash32 = rawUa != null ? UserAgentMemoryRepository.computeUaHash32(rawUa) : null;
 
 		List<MonitoredValve> activeValves = filterValves(
 				monitoredValveRepository.findAllActive(),
@@ -179,6 +184,25 @@ public class BlockDiagnosisService {
 		List<MitigationAuditEntry> auditWindow = mitigationRuleRepository.findAuditEntriesInWindow(
 				windowStart, windowEnd, MAX_RULE_SCAN_LIMIT);
 
+		// Stage 0: Open User-Agent Candidate Resolution (for reduced summaries, substrings, or explicit hashes)
+		UaResolutionContext uaContext = resolveUserAgentContext(
+				rawUa,
+				request.serverIds(),
+				request.valveNames(),
+				auditWindow,
+				now,
+				windowStart,
+				windowEnd,
+				transparencyNotes);
+
+		String effectiveUaQuery = uaContext != null ? uaContext.cleanedQuery() : null;
+		Integer computedUaHash32 = uaContext != null ? uaContext.computedUaHash32() : null;
+		boolean openUaExpansion = uaContext != null && uaContext.openUaExpansion();
+		List<ResolvedUaCandidate> resolvedUaCandidates = uaContext != null
+				? uaContext.resolvedCandidates()
+				: List.of();
+		Set<Integer> targetUaHashes32 = uaContext != null ? uaContext.targetHashes32() : Set.of();
+
 		List<DynamicCidrMatch> dynamicCidrMatches = evaluateDynamicCidrRules(
 				ipInfo,
 				internalValveEvals,
@@ -187,12 +211,11 @@ public class BlockDiagnosisService {
 				windowEnd);
 
 		List<MitigationAuditEntry> relatedAuditEntries = filterRelatedAuditEntries(
-				auditWindow, ipInfo, rawUa, computedUaHash32);
+				auditWindow, ipInfo, uaContext);
 
 		// Stage 4: Dynamic User-Agent Rules & UA Memory
 		List<DynamicUaMatch> dynamicUaMatches = evaluateDynamicUaRules(
-				rawUa,
-				computedUaHash32,
+				uaContext,
 				internalValveEvals,
 				ipInfo != null,
 				request.assumeAuthenticated(),
@@ -201,20 +224,33 @@ public class BlockDiagnosisService {
 				windowStart,
 				windowEnd);
 
-		List<UserAgentProfile> matchedUaProfiles = rawUa != null
-				? lookupUaProfiles(rawUa)
+		List<UserAgentProfile> matchedUaProfiles = uaContext != null
+				? lookupUaProfiles(uaContext)
 				: List.of();
 
 		// Stage 5: Observed Events & Historical Rollups
-		List<ClientEvent> rawEvents = clientEventRepository.findEventsForDiagnosis(
+		List<ClientEvent> rawEvents = new ArrayList<>(clientEventRepository.findEventsForDiagnosis(
 				request.serverIds(),
 				request.valveNames(),
 				windowStart,
 				windowEnd,
 				strippedIp,
-				rawUa,
+				effectiveUaQuery,
+				uaContext != null ? uaContext.parsedQuery().sqlAnchorDisjunctions() : List.of(),
+				targetUaHashes32,
 				normalizedUrlPath,
-				MAX_EVENT_SCAN_LIMIT);
+				MAX_EVENT_SCAN_LIMIT));
+
+		if (strippedIp != null && !targetUaHashes32.isEmpty()) {
+			List<ClientEvent> syntheticUaEvents = clientEventRepository.findSyntheticUaEventsForDiagnosis(
+					request.serverIds(),
+					request.valveNames(),
+					windowStart,
+					windowEnd,
+					targetUaHashes32,
+					MAX_EVENT_SCAN_LIMIT);
+			mergeDistinctEvents(rawEvents, syntheticUaEvents);
+		}
 
 		// Re-filter subnet queries carefully so concrete IP queries match both exact IP and overlapping /24 or /64 CIDRs,
 		// and also fall back to client_subnet_rollups when detailed slot retention aged out.
@@ -224,7 +260,7 @@ public class BlockDiagnosisService {
 				rawEvents,
 				strippedIp,
 				ipInfo,
-				rawUa,
+				uaContext,
 				normalizedUrlPath,
 				blockedOrMarkedEvents,
 				activeEvents);
@@ -253,7 +289,7 @@ public class BlockDiagnosisService {
 		if (blockedOrMarkedEvents.isEmpty() && activeEvents.isEmpty() && !matchedRollups.isEmpty()) {
 			transparencyNotes.add("Detailed slot events for this time window have likely been purged by collector retention, while hourly subnet rollups remain available.");
 		}
-		if (rawUa != null && !dynamicUaMatches.isEmpty() && rawIp == null) {
+		if (effectiveUaQuery != null && !dynamicUaMatches.isEmpty() && rawIp == null) {
 			transparencyNotes.add("No IP address was provided, so IP-based dynamic mitigation bypasses (alwaysAllowedIPs, mitigationBypassPrivateIPs, mitigationBypassIPs) could not be evaluated.");
 		}
 		if (request.assumeReturningVisitor()) {
@@ -267,7 +303,10 @@ public class BlockDiagnosisService {
 		List<Finding> findings = buildFindings(
 				strippedIp,
 				ipInfo,
-				rawUa,
+				effectiveUaQuery,
+				computedUaHash32,
+				openUaExpansion,
+				resolvedUaCandidates,
 				normalizedUrlPath,
 				networkContext,
 				internalValveEvals,
@@ -281,6 +320,7 @@ public class BlockDiagnosisService {
 				subnetCollateralDetected);
 
 		VerdictResolution verdict = resolveVerdict(
+				openUaExpansion,
 				internalValveEvals,
 				dynamicCidrMatches,
 				dynamicUaMatches,
@@ -294,7 +334,7 @@ public class BlockDiagnosisService {
 		List<String> recommendedSteps = buildRecommendedSteps(
 				verdict.level(),
 				strippedIp,
-				rawUa,
+				effectiveUaQuery,
 				networkContext,
 				dynamicCidrMatches,
 				dynamicUaMatches,
@@ -311,8 +351,10 @@ public class BlockDiagnosisService {
 				request.referenceTime(),
 				strippedIp,
 				normalizedUrlPath,
-				rawUa,
+				effectiveUaQuery,
 				computedUaHash32,
+				openUaExpansion,
+				Collections.unmodifiableList(resolvedUaCandidates),
 				request.assumeAuthenticated(),
 				request.assumeReturningVisitor(),
 				networkContext,
@@ -659,9 +701,282 @@ public class BlockDiagnosisService {
 		return matches;
 	}
 
-	private List<DynamicUaMatch> evaluateDynamicUaRules(
+	private UaResolutionContext resolveUserAgentContext(
 			String rawUa,
-			Integer computedUaHash32,
+			List<String> serverIds,
+			List<String> valveNames,
+			List<MitigationAuditEntry> auditWindow,
+			Instant now,
+			Instant windowStart,
+			Instant windowEnd,
+			List<String> transparencyNotes) {
+		if (rawUa == null || rawUa.isBlank()) {
+			return null;
+		}
+		UserAgentQueryMatcher.ParsedUaQuery parsed = UserAgentQueryMatcher.parse(rawUa);
+		String cleaned = parsed.cleanedQuery();
+
+		Map<Long, MitigationUaRule> allCandidateRules = new LinkedHashMap<>();
+		for (MitigationUaRule r : mitigationUaRuleRepository.findRulesOverlappingWindow(
+				windowStart, windowEnd, MAX_RULE_SCAN_LIMIT)) {
+			allCandidateRules.putIfAbsent(r.id(), r);
+		}
+		for (MitigationUaRule r : mitigationUaRuleRepository.findActiveRules(now)) {
+			allCandidateRules.putIfAbsent(r.id(), r);
+		}
+		if (!parsed.sqlAnchorDisjunctions().isEmpty()) {
+			for (MitigationUaRule r : mitigationUaRuleRepository.searchRulesByAnchorGroups(
+					parsed.sqlAnchorDisjunctions(), 200)) {
+				allCandidateRules.putIfAbsent(r.id(), r);
+			}
+		}
+		if (parsed.explicitHash32().isPresent()) {
+			for (MitigationUaRule r : mitigationUaRuleRepository.findRulesByUaHashes32(
+					List.of(parsed.explicitHash32().getAsInt()), 50)) {
+				allCandidateRules.putIfAbsent(r.id(), r);
+			}
+		}
+
+		Map<Long, UserAgentProfile> allCandidateProfiles = new LinkedHashMap<>();
+		if (!parsed.emptyUaSentinel()) {
+			userAgentMemoryRepository.findByRawUserAgent(cleaned)
+					.ifPresent(p -> allCandidateProfiles.putIfAbsent(p.id(), p));
+			for (UserAgentProfile p : userAgentMemoryRepository.searchProfilesBySubstring(cleaned, MAX_UA_PROFILE_LIMIT)) {
+				allCandidateProfiles.putIfAbsent(p.id(), p);
+			}
+		}
+		if (!parsed.sqlAnchorDisjunctions().isEmpty()) {
+			for (UserAgentProfile p : userAgentMemoryRepository.searchProfilesByAnchorGroups(
+					parsed.sqlAnchorDisjunctions(), 250)) {
+				allCandidateProfiles.putIfAbsent(p.id(), p);
+			}
+		}
+		if (parsed.explicitHash32().isPresent()) {
+			for (UserAgentProfile p : userAgentMemoryRepository.findByUaHashes32(
+					List.of(parsed.explicitHash32().getAsInt()), 50)) {
+				allCandidateProfiles.putIfAbsent(p.id(), p);
+			}
+		}
+
+		List<String> eventSampleUas = !parsed.sqlAnchorDisjunctions().isEmpty()
+				? clientEventRepository.findDistinctSampleUserAgentsForDiagnosis(
+						serverIds, valveNames, windowStart, windowEnd, parsed.sqlAnchorDisjunctions(), 200)
+				: List.of();
+
+		Map<String, CandidateAccumulator> candidates = new LinkedHashMap<>();
+
+		for (MitigationUaRule rule : allCandidateRules.values()) {
+			String ruleUa = rule.rawUserAgent() != null ? rule.rawUserAgent().trim() : "";
+			boolean hashMatch = parsed.explicitHash32().isPresent()
+					&& rule.uaHash32() == parsed.explicitHash32().getAsInt();
+			boolean emptyMatch = parsed.emptyUaSentinel()
+					&& (rule.uaHash32() == 0 || ruleUa.isEmpty() || "<EMPTY>".equalsIgnoreCase(ruleUa));
+			if (hashMatch || emptyMatch || UserAgentQueryMatcher.matchesCandidate(parsed, ruleUa)) {
+				CandidateAccumulator acc = candidates.computeIfAbsent(ruleUa,
+						k -> new CandidateAccumulator(ruleUa, rule.uaHash32()));
+				acc.sources.add("Mitigation Rule");
+				if (rule.browserFamily() != null && !rule.browserFamily().isBlank()) {
+					acc.browserFamily = rule.browserFamily();
+				}
+				if (rule.isActiveAt(now) || overlapsTimeWindow(
+						rule.createdAt(), rule.expiresAt(), rule.revokedAt(), windowStart, windowEnd)) {
+					acc.hasActiveOrWindowRule = true;
+				}
+			}
+		}
+
+		for (UserAgentProfile profile : allCandidateProfiles.values()) {
+			String profUa = profile.rawUserAgent() != null ? profile.rawUserAgent().trim() : "";
+			boolean hashMatch = parsed.explicitHash32().isPresent()
+					&& profile.uaHash32() == parsed.explicitHash32().getAsInt();
+			if (hashMatch || UserAgentQueryMatcher.matchesCandidate(parsed, profUa)) {
+				CandidateAccumulator acc = candidates.computeIfAbsent(profUa,
+						k -> new CandidateAccumulator(profUa, profile.uaHash32()));
+				acc.sources.add("UA Memory");
+				if (acc.browserFamily == null && profile.browserFamily() != null) {
+					acc.browserFamily = profile.browserFamily().name();
+				}
+				acc.last24hRequests = Math.max(acc.last24hRequests, profile.last24hRequests());
+			}
+		}
+
+		for (String sampleUa : eventSampleUas) {
+			if (sampleUa == null) {
+				continue;
+			}
+			String trimmed = sampleUa.trim();
+			if (UserAgentQueryMatcher.matchesCandidate(parsed, trimmed)) {
+				CandidateAccumulator acc = candidates.computeIfAbsent(trimmed,
+						k -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
+				acc.sources.add("Slot Telemetry");
+				if (acc.browserFamily == null) {
+					acc.browserFamily = UserAgentClassifier.classify(trimmed).name();
+				}
+			}
+		}
+
+		if (auditWindow != null) {
+			for (MitigationAuditEntry entry : auditWindow) {
+				if (!entry.isUserAgentTarget()) {
+					continue;
+				}
+				String auditUa = entry.getRawUserAgent();
+				if (auditUa != null && UserAgentQueryMatcher.matchesCandidate(parsed, auditUa)) {
+					String trimmed = auditUa.trim();
+					CandidateAccumulator acc = candidates.computeIfAbsent(trimmed,
+							k -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
+					acc.sources.add("Audit Log");
+					if (acc.browserFamily == null) {
+						acc.browserFamily = UserAgentClassifier.classify(trimmed).name();
+					}
+				}
+			}
+		}
+
+		// Cross-resolve by uaHash32 so candidates discovered in telemetry/UA memory pull in rules and vice versa
+		Set<Integer> discoveredHashes = new LinkedHashSet<>();
+		if (parsed.explicitHash32().isPresent()) {
+			discoveredHashes.add(parsed.explicitHash32().getAsInt());
+		} else if (parsed.emptyUaSentinel()) {
+			discoveredHashes.add(0);
+		}
+		for (CandidateAccumulator acc : candidates.values()) {
+			discoveredHashes.add(acc.uaHash32);
+		}
+
+		if (!discoveredHashes.isEmpty()) {
+			for (MitigationUaRule rule : mitigationUaRuleRepository.findRulesByUaHashes32(
+					discoveredHashes, MAX_RULE_SCAN_LIMIT)) {
+				allCandidateRules.putIfAbsent(rule.id(), rule);
+				String ruleUa = rule.rawUserAgent() != null ? rule.rawUserAgent().trim() : "";
+				CandidateAccumulator acc = candidates.get(ruleUa);
+				if (acc == null) {
+					for (CandidateAccumulator existing : candidates.values()) {
+						if (existing.uaHash32 == rule.uaHash32()) {
+							acc = existing;
+							break;
+						}
+					}
+				}
+				if (acc != null) {
+					acc.sources.add("Mitigation Rule");
+					if (rule.browserFamily() != null && !rule.browserFamily().isBlank()) {
+						acc.browserFamily = rule.browserFamily();
+					}
+					if (rule.isActiveAt(now) || overlapsTimeWindow(
+							rule.createdAt(), rule.expiresAt(), rule.revokedAt(), windowStart, windowEnd)) {
+						acc.hasActiveOrWindowRule = true;
+					}
+				}
+			}
+			for (UserAgentProfile profile : userAgentMemoryRepository.findByUaHashes32(discoveredHashes, 50)) {
+				allCandidateProfiles.putIfAbsent(profile.id(), profile);
+				String profUa = profile.rawUserAgent() != null ? profile.rawUserAgent().trim() : "";
+				CandidateAccumulator acc = candidates.get(profUa);
+				if (acc != null) {
+					acc.sources.add("UA Memory");
+					if (acc.browserFamily == null && profile.browserFamily() != null) {
+						acc.browserFamily = profile.browserFamily().name();
+					}
+					acc.last24hRequests = Math.max(acc.last24hRequests, profile.last24hRequests());
+				}
+			}
+		}
+
+		List<ResolvedUaCandidate> sortedCandidates = candidates.values().stream()
+				.map(acc -> new ResolvedUaCandidate(
+						acc.rawUserAgent,
+						acc.uaHash32,
+						acc.browserFamily != null ? acc.browserFamily : UserAgentClassifier.classify(acc.rawUserAgent).name(),
+						List.copyOf(acc.sources),
+						acc.hasActiveOrWindowRule,
+						acc.last24hRequests))
+				.sorted(Comparator
+						.comparing(ResolvedUaCandidate::hasActiveOrWindowRule).reversed()
+						.thenComparing(Comparator.comparingLong(ResolvedUaCandidate::last24hRequests).reversed())
+						.thenComparing(ResolvedUaCandidate::rawUserAgent))
+				.toList();
+
+		boolean exactUaInput = parsed.emptyUaSentinel()
+				|| parsed.explicitHash32().isPresent()
+				|| (!UserAgentQueryMatcher.looksLikeReducedSummary(cleaned)
+						&& (candidates.containsKey(cleaned) || candidates.isEmpty()));
+		boolean openUaExpansion = !exactUaInput;
+
+		Integer computedUaHash32;
+		if (parsed.emptyUaSentinel()) {
+			computedUaHash32 = 0;
+		} else if (parsed.explicitHash32().isPresent()) {
+			computedUaHash32 = parsed.explicitHash32().getAsInt();
+		} else if (exactUaInput) {
+			computedUaHash32 = UserAgentMemoryRepository.computeUaHash32(cleaned);
+		} else {
+			computedUaHash32 = null;
+		}
+
+		Set<Integer> targetHashes32 = new LinkedHashSet<>();
+		if (computedUaHash32 != null) {
+			targetHashes32.add(computedUaHash32);
+		}
+		for (ResolvedUaCandidate c : sortedCandidates) {
+			if (targetHashes32.size() >= 50) {
+				break;
+			}
+			targetHashes32.add(c.uaHash32());
+		}
+
+		List<ResolvedUaCandidate> displayCandidates = sortedCandidates.size() > 25
+				? sortedCandidates.subList(0, 25)
+				: sortedCandidates;
+
+		if (openUaExpansion) {
+			if (!displayCandidates.isEmpty()) {
+				transparencyNotes.add("User-Agent query '" + cleaned
+						+ "' was expanded via two-stage resolution to " + sortedCandidates.size()
+						+ " matching full User-Agent candidate(s) and " + targetHashes32.size()
+						+ " distinct 32-bit hash(es). Verdict is rated POSSIBLE_BLOCK until narrowed to a single exact User-Agent.");
+			} else {
+				transparencyNotes.add("User-Agent query '" + cleaned
+						+ "' appears to be a reduced/condensed log summary, but no matching full User-Agent header was found in UA Memory, UA mitigation rules, or observed telemetry within this window.");
+			}
+		}
+
+		return new UaResolutionContext(
+				cleaned,
+				parsed,
+				exactUaInput,
+				openUaExpansion,
+				computedUaHash32,
+				Collections.unmodifiableSet(targetHashes32),
+				Collections.unmodifiableList(displayCandidates),
+				allCandidateRules,
+				allCandidateProfiles);
+	}
+
+	private static void mergeDistinctEvents(List<ClientEvent> target, List<ClientEvent> additional) {
+		if (additional == null || additional.isEmpty()) {
+			return;
+		}
+		Set<String> seenKeys = new LinkedHashSet<>();
+		for (ClientEvent ev : target) {
+			seenKeys.add(eventIdentityKey(ev));
+		}
+		for (ClientEvent ev : additional) {
+			if (seenKeys.add(eventIdentityKey(ev))) {
+				target.add(ev);
+			}
+		}
+	}
+
+	private static String eventIdentityKey(ClientEvent ev) {
+		if (ev.id() != null) {
+			return "ID:" + ev.id();
+		}
+		return ev.serverId() + "|" + ev.valveName() + "|" + ev.slotKey() + "|" + ev.clientKey();
+	}
+
+	private List<DynamicUaMatch> evaluateDynamicUaRules(
+			UaResolutionContext uaContext,
 			List<ValveEvaluationInternal> valveEvals,
 			boolean hasIpInput,
 			boolean assumeAuthenticated,
@@ -669,41 +984,54 @@ public class BlockDiagnosisService {
 			Instant now,
 			Instant windowStart,
 			Instant windowEnd) {
-		if (rawUa == null || rawUa.isBlank()) {
+		if (uaContext == null || uaContext.cleanedQuery() == null) {
 			return List.of();
 		}
-		boolean isEmptyUaSearch = "<EMPTY>".equalsIgnoreCase(rawUa.trim());
-
-		Map<Long, MitigationUaRule> candidates = new LinkedHashMap<>();
-		for (MitigationUaRule r : mitigationUaRuleRepository.findRulesOverlappingWindow(
-				windowStart, windowEnd, MAX_RULE_SCAN_LIMIT)) {
-			candidates.putIfAbsent(r.id(), r);
+		UserAgentQueryMatcher.ParsedUaQuery parsed = uaContext.parsedQuery();
+		String cleanedUa = uaContext.cleanedQuery();
+		if (!parsed.emptyUaSentinel() && cleanedUa.isBlank()) {
+			return List.of();
 		}
-		for (MitigationUaRule r : mitigationUaRuleRepository.findActiveRules(now)) {
-			candidates.putIfAbsent(r.id(), r);
-		}
+		String uaLower = cleanedUa.toLowerCase(Locale.ROOT);
+		Integer computedUaHash32 = uaContext.computedUaHash32();
 
-		String uaLower = rawUa.toLowerCase(Locale.ROOT);
 		List<DynamicUaMatch> matches = new ArrayList<>();
-		for (MitigationUaRule rule : candidates.values()) {
-			boolean isRuleEmptyUa = rule.uaHash32() == 0 || (rule.rawUserAgent() == null || rule.rawUserAgent().isBlank() || "<EMPTY>".equalsIgnoreCase(rule.rawUserAgent().trim()));
+		for (MitigationUaRule rule : uaContext.candidateRulesById().values()) {
+			boolean isRuleEmptyUa = rule.uaHash32() == 0
+					|| rule.rawUserAgent() == null
+					|| rule.rawUserAgent().isBlank()
+					|| "<EMPTY>".equalsIgnoreCase(rule.rawUserAgent().trim());
+
 			boolean exactHashMatch;
-			if (isEmptyUaSearch) {
+			if (parsed.emptyUaSentinel()) {
 				exactHashMatch = isRuleEmptyUa;
-			} else {
+			} else if (parsed.explicitHash32().isPresent()) {
+				exactHashMatch = rule.uaHash32() == parsed.explicitHash32().getAsInt();
+			} else if (uaContext.exactUaInput()) {
 				exactHashMatch = computedUaHash32 != null
 						&& rule.uaHash32() == computedUaHash32
 						&& rule.rawUserAgent() != null
-						&& rule.rawUserAgent().equals(rawUa);
+						&& rule.rawUserAgent().equals(cleanedUa);
+			} else {
+				exactHashMatch = false;
 			}
-			boolean partialMatch = false;
-			if (!exactHashMatch && !isEmptyUaSearch && rule.rawUserAgent() != null) {
-				String ruleLower = rule.rawUserAgent().toLowerCase(Locale.ROOT);
-				if (!ruleLower.isBlank() && !uaLower.isBlank()) {
-					partialMatch = ruleLower.contains(uaLower) || uaLower.contains(ruleLower);
+
+			String matchType = null;
+			if (exactHashMatch) {
+				matchType = "EXACT_HASH";
+			} else if (uaContext.targetHashes32().contains(rule.uaHash32())) {
+				matchType = "RESOLVED_CANDIDATE";
+			} else if (!parsed.emptyUaSentinel() && !parsed.explicitHash32().isPresent() && rule.rawUserAgent() != null) {
+				boolean candidateMatch = UserAgentQueryMatcher.matchesCandidate(parsed, rule.rawUserAgent());
+				boolean reverseSubstring = !parsed.reducedSummary()
+						&& !rule.rawUserAgent().isBlank()
+						&& uaLower.contains(rule.rawUserAgent().toLowerCase(Locale.ROOT));
+				if (candidateMatch || reverseSubstring) {
+					matchType = uaContext.openUaExpansion() ? "RESOLVED_CANDIDATE" : "SUBSTRING";
 				}
 			}
-			if (!exactHashMatch && !partialMatch) {
+
+			if (matchType == null) {
 				continue;
 			}
 
@@ -747,6 +1075,7 @@ public class BlockDiagnosisService {
 			matches.add(new DynamicUaMatch(
 					rule,
 					exactHashMatch,
+					matchType,
 					activeNow,
 					activeInWindow,
 					bypassedByContext,
@@ -758,13 +1087,15 @@ public class BlockDiagnosisService {
 	private List<MitigationAuditEntry> filterRelatedAuditEntries(
 			List<MitigationAuditEntry> auditWindow,
 			IpNetworkInfo ipInfo,
-			String rawUa,
-			Integer computedUaHash32) {
+			UaResolutionContext uaContext) {
 		if (auditWindow == null || auditWindow.isEmpty()) {
 			return List.of();
 		}
-		String hexHash = computedUaHash32 != null ? String.format("0x%08x", computedUaHash32) : null;
-		String uaLower = rawUa != null ? rawUa.toLowerCase(Locale.ROOT) : null;
+		UserAgentQueryMatcher.ParsedUaQuery parsed = uaContext != null ? uaContext.parsedQuery() : null;
+		String uaLower = (uaContext != null && uaContext.cleanedQuery() != null && !uaContext.cleanedQuery().isBlank())
+				? uaContext.cleanedQuery().toLowerCase(Locale.ROOT)
+				: null;
+		Set<Integer> targetHashes = uaContext != null ? uaContext.targetHashes32() : Set.of();
 
 		List<MitigationAuditEntry> matched = new ArrayList<>();
 		for (MitigationAuditEntry entry : auditWindow) {
@@ -773,12 +1104,29 @@ public class BlockDiagnosisService {
 				if (targetNet != null && ipIntervalsOverlap(ipInfo, targetNet)) {
 					matched.add(entry);
 				}
-			} else if (entry.isUserAgentTarget() && rawUa != null) {
+			} else if (entry.isUserAgentTarget() && parsed != null) {
 				String target = entry.cidr() != null ? entry.cidr().toLowerCase(Locale.ROOT) : "";
 				String details = entry.details() != null ? entry.details().toLowerCase(Locale.ROOT) : "";
-				boolean matchHash = hexHash != null && (target.contains(hexHash) || details.contains(hexHash));
-				boolean matchText = target.contains(uaLower) || details.contains(uaLower);
-				if (matchHash || matchText) {
+				boolean matchHash = false;
+				for (Integer h : targetHashes) {
+					if (h == null) {
+						continue;
+					}
+					String hex0x = String.format("0x%08x", h);
+					String uaHex = String.format("ua:%08x", h);
+					String uaDec = "ua:" + h;
+					if (target.contains(hex0x) || target.contains(uaHex) || target.contains(uaDec)
+							|| details.contains(hex0x) || details.contains(uaHex) || details.contains(uaDec)) {
+						matchHash = true;
+						break;
+					}
+				}
+				String extractedRawUa = entry.getRawUserAgent();
+				boolean matchCandidate = (extractedRawUa != null && UserAgentQueryMatcher.matchesCandidate(parsed, extractedRawUa))
+						|| UserAgentQueryMatcher.matchesCandidate(parsed, entry.details());
+				boolean matchText = uaLower != null && !parsed.reducedSummary()
+						&& (target.contains(uaLower) || details.contains(uaLower));
+				if (matchHash || matchCandidate || matchText) {
 					matched.add(entry);
 				}
 			}
@@ -786,12 +1134,17 @@ public class BlockDiagnosisService {
 		return matched;
 	}
 
-	private List<UserAgentProfile> lookupUaProfiles(String rawUa) {
+	private List<UserAgentProfile> lookupUaProfiles(UaResolutionContext uaContext) {
 		Map<Long, UserAgentProfile> deduped = new LinkedHashMap<>();
-		Optional<UserAgentProfile> exact = userAgentMemoryRepository.findByRawUserAgent(rawUa);
-		exact.ifPresent(p -> deduped.put(p.id(), p));
-		for (UserAgentProfile p : userAgentMemoryRepository.searchProfilesBySubstring(rawUa, MAX_UA_PROFILE_LIMIT)) {
-			deduped.putIfAbsent(p.id(), p);
+		UserAgentQueryMatcher.ParsedUaQuery parsed = uaContext.parsedQuery();
+		for (UserAgentProfile p : uaContext.candidateProfilesById().values()) {
+			boolean hashMatch = uaContext.targetHashes32().contains(p.uaHash32());
+			if (hashMatch || UserAgentQueryMatcher.matchesCandidate(parsed, p.rawUserAgent())) {
+				deduped.putIfAbsent(p.id(), p);
+				if (deduped.size() >= MAX_UA_PROFILE_LIMIT) {
+					break;
+				}
+			}
 		}
 		return new ArrayList<>(deduped.values());
 	}
@@ -800,7 +1153,7 @@ public class BlockDiagnosisService {
 			List<ClientEvent> rawEvents,
 			String normalizedIp,
 			IpNetworkInfo ipInfo,
-			String rawUa,
+			UaResolutionContext uaContext,
 			String normalizedUrlPath,
 			List<ObservedEventMatch> blockedOrMarkedEvents,
 			List<ObservedEventMatch> activeEvents) {
@@ -808,7 +1161,8 @@ public class BlockDiagnosisService {
 			return false;
 		}
 		boolean subnetCollateralDetected = false;
-		String uaLower = rawUa != null ? rawUa.toLowerCase(Locale.ROOT) : null;
+		UserAgentQueryMatcher.ParsedUaQuery parsedUa = uaContext != null ? uaContext.parsedQuery() : null;
+		Set<Integer> targetHashes = uaContext != null ? uaContext.targetHashes32() : Set.of();
 		String urlLower = normalizedUrlPath != null ? normalizedUrlPath.toLowerCase(Locale.ROOT) : null;
 
 		for (ClientEvent ev : rawEvents) {
@@ -816,9 +1170,13 @@ public class BlockDiagnosisService {
 			boolean collateralSubnet = false;
 			boolean isSyntheticUa = IpNetworkUtil.isSyntheticUaKey(ev.clientKey());
 			boolean isSyntheticGlobal = IpNetworkUtil.isSyntheticGlobalKey(ev.clientKey());
+			boolean syntheticUaMatched = isSyntheticUa && matchesSyntheticUaKey(ev.clientKey(), targetHashes);
+			boolean sampleUaMatches = syntheticUaMatched
+					|| (parsedUa != null && UserAgentQueryMatcher.matchesCandidate(parsedUa, ev.sampleUserAgent()));
+
 			if (ipInfo != null) {
 				if (isSyntheticUa) {
-					if (uaLower == null) {
+					if (!syntheticUaMatched) {
 						continue;
 					}
 				} else if (!isSyntheticGlobal) {
@@ -832,14 +1190,19 @@ public class BlockDiagnosisService {
 						exactIp = true;
 					}
 				}
+			} else if (parsedUa != null) {
+				if (isSyntheticUa) {
+					if (!syntheticUaMatched) {
+						continue;
+					}
+				} else if (!isSyntheticGlobal && !sampleUaMatches) {
+					continue;
+				}
 			}
 
 			boolean sampleUriMatches = urlLower != null
 					&& ev.sampleUri() != null
 					&& ev.sampleUri().toLowerCase(Locale.ROOT).contains(urlLower);
-			boolean sampleUaMatches = uaLower != null
-					&& ev.sampleUserAgent() != null
-					&& ev.sampleUserAgent().toLowerCase(Locale.ROOT).contains(uaLower);
 
 			ObservedEventMatch match = new ObservedEventMatch(
 					ev, exactIp, collateralSubnet, sampleUriMatches, sampleUaMatches);
@@ -855,10 +1218,32 @@ public class BlockDiagnosisService {
 		return subnetCollateralDetected;
 	}
 
+	private static boolean matchesSyntheticUaKey(String clientKey, Set<Integer> targetHashes) {
+		if (targetHashes == null || targetHashes.isEmpty() || !IpNetworkUtil.isSyntheticUaKey(clientKey)) {
+			return false;
+		}
+		String suffix = clientKey.trim().substring(3).trim();
+		try {
+			int hash = Integer.parseInt(suffix);
+			return targetHashes.contains(hash);
+		} catch (NumberFormatException ignored) {
+			try {
+				String hex = suffix.startsWith("0x") || suffix.startsWith("0X") ? suffix.substring(2) : suffix;
+				int hash = (int) Long.parseUnsignedLong(hex, 16);
+				return targetHashes.contains(hash);
+			} catch (NumberFormatException ignored2) {
+				return false;
+			}
+		}
+	}
+
 	private List<Finding> buildFindings(
 			String normalizedIp,
 			IpNetworkInfo ipInfo,
 			String rawUa,
+			Integer computedUaHash32,
+			boolean openUaExpansion,
+			List<ResolvedUaCandidate> resolvedUaCandidates,
 			String normalizedUrlPath,
 			NetworkContext networkContext,
 			List<ValveEvaluationInternal> valveEvals,
@@ -871,7 +1256,6 @@ public class BlockDiagnosisService {
 			List<ClientSubnetRollup> matchedRollups,
 			boolean subnetCollateralDetected) {
 		List<Finding> findings = new ArrayList<>();
-		Integer computedUaHash32 = rawUa != null ? UserAgentMemoryRepository.computeUaHash32(rawUa) : null;
 
 		// 1. Static Forbidden / Exempt Valves
 		for (ValveEvaluationInternal ve : valveEvals) {
@@ -922,7 +1306,8 @@ public class BlockDiagnosisService {
 					.count();
 
 			String eventsUrl = "/events" + (normalizedIp != null ? "?clientQuery=" + encodeUrl(normalizedIp)
-					: (computedUaHash32 != null ? "?clientQuery=" + encodeUrl("UA:" + computedUaHash32) : ""));
+					: (computedUaHash32 != null ? "?clientQuery=" + encodeUrl("UA:" + computedUaHash32)
+					: (!resolvedUaCandidates.isEmpty() ? "?clientQuery=" + encodeUrl("UA:" + resolvedUaCandidates.getFirst().uaHash32()) : "")));
 			if (exactBlockedCount > 0) {
 				findings.add(new Finding(
 						"BLOCKED",
@@ -936,10 +1321,12 @@ public class BlockDiagnosisService {
 			}
 			if (syntheticUaBlockedCount > 0) {
 				findings.add(new Finding(
-						"BLOCKED",
+						openUaExpansion ? "WARNING" : "BLOCKED",
 						"Observed Dynamic UA Block Events",
 						syntheticUaBlockedCount + " dynamic User-Agent block event(s) recorded in time window",
-						"The Valve reported explicit HTTP 429 block events recorded under dynamic User-Agent rule counter(s).",
+						openUaExpansion
+								? "The Valve reported HTTP 429 block events under dynamic User-Agent counter(s) matching candidate hashes resolved from your query. Click 'Diagnose Exact UA' on a candidate to confirm an exact full header match."
+								: "The Valve reported explicit HTTP 429 block events recorded under dynamic User-Agent rule counter(s).",
 						null,
 						null,
 						eventsUrl,
@@ -970,10 +1357,12 @@ public class BlockDiagnosisService {
 			}
 			if (exactBlockedCount == 0 && syntheticUaBlockedCount == 0 && uaMatchBlockedCount > 0 && ipInfo == null) {
 				findings.add(new Finding(
-						"BLOCKED",
+						openUaExpansion ? "WARNING" : "BLOCKED",
 						"Observed User-Agent Block Events",
 						uaMatchBlockedCount + " BLOCKED slot event(s) with matching User-Agent recorded in time window",
-						"The Valve reported blocked slot events matching this User-Agent string during the inspected window.",
+						openUaExpansion
+								? "The Valve reported blocked slot events matching a resolved full User-Agent candidate. Narrow the lookup with 'Diagnose Exact UA' to verify."
+								: "The Valve reported blocked slot events matching this User-Agent string during the inspected window.",
 						null,
 						null,
 						eventsUrl,
@@ -1022,16 +1411,41 @@ public class BlockDiagnosisService {
 			}
 		}
 
+		// 3b. Open UA Candidate Resolution summary
+		if (openUaExpansion && !resolvedUaCandidates.isEmpty()) {
+			boolean anyRuleCandidate = resolvedUaCandidates.stream().anyMatch(ResolvedUaCandidate::hasActiveOrWindowRule);
+			String hashSummary = resolvedUaCandidates.stream()
+					.limit(5)
+					.map(ResolvedUaCandidate::hexHash32)
+					.collect(Collectors.joining(", "));
+			if (resolvedUaCandidates.size() > 5) {
+				hashSummary += " ...";
+			}
+			findings.add(new Finding(
+					anyRuleCandidate ? "WARNING" : "INFO",
+					"Open UA Resolution",
+					resolvedUaCandidates.size() + " full User-Agent candidate(s) resolved for '" + rawUa + "'",
+					"Resolved hashes: " + hashSummary + ". Use 'Diagnose Exact UA' below to narrow down to a single User-Agent signature.",
+					null,
+					null,
+					null,
+					null));
+		}
+
 		// 4. Dynamic User-Agent Mitigation Rules
 		for (DynamicUaMatch match : dynamicUaMatches) {
 			MitigationUaRule r = match.rule();
 			String uaUrl = match.activeNow() ? "/mitigation?tab=useragents" : "/mitigation?tab=history";
+			String matchPrefix = match.exactHashMatch()
+					? "Exact User-Agent hash "
+					: ("RESOLVED_CANDIDATE".equals(match.matchType())
+							? "Resolved User-Agent candidate hash "
+							: "Partial User-Agent substring ");
 			if (!match.bypassedByContext()) {
 				findings.add(new Finding(
 						match.exactHashMatch() && match.activeInWindow() ? "BLOCKED" : "WARNING",
 						"Dynamic UA Block",
-						(match.exactHashMatch() ? "Exact User-Agent hash " : "Partial User-Agent substring ")
-								+ r.hexHash32() + " (" + r.status() + ")",
+						matchPrefix + r.hexHash32() + " (" + r.status() + ")",
 						"Browser family: " + r.browserFamily() + " | Source: " + r.source()
 								+ " | " + match.bypassExplanation()
 								+ " | Blocked hits: " + r.totalBlockedHits(),
@@ -1177,6 +1591,7 @@ public class BlockDiagnosisService {
 	}
 
 	private VerdictResolution resolveVerdict(
+			boolean openUaExpansion,
 			List<ValveEvaluationInternal> valveEvals,
 			List<DynamicCidrMatch> dynamicCidrMatches,
 			List<DynamicUaMatch> dynamicUaMatches,
@@ -1196,7 +1611,11 @@ public class BlockDiagnosisService {
 						&& !ve.authOutOfScope()
 						&& ve.evaluation().isEnforcingBlockMode());
 		boolean anyConfirmedBlockedEvent = blockedOrMarkedEvents.stream()
-				.anyMatch(m -> m.event().isBlocked() || m.event().isHoneypot());
+				.anyMatch(m -> (m.event().isBlocked() || m.event().isHoneypot())
+						&& (m.exactIpMatch()
+								|| m.subnetCollateralMatch()
+								|| IpNetworkUtil.isSyntheticGlobalKey(m.event().clientKey())
+								|| !openUaExpansion));
 		boolean anyCidrEnforcedInWindow = dynamicCidrMatches.stream()
 				.anyMatch(m -> m.activeInWindow() && !m.enforcedOnValves().isEmpty());
 		boolean anyUaExactEnforcedInWindow = dynamicUaMatches.stream()
@@ -1227,6 +1646,11 @@ public class BlockDiagnosisService {
 		}
 
 		boolean anyMarkedEvent = blockedOrMarkedEvents.stream().anyMatch(m -> m.event().isMarked());
+		boolean anyCandidateUaBlockedEvent = openUaExpansion && blockedOrMarkedEvents.stream()
+				.anyMatch(m -> (m.event().isBlocked() || m.event().isHoneypot())
+						&& !m.exactIpMatch()
+						&& !m.subnetCollateralMatch()
+						&& !IpNetworkUtil.isSyntheticGlobalKey(m.event().clientKey()));
 		boolean anySimulationForbidden = valveEvals.stream()
 				.anyMatch(ve -> ve.staticForbidden() && ve.valve().simulationMode());
 		boolean anyPartialUa = dynamicUaMatches.stream()
@@ -1235,13 +1659,13 @@ public class BlockDiagnosisService {
 		boolean anyAuditHit = !relatedAuditEntries.isEmpty();
 		boolean anySuspiciousUaProfile = matchedUaProfiles.stream().anyMatch(UserAgentProfile::isEffectiveSuspicious);
 
-		if (anyMarkedEvent || anySimulationForbidden || anyPartialUa
+		if (anyMarkedEvent || anyCandidateUaBlockedEvent || anySimulationForbidden || anyPartialUa
 				|| anyHistoricalRollupBlocked || anyAuditHit || anySuspiciousUaProfile) {
 			return new VerdictResolution(
 					VerdictLevel.POSSIBLE_BLOCK,
 					"Possible, marked, or historical block match found",
 					"No active enforced HTTP 429 block with an exact full match was confirmed in current active telemetry, "
-							+ "but marked/simulation hits, partial User-Agent matches, historical subnet rollups, or mitigation audit entries exist.");
+							+ "but marked/simulation hits, resolved User-Agent candidate matches, historical subnet rollups, or mitigation audit entries exist.");
 		}
 
 		boolean anyStaticAllowed = !valveEvals.isEmpty() && valveEvals.stream().allMatch(ValveEvaluationInternal::staticAlwaysAllowed);
@@ -1499,5 +1923,32 @@ public class BlockDiagnosisService {
 			String headline,
 			String summary
 	) {
+	}
+
+	private record UaResolutionContext(
+			String cleanedQuery,
+			UserAgentQueryMatcher.ParsedUaQuery parsedQuery,
+			boolean exactUaInput,
+			boolean openUaExpansion,
+			Integer computedUaHash32,
+			Set<Integer> targetHashes32,
+			List<ResolvedUaCandidate> resolvedCandidates,
+			Map<Long, MitigationUaRule> candidateRulesById,
+			Map<Long, UserAgentProfile> candidateProfilesById
+	) {
+	}
+
+	private static final class CandidateAccumulator {
+		final String rawUserAgent;
+		final int uaHash32;
+		final Set<String> sources = new LinkedHashSet<>();
+		String browserFamily;
+		boolean hasActiveOrWindowRule;
+		long last24hRequests;
+
+		CandidateAccumulator(String rawUserAgent, int uaHash32) {
+			this.rawUserAgent = rawUserAgent;
+			this.uaHash32 = uaHash32;
+		}
 	}
 }

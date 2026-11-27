@@ -1026,8 +1026,23 @@ class DashboardControllerTest {
 					.andExpect(content().string(containsString("diagnosis-results-container")))
 					.andExpect(content().string(containsString("198.51.100.42")))
 					.andExpect(content().string(not(containsString("th:if="))));
+
+			// 4. Reduced UA summary triggers open UA candidate resolution table with 1-click Diagnose Exact UA
+			collectorProperties.setMode(org.henbru.antidos.collector.config.CollectorMode.FULL);
+			String testUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/149.0.0.0 Safari/537.36 DiagWebTest";
+			userAgentMemoryService.updateManualOverride(
+					testUa, org.henbru.antidos.collector.model.UserAgentManualOverride.AUTO, null, "TEST");
+			mockMvc.perform(get("/fragments/block-diagnosis")
+							.param("ua", "Windows/10 (Chrome/149.0)")
+							.param("presetHours", "24"))
+					.andExpect(status().isOk())
+					.andExpect(content().string(containsString("Resolved Full User-Agent Candidates")))
+					.andExpect(content().string(containsString("Diagnose Exact UA")))
+					.andExpect(content().string(containsString("DiagWebTest")))
+					.andExpect(content().string(not(containsString("th:if="))));
 		} finally {
 			collectorProperties.setMode(org.henbru.antidos.collector.config.CollectorMode.FULL);
+			jdbcTemplate.update("DELETE FROM dim_user_agent WHERE raw_user_agent LIKE '%DiagWebTest%'");
 			jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id = 'DIAG-WEB-SRV'");
 			jdbcTemplate.update("DELETE FROM endpoint_heartbeats WHERE server_id = 'DIAG-WEB-SRV'");
 		}

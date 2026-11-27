@@ -14,7 +14,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import org.henbru.antidos.collector.model.UserAgentAutoVerdict;
 import org.henbru.antidos.collector.model.UserAgentFamily;
@@ -624,6 +626,91 @@ public class UserAgentMemoryRepository {
 				ORDER BY last_24h_requests DESC, total_lifetime_requests DESC
 				LIMIT ?
 				""", PROFILE_MAPPER, term, term, Math.max(1, limit));
+	}
+
+	public List<UserAgentProfile> findByUaHashes32(Collection<Integer> uaHashes32, int limit) {
+		if (uaHashes32 == null || uaHashes32.isEmpty()) {
+			return List.of();
+		}
+		List<Integer> distinct = uaHashes32.stream()
+				.filter(Objects::nonNull)
+				.distinct()
+				.limit(100)
+				.toList();
+		if (distinct.isEmpty()) {
+			return List.of();
+		}
+		String placeholders = String.join(",", Collections.nCopies(distinct.size(), "?"));
+		String sql = "SELECT * FROM dim_user_agent WHERE ua_hash_32 IN (" + placeholders + ") "
+				+ "ORDER BY last_24h_requests DESC, total_lifetime_requests DESC LIMIT ?";
+		List<Object> params = new ArrayList<>(distinct);
+		params.add(Math.max(1, limit));
+		return jdbcTemplate.query(sql, PROFILE_MAPPER, params.toArray());
+	}
+
+	public List<UserAgentProfile> searchProfilesByAnchorGroups(List<List<String>> anchorDisjunctions, int limit) {
+		if (anchorDisjunctions == null || anchorDisjunctions.isEmpty()) {
+			return List.of();
+		}
+		StringBuilder where = new StringBuilder();
+		List<Object> params = new ArrayList<>();
+		if (!appendAnchorDisjunctions(where, params, "raw_user_agent", anchorDisjunctions)) {
+			return List.of();
+		}
+		String sql = "SELECT * FROM dim_user_agent WHERE " + where
+				+ " ORDER BY last_24h_requests DESC, total_lifetime_requests DESC LIMIT ?";
+		params.add(Math.max(1, limit));
+		return jdbcTemplate.query(sql, PROFILE_MAPPER, params.toArray());
+	}
+
+	/**
+	 * Appends CNF anchor conditions {@code (LOWER(COALESCE(col, '')) LIKE ? OR ...) AND (...)}
+	 * to {@code sql} and adds corresponding {@code %term%} parameters.
+	 *
+	 * @return {@code true} if at least one non-empty group was appended
+	 */
+	static boolean appendAnchorDisjunctions(
+			StringBuilder sql,
+			List<Object> params,
+			String columnExpr,
+			List<List<String>> anchorDisjunctions) {
+		if (anchorDisjunctions == null || anchorDisjunctions.isEmpty()) {
+			return false;
+		}
+		List<List<String>> validGroups = new ArrayList<>();
+		for (List<String> group : anchorDisjunctions) {
+			if (group == null || group.isEmpty()) {
+				continue;
+			}
+			List<String> clean = new ArrayList<>();
+			for (String term : group) {
+				if (term != null && !term.isBlank()) {
+					clean.add(term.trim().toLowerCase(Locale.ROOT));
+				}
+			}
+			if (!clean.isEmpty()) {
+				validGroups.add(clean);
+			}
+		}
+		if (validGroups.isEmpty()) {
+			return false;
+		}
+		for (int g = 0; g < validGroups.size(); g++) {
+			if (g > 0) {
+				sql.append(" AND ");
+			}
+			List<String> group = validGroups.get(g);
+			sql.append("(");
+			for (int i = 0; i < group.size(); i++) {
+				if (i > 0) {
+					sql.append(" OR ");
+				}
+				sql.append("LOWER(COALESCE(").append(columnExpr).append(", '')) LIKE ?");
+				params.add("%" + group.get(i) + "%");
+			}
+			sql.append(")");
+		}
+		return true;
 	}
 
 	public long countProfiles() {

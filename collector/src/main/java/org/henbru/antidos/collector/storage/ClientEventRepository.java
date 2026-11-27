@@ -7,9 +7,12 @@ import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 
 import org.henbru.antidos.collector.model.AsnUserAgentSummary;
@@ -1198,25 +1201,151 @@ public class ClientEventRepository {
 			String urlPathQuery,
 			int limit
 	) {
+		return findEventsForDiagnosis(
+				serverIds,
+				valveNames,
+				fromTime,
+				toTime,
+				ipQuery,
+				userAgentQuery,
+				List.of(),
+				List.of(),
+				urlPathQuery,
+				limit);
+	}
+
+	/**
+	 * Extended diagnosis query supporting CNF User-Agent anchor disjunctions and resolved {@code UA:<hash32>} keys.
+	 */
+	public List<ClientEvent> findEventsForDiagnosis(
+			List<String> serverIds,
+			List<String> valveNames,
+			Instant fromTime,
+			Instant toTime,
+			String ipQuery,
+			String userAgentQuery,
+			List<List<String>> uaAnchorDisjunctions,
+			Collection<Integer> uaHashes32,
+			String urlPathQuery,
+			int limit
+	) {
 		StringBuilder sql = new StringBuilder("SELECT * FROM client_events WHERE 1=1 ");
 		List<Object> params = new ArrayList<>();
 
 		appendFilterCriteria(sql, params, serverIds, valveNames, fromTime, toTime, ipQuery, null, null, null, null);
 
 		if (ipQuery == null || ipQuery.isBlank()) {
-			if (userAgentQuery != null && !userAgentQuery.isBlank()) {
-				sql.append("AND LOWER(COALESCE(sample_user_agent, '')) LIKE ? ");
-				params.add("%" + userAgentQuery.trim().toLowerCase() + "%");
+			boolean hasLiteralUa = userAgentQuery != null && !userAgentQuery.isBlank();
+			boolean hasAnchors = uaAnchorDisjunctions != null && !uaAnchorDisjunctions.isEmpty();
+			List<String> uaSyntheticKeys = toSyntheticUaKeys(uaHashes32);
+
+			if (hasLiteralUa || hasAnchors || !uaSyntheticKeys.isEmpty()) {
+				List<String> orBranches = new ArrayList<>();
+				if (!uaSyntheticKeys.isEmpty()) {
+					String placeholders = String.join(",", Collections.nCopies(uaSyntheticKeys.size(), "?"));
+					orBranches.add("client_key IN (" + placeholders + ")");
+					params.addAll(uaSyntheticKeys);
+				}
+				if (hasLiteralUa) {
+					orBranches.add("LOWER(COALESCE(sample_user_agent, '')) LIKE ?");
+					params.add("%" + userAgentQuery.trim().toLowerCase(Locale.ROOT) + "%");
+				}
+				if (hasAnchors) {
+					StringBuilder anchorSql = new StringBuilder();
+					List<Object> anchorParams = new ArrayList<>();
+					if (UserAgentMemoryRepository.appendAnchorDisjunctions(
+							anchorSql, anchorParams, "sample_user_agent", uaAnchorDisjunctions)) {
+						orBranches.add("(" + anchorSql + ")");
+						params.addAll(anchorParams);
+					}
+				}
+				if (!orBranches.isEmpty()) {
+					sql.append("AND (").append(String.join(" OR ", orBranches)).append(") ");
+				}
 			}
+
 			if (urlPathQuery != null && !urlPathQuery.isBlank()) {
 				sql.append("AND LOWER(COALESCE(sample_uri, '')) LIKE ? ");
-				params.add("%" + urlPathQuery.trim().toLowerCase() + "%");
+				params.add("%" + urlPathQuery.trim().toLowerCase(Locale.ROOT) + "%");
 			}
 		}
 
 		sql.append("ORDER BY slot_time DESC, id DESC LIMIT ?");
 		params.add(Math.max(1, Math.min(limit, 200)));
 		return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
+	}
+
+	/**
+	 * Queries synthetic {@code UA:<hash32>} block events within the diagnosis window (even when an IP query is also present).
+	 */
+	public List<ClientEvent> findSyntheticUaEventsForDiagnosis(
+			List<String> serverIds,
+			List<String> valveNames,
+			Instant fromTime,
+			Instant toTime,
+			Collection<Integer> uaHashes32,
+			int limit
+	) {
+		List<String> uaSyntheticKeys = toSyntheticUaKeys(uaHashes32);
+		if (uaSyntheticKeys.isEmpty()) {
+			return List.of();
+		}
+		StringBuilder sql = new StringBuilder("SELECT * FROM client_events WHERE 1=1 ");
+		List<Object> params = new ArrayList<>();
+
+		appendFilterCriteria(sql, params, serverIds, valveNames, fromTime, toTime, null, null, null, null, null);
+
+		String placeholders = String.join(",", Collections.nCopies(uaSyntheticKeys.size(), "?"));
+		sql.append("AND client_key IN (").append(placeholders).append(") ");
+		params.addAll(uaSyntheticKeys);
+
+		sql.append("ORDER BY slot_time DESC, id DESC LIMIT ?");
+		params.add(Math.max(1, Math.min(limit, 200)));
+		return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
+	}
+
+	/**
+	 * Resolves distinct {@code sample_user_agent} values matching CNF anchor disjunctions inside the time window.
+	 */
+	public List<String> findDistinctSampleUserAgentsForDiagnosis(
+			List<String> serverIds,
+			List<String> valveNames,
+			Instant fromTime,
+			Instant toTime,
+			List<List<String>> anchorDisjunctions,
+			int limit
+	) {
+		if (anchorDisjunctions == null || anchorDisjunctions.isEmpty()) {
+			return List.of();
+		}
+		StringBuilder sql = new StringBuilder("SELECT DISTINCT TRIM(sample_user_agent) AS ua FROM client_events WHERE 1=1 ");
+		List<Object> params = new ArrayList<>();
+
+		appendFilterCriteria(sql, params, serverIds, valveNames, fromTime, toTime, null, null, null, null, null);
+
+		sql.append("AND sample_user_agent IS NOT NULL AND TRIM(sample_user_agent) != '' ");
+		StringBuilder anchorSql = new StringBuilder();
+		if (UserAgentMemoryRepository.appendAnchorDisjunctions(anchorSql, params, "sample_user_agent", anchorDisjunctions)) {
+			sql.append("AND (").append(anchorSql).append(") ");
+		} else {
+			return List.of();
+		}
+
+		sql.append("LIMIT ?");
+		params.add(Math.max(1, Math.min(limit, 300)));
+		return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> rs.getString("ua"), params.toArray());
+	}
+
+	private static List<String> toSyntheticUaKeys(Collection<Integer> uaHashes32) {
+		if (uaHashes32 == null || uaHashes32.isEmpty()) {
+			return List.of();
+		}
+		return uaHashes32.stream()
+				.filter(Objects::nonNull)
+				.distinct()
+				.limit(100)
+				.map(h -> "UA:" + h)
+				.toList();
 	}
 }
 

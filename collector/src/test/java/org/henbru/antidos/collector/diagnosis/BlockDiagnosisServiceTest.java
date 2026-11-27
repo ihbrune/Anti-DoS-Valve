@@ -5,14 +5,17 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import org.henbru.antidos.collector.diagnosis.BlockDiagnosisReport.VerdictLevel;
+import org.henbru.antidos.collector.mitigation.MitigationService;
 import org.henbru.antidos.collector.model.ClientEvent;
 import org.henbru.antidos.collector.model.ClientSubnetRollup;
 import org.henbru.antidos.collector.model.ClientType;
 import org.henbru.antidos.collector.model.EnrichmentStatus;
 import org.henbru.antidos.collector.model.IpNetworkInfo;
+import org.henbru.antidos.collector.model.MitigationAuditEntry;
 import org.henbru.antidos.collector.model.MitigationRule;
 import org.henbru.antidos.collector.model.MitigationUaRule;
 import org.henbru.antidos.collector.model.MonitoredValve;
+import org.henbru.antidos.collector.model.UserAgentFamily;
 import org.henbru.antidos.collector.storage.ClientEventRepository;
 import org.henbru.antidos.collector.storage.MitigationRuleRepository;
 import org.henbru.antidos.collector.storage.MitigationUaRuleRepository;
@@ -23,6 +26,7 @@ import org.henbru.antidos.collector.util.IpNetworkUtil;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +56,9 @@ class BlockDiagnosisServiceTest {
 	private SubnetRollupRepository subnetRollupRepository;
 
 	@Autowired
+	private UserAgentMemoryRepository userAgentMemoryRepository;
+
+	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
 	@AfterEach
@@ -62,6 +69,7 @@ class BlockDiagnosisServiceTest {
 		jdbcTemplate.update("DELETE FROM mitigation_rules WHERE batch_id LIKE 'DIAG-%'");
 		jdbcTemplate.update("DELETE FROM mitigation_ua_rules WHERE batch_id LIKE 'DIAG-%'");
 		jdbcTemplate.update("DELETE FROM mitigation_audit_log WHERE batch_id LIKE 'DIAG-%'");
+		jdbcTemplate.update("DELETE FROM dim_user_agent WHERE raw_user_agent LIKE '%Diag%'");
 	}
 
 	@Test
@@ -352,6 +360,102 @@ class BlockDiagnosisServiceTest {
 				.findFirst()
 				.orElseThrow();
 		assertTrue(uaFinding.actionUrl().contains("clientQuery=UA%3A" + uaHash32));
+	}
+
+	@Test
+	void testReducedUserAgentLogSummaryResolvesFullCandidatesAndHashes() {
+		Instant now = Instant.now();
+		MonitoredValve valve = buildValve(
+				"DIAG-SRV-OPENUA", "EdgeValve", "BLOCKING", false, false, 100,
+				"/portal/.*", null, null, true, null,
+				"ALL", true, true, null, now);
+		monitoredValveRepository.upsert(valve);
+
+		String benignWinChrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36 DiagBenign";
+		String blockedWinHeadless = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/149.0.6668.90 Safari/537.36 DiagBot";
+		String unrelatedEdge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36 Edg/149.0.0.0 DiagEdge";
+
+		userAgentMemoryRepository.ensureProfileExists(benignWinChrome, UserAgentFamily.CHROME_DESKTOP, 149, now.minus(1, ChronoUnit.HOURS));
+		userAgentMemoryRepository.ensureProfileExists(blockedWinHeadless, UserAgentFamily.AUTOMATED_TOOL, 149, now.minus(30, ChronoUnit.MINUTES));
+		userAgentMemoryRepository.ensureProfileExists(unrelatedEdge, UserAgentFamily.EDGE_DESKTOP, 149, now.minus(30, ChronoUnit.MINUTES));
+
+		int blockedHash32 = UserAgentMemoryRepository.computeUaHash32(blockedWinHeadless);
+		String blockedSha256 = UserAgentMemoryRepository.computeSha256Hex(blockedWinHeadless);
+		mitigationUaRuleRepository.upsertRule(new MitigationUaRule(
+				null, blockedSha256, blockedHash32, blockedWinHeadless, "AUTOMATED_TOOL", "ALL",
+				MitigationUaRule.STATUS_ACTIVE, MitigationUaRule.SOURCE_AUTO_UA,
+				"DIAG-UA-OPEN-1", "Distributed headless scraping",
+				now.minus(15, ChronoUnit.MINUTES), now, now.plus(45, ChronoUnit.MINUTES),
+				null, null, 420L, 15L, now));
+
+		mitigationRuleRepository.insertAuditEntry(new MitigationAuditEntry(
+				null, null,
+				MitigationService.formatUaAuditTarget(blockedHash32, blockedWinHeadless),
+				"DIAG-UA-OPEN-1", "UA_AUTO_BLOCK", "AUTO_UA", 3600,
+				"Auto-blocked headless Chrome | UA=" + blockedWinHeadless,
+				now.minus(15, ChronoUnit.MINUTES),
+				MitigationAuditEntry.TARGET_USER_AGENT));
+
+		clientEventRepository.batchUpsert(List.of(new ClientEvent(
+				null, "DIAG-SRV-OPENUA", "EdgeValve", 601L, now.minus(5, ChronoUnit.MINUTES), "UA:" + blockedHash32,
+				15, 0, null, null, null, null, "",
+				210, 0, true, ClientEvent.STATUS_BLOCKED, true, now,
+				null, "Dynamic User-Agent Rule", null, ClientType.UNKNOWN,
+				EnrichmentStatus.ENRICHED, null,
+				18, 1, 0, 0, 0,
+				"GET", "/portal/course/catalog", blockedWinHeadless,
+				false, false
+		)));
+
+		// 1. Reduced log summary without IP -> two-stage expansion finds both Chrome/149 Windows candidates, excludes Edge/149
+		BlockDiagnosisReport expandedReport = blockDiagnosisService.diagnose(new BlockDiagnosisRequest(
+				null, "'Windows/10 (Chrome/149.0)'", null,
+				now.minus(1, ChronoUnit.HOURS), now, null,
+				List.of("DIAG-SRV-OPENUA"), List.of(), false, false));
+
+		assertTrue(expandedReport.openUaExpansion());
+		assertNull(expandedReport.computedUaHash32());
+		assertEquals(VerdictLevel.POSSIBLE_BLOCK, expandedReport.verdictLevel());
+		assertEquals(2, expandedReport.resolvedUaCandidates().size());
+		assertTrue(expandedReport.resolvedUaCandidates().stream().anyMatch(c -> c.rawUserAgent().equals(blockedWinHeadless)));
+		assertTrue(expandedReport.resolvedUaCandidates().stream().anyMatch(c -> c.rawUserAgent().equals(benignWinChrome)));
+		assertFalse(expandedReport.resolvedUaCandidates().stream().anyMatch(c -> c.rawUserAgent().equals(unrelatedEdge)));
+
+		assertEquals(1, expandedReport.dynamicUaMatches().size());
+		assertEquals("RESOLVED_CANDIDATE", expandedReport.dynamicUaMatches().getFirst().matchType());
+		assertFalse(expandedReport.dynamicUaMatches().getFirst().exactHashMatch());
+		assertFalse(expandedReport.blockedOrMarkedEvents().isEmpty());
+		assertFalse(expandedReport.relatedAuditEntries().isEmpty());
+
+		// 2. Reduced log summary WITH an unrelated IP -> still discovers synthetic UA:<hash32> event!
+		BlockDiagnosisReport expandedWithIp = blockDiagnosisService.diagnose(new BlockDiagnosisRequest(
+				"203.0.113.77", "Windows/10 (Chrome/149.0)", null,
+				now.minus(1, ChronoUnit.HOURS), now, null,
+				List.of("DIAG-SRV-OPENUA"), List.of(), false, false));
+		assertEquals(VerdictLevel.POSSIBLE_BLOCK, expandedWithIp.verdictLevel());
+		assertTrue(expandedWithIp.blockedOrMarkedEvents().stream()
+				.anyMatch(m -> ("UA:" + blockedHash32).equals(m.event().clientKey())));
+
+		// 3. Narrowing to the exact resolved full User-Agent confirms LIKELY_BLOCKED
+		BlockDiagnosisReport exactReport = blockDiagnosisService.diagnose(new BlockDiagnosisRequest(
+				"203.0.113.77", blockedWinHeadless, null,
+				now.minus(1, ChronoUnit.HOURS), now, null,
+				List.of("DIAG-SRV-OPENUA"), List.of(), false, false));
+		assertFalse(exactReport.openUaExpansion());
+		assertEquals(blockedHash32, exactReport.computedUaHash32());
+		assertEquals(VerdictLevel.LIKELY_BLOCKED, exactReport.verdictLevel());
+		assertEquals(1, exactReport.dynamicUaMatches().size());
+		assertTrue(exactReport.dynamicUaMatches().getFirst().exactHashMatch());
+
+		// 4. Explicit 0x... / UA:... 32-bit hash query resolves rule and synthetic events directly
+		BlockDiagnosisReport hexHashReport = blockDiagnosisService.diagnose(new BlockDiagnosisRequest(
+				null, String.format("0x%08x", blockedHash32), null,
+				now.minus(1, ChronoUnit.HOURS), now, null,
+				List.of("DIAG-SRV-OPENUA"), List.of(), false, false));
+		assertFalse(hexHashReport.openUaExpansion());
+		assertEquals(blockedHash32, hexHashReport.computedUaHash32());
+		assertEquals(VerdictLevel.LIKELY_BLOCKED, hexHashReport.verdictLevel());
+		assertTrue(hexHashReport.dynamicUaMatches().getFirst().exactHashMatch());
 	}
 
 	private static MonitoredValve buildValve(

@@ -29,6 +29,8 @@ public record BlockDiagnosisReport(
 		String normalizedUrlPath,
 		String userAgentQuery,
 		Integer computedUaHash32,
+		boolean openUaExpansion,
+		List<ResolvedUaCandidate> resolvedUaCandidates,
 		boolean assumeAuthenticated,
 		boolean assumeReturningVisitor,
 		NetworkContext networkContext,
@@ -45,6 +47,42 @@ public record BlockDiagnosisReport(
 		List<ValvePipelineEvaluation> valveEvaluations,
 		boolean subnetCollateralDetected
 ) {
+	public BlockDiagnosisReport(
+			VerdictLevel verdictLevel,
+			String verdictHeadline,
+			String verdictSummary,
+			Instant windowStart,
+			Instant windowEnd,
+			Instant referenceTime,
+			String normalizedIp,
+			String normalizedUrlPath,
+			String userAgentQuery,
+			Integer computedUaHash32,
+			boolean assumeAuthenticated,
+			boolean assumeReturningVisitor,
+			NetworkContext networkContext,
+			List<Finding> findings,
+			List<String> recommendedSteps,
+			List<String> transparencyNotes,
+			List<DynamicCidrMatch> dynamicCidrMatches,
+			List<DynamicUaMatch> dynamicUaMatches,
+			List<MitigationAuditEntry> relatedAuditEntries,
+			List<UserAgentProfile> matchedUaProfiles,
+			List<ObservedEventMatch> blockedOrMarkedEvents,
+			List<ObservedEventMatch> activeEvents,
+			List<ClientSubnetRollup> matchedRollups,
+			List<ValvePipelineEvaluation> valveEvaluations,
+			boolean subnetCollateralDetected
+	) {
+		this(verdictLevel, verdictHeadline, verdictSummary, windowStart, windowEnd, referenceTime,
+				normalizedIp, normalizedUrlPath, userAgentQuery, computedUaHash32,
+				false, List.of(),
+				assumeAuthenticated, assumeReturningVisitor, networkContext, findings, recommendedSteps,
+				transparencyNotes, dynamicCidrMatches, dynamicUaMatches, relatedAuditEntries,
+				matchedUaProfiles, blockedOrMarkedEvents, activeEvents, matchedRollups,
+				valveEvaluations, subnetCollateralDetected);
+	}
+
 	private static final DateTimeFormatter TS_FMT =
 			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
 
@@ -99,14 +137,50 @@ public record BlockDiagnosisReport(
 		}
 	}
 
+	public record ResolvedUaCandidate(
+			String rawUserAgent,
+			int uaHash32,
+			String browserFamily,
+			List<String> sources,
+			boolean hasActiveOrWindowRule,
+			long last24hRequests
+	) {
+		public String hexHash32() {
+			return String.format("0x%08x", uaHash32);
+		}
+	}
+
 	public record DynamicUaMatch(
 			MitigationUaRule rule,
 			boolean exactHashMatch,
+			String matchType,
 			boolean activeNow,
 			boolean activeInWindow,
 			boolean bypassedByContext,
 			String bypassExplanation
 	) {
+		public DynamicUaMatch(
+				MitigationUaRule rule,
+				boolean exactHashMatch,
+				boolean activeNow,
+				boolean activeInWindow,
+				boolean bypassedByContext,
+				String bypassExplanation
+		) {
+			this(rule, exactHashMatch, exactHashMatch ? "EXACT_HASH" : "SUBSTRING",
+					activeNow, activeInWindow, bypassedByContext, bypassExplanation);
+		}
+
+		public String matchBadgeLabel() {
+			if ("EXACT_HASH".equals(matchType)) {
+				return "Exact Hash32";
+			}
+			if ("RESOLVED_CANDIDATE".equals(matchType)) {
+				return "Resolved UA Hash";
+			}
+			return "Substring Match";
+		}
+
 		public String formattedExpiresAt() {
 			return rule != null && rule.expiresAt() != null ? TS_FMT.format(rule.expiresAt()) : "-";
 		}
@@ -185,6 +259,7 @@ public record BlockDiagnosisReport(
 	public boolean hasDynamicEvidence() {
 		return (dynamicCidrMatches != null && !dynamicCidrMatches.isEmpty())
 				|| (dynamicUaMatches != null && !dynamicUaMatches.isEmpty())
+				|| (resolvedUaCandidates != null && !resolvedUaCandidates.isEmpty())
 				|| (relatedAuditEntries != null && !relatedAuditEntries.isEmpty())
 				|| (matchedUaProfiles != null && !matchedUaProfiles.isEmpty());
 	}
