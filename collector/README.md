@@ -31,7 +31,7 @@ The documentation suite is tailored for distinct operational roles:
   * Relational Database Schema, Data Models & Flyway Migrations
   * Offline IP Enrichment Setup (MaxMind / DB-IP MMDB & custom ASN threat overlays)
   * Automated Data Retention & Entity Hygiene Strategy
-  * REST & Forensics API Reference
+  * REST, Forensics & Model Context Protocol (MCP) Interface Reference
 
 * **[🛡️ Tomcat Valve Core Documentation (Root README.md)](../README.md)**
   Low-level engineering reference for the Tomcat Valve engine (`AntiDoSValve`, `AntiDoSMonitor`, `AntiDoSCounter`).
@@ -326,6 +326,7 @@ The Collector acts as the long-term memory, brain, and investigative workbench f
 | **Forensic 2D Cluster Analysis** | Scatters subnets by Total Requests vs. Distinct IPs | Exposes residential proxy botnets (hundreds of IPs per subnet each sending only 1–3 requests to evade edge limits). |
 | **Persistent Operator Knowledge (`/notes`)** | Stores manual analyst notes and forensic verdict badges | Completely immune to data retention cleanups; preserves institutional knowledge permanently across the fleet. |
 | **Permanent Operational Reports (`/reports`)** | Compiles daily executive summaries, server traffic & auth distribution, normalized peak rates & operator day notes | Runs automatically at 01:00 AM before nightly retention cleanups; preserves fleet statistics, dual incident metrics, and human notes in Markdown forever. |
+| **MCP Forensic Server (`/mcp`)** | Zero-dependency Streamable HTTP endpoint for external AI assistants and local LLM toolchains | Exposes curated diagnostics, `DB_FORENSICS_GUIDE.md` resources & playbooks, snapshot time-anchoring, and a guarded read-only SQL sandbox. |
 
 ---
 
@@ -511,6 +512,7 @@ flowchart LR
 * **7-Guardrail Autonomous Defense:** Detects cross-subnet ASN carpet-bombing attacks with low returning-visitor ratios and enforces time-bounded mitigation automatically while honoring strict safety ceilings (protected ASNs, minimum subnet/request thresholds, dry-run evaluation).
 * **Role-Separated Deployment Architecture:** Operational triage and emergency mitigation (`OPERATOR`) can run completely decoupled from Valve tokens and network routes (`HEADLESS`).
 * **Multi-Token Auth, Self-Protection & Guarded AI API:** Named API/Web-UI tokens (`ADMIN`, `OPERATOR`, `AI_AGENT`, `VIEWER`) generated via `generate-token` CLI, HMAC-signed HTTP-only Web-UI session cookies (`/login`), fail-closed API defaults (`require-auth-for-read: true`, fail-closed write APIs), embedded `AntiDoSValve` + brute-force lockout protection on Collector itself, and strict safety guardrails (`ttl`, prefix specificity, collateral-damage veto, rate limit, ownership checks, and human-note preservation) for automated `AI_AGENT` triage callers.
+* **Built-In MCP Forensic Interface (`/mcp`):** Zero-dependency Model Context Protocol (Streamable HTTP) server enabling external AI clients and local LLM setups to run read-only forensic investigations—including `AdvisorService`, 6-stage `BlockDiagnosisService`, subnet/endpoint/User-Agent analytics, `DB_FORENSICS_GUIDE.md` resources and prompts, automatic timestamp anchoring on offline `VIEWER` snapshots, and a strict read-only SQL sandbox (`execute_forensic_sql`), protected by loopback/origin checks and Collector RBAC tokens.
 
 ### Future Roadmap Items
 * **Adaptive Fleet Thresholds:** Coordinated dynamic threshold adjustments across Tomcat nodes during flash sales or planned traffic spikes to prevent false positives without weakening edge protection.

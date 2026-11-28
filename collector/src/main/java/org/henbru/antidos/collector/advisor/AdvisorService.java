@@ -63,8 +63,13 @@ public class AdvisorService {
 	}
 
 	public AdvisorReport generateReport(int hours, List<String> servers, List<String> valves) {
+		return generateReport(hours, Instant.now(), servers, valves);
+	}
+
+	public AdvisorReport generateReport(int hours, Instant referenceTime, List<String> servers, List<String> valves) {
 		int safeHours = hours > 0 ? hours : 24;
-		Instant cutoff = Instant.now().minus(safeHours, ChronoUnit.HOURS);
+		Instant anchor = referenceTime != null ? referenceTime : Instant.now();
+		Instant cutoff = anchor.minus(safeHours, ChronoUnit.HOURS);
 		Timestamp cutoffTs = Timestamp.from(cutoff);
 
 		List<AdvisorFinding> findings = new ArrayList<>();

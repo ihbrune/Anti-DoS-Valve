@@ -53,6 +53,7 @@ public class CollectorProperties {
 	private SecurityConfig security = new SecurityConfig();
 	private SelfProtectionConfig selfProtection = new SelfProtectionConfig();
 	private EndpointAnalyticsConfig endpointAnalytics = new EndpointAnalyticsConfig();
+	private McpConfig mcp = new McpConfig();
 	private List<EndpointConfig> endpoints = new ArrayList<>();
 	private EnrichmentConfig enrichment = new EnrichmentConfig();
 	private List<InternalNetworkConfig> internalNetworks = new ArrayList<>();
@@ -448,6 +449,17 @@ public class CollectorProperties {
 		this.endpointAnalytics = endpointAnalytics != null ? endpointAnalytics : new EndpointAnalyticsConfig();
 	}
 
+	public McpConfig getMcp() {
+		if (mcp == null) {
+			mcp = new McpConfig();
+		}
+		return mcp;
+	}
+
+	public void setMcp(McpConfig mcp) {
+		this.mcp = mcp != null ? mcp : new McpConfig();
+	}
+
 	/**
 	 * Configuration properties for authoritative browser release version intelligence.
 	 */
@@ -821,6 +833,58 @@ public class CollectorProperties {
 				}
 				this.excludedPrefixes = normalized;
 			}
+		}
+	}
+
+	/**
+	 * Configuration properties for the Model Context Protocol (MCP) Streamable HTTP interface
+	 * and its guarded read-only forensic SQL sandbox.
+	 */
+	public static class McpConfig {
+		private boolean enabled = true;
+		private boolean sqlToolEnabled = true;
+		private int sqlQueryTimeoutSeconds = 10;
+		private int sqlMaxRows = 200;
+		private int sqlMaxCellChars = 500;
+
+		public boolean isEnabled() {
+			return enabled;
+		}
+
+		public void setEnabled(boolean enabled) {
+			this.enabled = enabled;
+		}
+
+		public boolean isSqlToolEnabled() {
+			return sqlToolEnabled;
+		}
+
+		public void setSqlToolEnabled(boolean sqlToolEnabled) {
+			this.sqlToolEnabled = sqlToolEnabled;
+		}
+
+		public int getSqlQueryTimeoutSeconds() {
+			return sqlQueryTimeoutSeconds;
+		}
+
+		public void setSqlQueryTimeoutSeconds(int sqlQueryTimeoutSeconds) {
+			this.sqlQueryTimeoutSeconds = Math.max(1, Math.min(60, sqlQueryTimeoutSeconds));
+		}
+
+		public int getSqlMaxRows() {
+			return sqlMaxRows;
+		}
+
+		public void setSqlMaxRows(int sqlMaxRows) {
+			this.sqlMaxRows = Math.max(1, Math.min(1000, sqlMaxRows));
+		}
+
+		public int getSqlMaxCellChars() {
+			return sqlMaxCellChars;
+		}
+
+		public void setSqlMaxCellChars(int sqlMaxCellChars) {
+			this.sqlMaxCellChars = Math.max(64, Math.min(8000, sqlMaxCellChars));
 		}
 	}
 }

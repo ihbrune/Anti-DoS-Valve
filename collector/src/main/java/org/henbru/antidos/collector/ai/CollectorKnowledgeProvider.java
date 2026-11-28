@@ -1,0 +1,586 @@
+package org.henbru.antidos.collector.ai;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Supplier;
+import org.henbru.antidos.collector.annotation.NetworkAnnotationService;
+import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.docs.DocumentationService;
+import org.henbru.antidos.collector.docs.DocumentationService.DocumentationTocItem;
+import org.henbru.antidos.collector.model.MonitoredValve;
+import org.henbru.antidos.collector.model.NetworkAnnotation;
+import org.henbru.antidos.collector.storage.ClientEventRepository;
+import org.henbru.antidos.collector.storage.MonitoredValveRepository;
+import org.henbru.antidos.collector.storage.SubnetRollupRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+/**
+ * Protocol-agnostic provider of Collector forensic knowledge resources, database schema catalogs,
+ * runtime environment profiles (including offline snapshot horizon detection), and investigative prompts.
+ * Designed for shared consumption by MCP endpoints and future in-process AI integrations.
+ */
+@Service
+public class CollectorKnowledgeProvider {
+
+	public static final String URI_RUNTIME_ENV = "antidos://runtime/environment";
+	public static final String URI_SCHEMA_CATALOG = "antidos://schema/catalog";
+	public static final String URI_FORENSICS_FULL = "antidos://docs/forensics/full";
+	public static final String URI_FORENSICS_TOC = "antidos://docs/forensics/toc";
+	public static final String URI_FORENSICS_SECTION_PREFIX = "antidos://docs/forensics/";
+	public static final String URI_FORENSICS_TEMPLATE = "antidos://docs/forensics/{section}";
+	public static final String URI_ANNOTATIONS = "antidos://knowledge/annotations";
+
+	private static final DateTimeFormatter SQLITE_TS_FMT =
+			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneOffset.UTC);
+
+	private static final List<String> CATALOG_TABLES = List.of(
+			"client_events",
+			"client_subnet_rollups",
+			"subnet_profiles",
+			"slot_snapshots",
+			"monitored_valves",
+			"endpoint_heartbeats",
+			"network_annotations",
+			"daily_reports",
+			"dim_user_agent",
+			"user_agent_hourly_rollups",
+			"endpoint_rollups",
+			"mitigation_rules",
+			"mitigation_ua_rules",
+			"mitigation_audit_log",
+			"network_entity",
+			"intel_source",
+			"intel_range",
+			"crawler_feeds",
+			"bot_ip_ranges",
+			"poll_event_log"
+	);
+
+	public record DatasetHorizon(
+			Instant wallClockNow,
+			Instant latestEventSlotTime,
+			Instant earliestRollupStart,
+			Instant latestRollupEnd,
+			Instant recommendedReferenceTime,
+			boolean historicalSnapshot
+	) {}
+
+	public record KnowledgeResource(
+			String uri,
+			String name,
+			String description,
+			String mimeType
+	) {}
+
+	public record KnowledgeResourceTemplate(
+			String uriTemplate,
+			String name,
+			String description,
+			String mimeType
+	) {}
+
+	public record KnowledgeContent(
+			String uri,
+			String mimeType,
+			String text
+	) {}
+
+	public record PromptArgument(
+			String name,
+			String description,
+			boolean required
+	) {}
+
+	public record PromptDefinition(
+			String name,
+			String description,
+			List<PromptArgument> arguments
+	) {}
+
+	public record RenderedPrompt(
+			String description,
+			String userMessage
+	) {}
+
+	private final DocumentationService documentationService;
+	private final CollectorProperties properties;
+	private final ForensicSqlExecutor sqlExecutor;
+	private final JdbcTemplate jdbcTemplate;
+	private final MonitoredValveRepository monitoredValveRepository;
+	private final ClientEventRepository clientEventRepository;
+	private final SubnetRollupRepository subnetRollupRepository;
+	private final NetworkAnnotationService networkAnnotationService;
+	private final ObjectMapper objectMapper;
+
+	@Autowired
+	public CollectorKnowledgeProvider(
+			DocumentationService documentationService,
+			CollectorProperties properties,
+			ForensicSqlExecutor sqlExecutor,
+			JdbcTemplate jdbcTemplate,
+			@Autowired(required = false) MonitoredValveRepository monitoredValveRepository,
+			@Autowired(required = false) ClientEventRepository clientEventRepository,
+			@Autowired(required = false) SubnetRollupRepository subnetRollupRepository,
+			@Autowired(required = false) NetworkAnnotationService networkAnnotationService,
+			ObjectMapper objectMapper) {
+		this.documentationService = documentationService;
+		this.properties = properties;
+		this.sqlExecutor = sqlExecutor;
+		this.jdbcTemplate = jdbcTemplate;
+		this.monitoredValveRepository = monitoredValveRepository;
+		this.clientEventRepository = clientEventRepository;
+		this.subnetRollupRepository = subnetRollupRepository;
+		this.networkAnnotationService = networkAnnotationService;
+		this.objectMapper = objectMapper;
+	}
+
+	public DatasetHorizon resolveDatasetHorizon() {
+		Instant now = Instant.now();
+		Instant latestEvent = clientEventRepository != null
+				? safeOptional(clientEventRepository::findLatestSlotTime)
+				: null;
+		Instant earliestRollup = subnetRollupRepository != null
+				? safeOptional(subnetRollupRepository::findEarliestBucketStart)
+				: null;
+		Instant latestRollup = subnetRollupRepository != null
+				? safeOptional(subnetRollupRepository::findLatestBucketEnd)
+				: null;
+
+		Instant latestData = maxInstant(latestEvent, latestRollup);
+		boolean historicalSnapshot = latestData != null
+				&& latestData.isBefore(now.minus(Duration.ofHours(2)));
+		Instant recommendedRef = historicalSnapshot ? latestData : now;
+
+		return new DatasetHorizon(
+				now,
+				latestEvent,
+				earliestRollup,
+				latestRollup,
+				recommendedRef,
+				historicalSnapshot
+		);
+	}
+
+	public List<KnowledgeResource> listResources() {
+		List<KnowledgeResource> list = new ArrayList<>();
+		list.add(new KnowledgeResource(
+				URI_RUNTIME_ENV,
+				"Collector Runtime Environment & Dataset Horizon",
+				"Live operational mode, active SQL dialect (SQLITE/POSTGRESQL), dataset timestamp horizon (critical for offline snapshot inspection), monitored valves, and retention settings.",
+				"application/json"
+		));
+		list.add(new KnowledgeResource(
+				URI_SCHEMA_CATALOG,
+				"Database Schema Catalog & Table Row Counts",
+				"Relational schema reference, column semantics, IPv4 integer / IPv6 hex storage rules, and live row counts per Collector table.",
+				"text/markdown"
+		));
+		list.add(new KnowledgeResource(
+				URI_FORENSICS_FULL,
+				"Database Forensics & SQL Runbook (Full Guide)",
+				"Complete Anti-DoS Collector Database Forensics & SQL Runbook containing production query recipes, botnet signatures, and false-positive diagnostics.",
+				"text/markdown"
+		));
+		list.add(new KnowledgeResource(
+				URI_FORENSICS_TOC,
+				"Forensics Runbook Table of Contents",
+				"Section anchors and headings of DB_FORENSICS_GUIDE.md for targeted section retrieval.",
+				"application/json"
+		));
+
+		List<DocumentationTocItem> toc = documentationService.getTableOfContents(DocumentationService.DOC_FORENSICS);
+		for (DocumentationTocItem item : toc) {
+			if (item.level() == 2) {
+				list.add(new KnowledgeResource(
+						URI_FORENSICS_SECTION_PREFIX + item.anchorId(),
+						"Forensics Guide: " + item.title(),
+						"Chapter '" + item.title() + "' extracted as raw Markdown from DB_FORENSICS_GUIDE.md.",
+						"text/markdown"
+				));
+			}
+		}
+
+		list.add(new KnowledgeResource(
+				URI_ANNOTATIONS,
+				"Operator Network Annotations & Verdicts",
+				"Persistent institutional knowledge base of operator-investigated ASNs and subnets (LEGITIMATE, INTERNAL, SUSPICIOUS, MALICIOUS, INFO).",
+				"application/json"
+		));
+		return list;
+	}
+
+	public List<KnowledgeResourceTemplate> listResourceTemplates() {
+		return List.of(
+				new KnowledgeResourceTemplate(
+						URI_FORENSICS_TEMPLATE,
+						"Forensics Runbook Section by Anchor",
+						"Read a specific section or subsection of DB_FORENSICS_GUIDE.md as raw Markdown using an anchor ID from antidos://docs/forensics/toc.",
+						"text/markdown"
+				)
+		);
+	}
+
+	public KnowledgeContent readResource(String uri) {
+		if (uri == null || uri.isBlank()) {
+			throw new IllegalArgumentException("Resource URI is required.");
+		}
+		String trimmed = uri.trim();
+
+		if (URI_RUNTIME_ENV.equalsIgnoreCase(trimmed)) {
+			return new KnowledgeContent(URI_RUNTIME_ENV, "application/json", buildRuntimeEnvironmentJson());
+		}
+		if (URI_SCHEMA_CATALOG.equalsIgnoreCase(trimmed)) {
+			return new KnowledgeContent(URI_SCHEMA_CATALOG, "text/markdown", buildSchemaCatalogMarkdown());
+		}
+		if (URI_FORENSICS_FULL.equalsIgnoreCase(trimmed)) {
+			String md = documentationService.getRawMarkdown(DocumentationService.DOC_FORENSICS);
+			return new KnowledgeContent(URI_FORENSICS_FULL, "text/markdown", md);
+		}
+		if (URI_FORENSICS_TOC.equalsIgnoreCase(trimmed)) {
+			List<DocumentationTocItem> toc = documentationService.getTableOfContents(DocumentationService.DOC_FORENSICS);
+			return new KnowledgeContent(URI_FORENSICS_TOC, "application/json", toJson(Map.of(
+					"document", "DB_FORENSICS_GUIDE.md",
+					"sectionUriPrefix", URI_FORENSICS_SECTION_PREFIX,
+					"sections", toc
+			)));
+		}
+		if (URI_ANNOTATIONS.equalsIgnoreCase(trimmed)) {
+			return new KnowledgeContent(URI_ANNOTATIONS, "application/json", buildAnnotationsJson());
+		}
+		if (trimmed.startsWith(URI_FORENSICS_SECTION_PREFIX)) {
+			String section = trimmed.substring(URI_FORENSICS_SECTION_PREFIX.length()).trim();
+			if (section.isEmpty()) {
+				throw new IllegalArgumentException("Section anchor must follow " + URI_FORENSICS_SECTION_PREFIX);
+			}
+			String sectionMd = documentationService.getSectionMarkdown(DocumentationService.DOC_FORENSICS, section);
+			if (sectionMd == null || sectionMd.isBlank()) {
+				throw new IllegalArgumentException(
+						"Unknown forensics guide section '" + section + "'. Read " + URI_FORENSICS_TOC + " for valid section anchors.");
+			}
+			return new KnowledgeContent(trimmed, "text/markdown", sectionMd);
+		}
+
+		throw new IllegalArgumentException("Unknown Collector resource URI: " + trimmed);
+	}
+
+	public List<PromptDefinition> listPrompts() {
+		return List.of(
+				new PromptDefinition(
+						"overview_triage",
+						"Perform a structured fleet health, traffic anomaly, and threat triage assessment over the Collector dataset.",
+						List.of(new PromptArgument("hours", "Lookback window in hours (default: 24)", false))
+				),
+				new PromptDefinition(
+						"investigate_false_positives",
+						"Audit rate-limiting blocks for collateral damage on authenticated users, internal RFC 1918 subnets, NAT gateways, and verified search engine crawlers.",
+						List.of(new PromptArgument("hours", "Lookback window in hours (default: 24)", false))
+				),
+				new PromptDefinition(
+						"hunt_stealth_botnets",
+						"Hunt distributed horizontal ASN carpet attacks, rotating residential proxy clusters, and suspicious User-Agent waves.",
+						List.of(new PromptArgument("hours", "Lookback window in hours (default: 24)", false))
+				),
+				new PromptDefinition(
+						"diagnose_client_issue",
+						"Investigate why a specific client IP/CIDR, URL path, or User-Agent experienced rate limiting or HTTP 429 responses.",
+						List.of(
+								new PromptArgument("ipAddress", "Client IPv4/IPv6 address or CIDR range (e.g. 203.0.113.42)", true),
+								new PromptArgument("urlOrPath", "Optional request path (e.g. /portal/course/catalog)", false),
+								new PromptArgument("userAgent", "Optional User-Agent header or substring", false),
+								new PromptArgument("hours", "Lookback window in hours (default: 24)", false)
+						)
+				)
+		);
+	}
+
+	public RenderedPrompt renderPrompt(String name, Map<String, Object> arguments) {
+		if (name == null || name.isBlank()) {
+			throw new IllegalArgumentException("Prompt name is required.");
+		}
+		Map<String, Object> args = arguments != null ? arguments : Map.of();
+		int hours = parseHours(args.get("hours"), 24);
+
+		return switch (name.trim()) {
+			case "overview_triage" -> new RenderedPrompt(
+					"Fleet health and threat triage (" + hours + "h window)",
+					"""
+					Perform a comprehensive operational and security triage of this Anti-DoS Collector instance over a %d-hour window:
+					1. Call `get_collector_overview` (hours=%d) first to inspect the operational mode, SQL dialect, dataset time horizon (especially if inspecting an offline VIEWER snapshot), active Valve configurations, and fleet-wide request/block totals.
+					2. Call `run_advisor_diagnostics` (hours=%d) to surface critical false positives, configuration gaps, and stealth attack findings.
+					3. Query `query_subnet_profiles` (pattern="HIGH_SURGE", sortBy="SURGE") and `query_subnet_rollups` (hours=%d) to identify top surging subnets and ASNs.
+					4. Cross-check `list_network_notes_and_reports` so existing operator verdicts (LEGITIMATE, INTERNAL, SUSPICIOUS, MALICIOUS) are respected.
+					5. Summarize: (a) overall traffic health, (b) any collateral-damage risks on authenticated or internal traffic, (c) active botnet/scraping waves, and (d) concrete recommended next actions.
+					""".formatted(hours, hours, hours, hours).trim()
+			);
+			case "investigate_false_positives" -> new RenderedPrompt(
+					"False-positive and collateral-damage audit (" + hours + "h window)",
+					"""
+					Audit this Anti-DoS Collector dataset over a %d-hour window for rate-limiting false positives and collateral damage:
+					1. Call `get_collector_overview` (hours=%d) to verify dataset horizon and Valve `relevantAuthScope`, `visitorCookieEnabled`, and `alwaysAllowedIPs` settings.
+					2. Call `run_advisor_diagnostics` (hours=%d) and review any CRITICAL or WARNING findings involving authenticated users, private networks, NAT gateways, or verified search engine crawlers.
+					3. Read `antidos://docs/forensics/3-false-positive-rate-limit-tuning-forensics` if custom SQL drilldowns via `execute_forensic_sql` are needed (for example, identifying exact `sample_uri` paths where `authenticated_count > 0` and `status = 'BLOCKED'`).
+					4. Distinguish multi-user corporate/institutional NAT gateways (high `authenticated_requests` or `returning_requests` ratio) from User-Agent rotating scrapers (0%% auth, low returning ratio).
+					5. Provide prioritized remediation recommendations (`nonRelevantPaths`, `relevantAuthScope`, `alwaysAllowedIPs`, or threshold adjustments) without recommending blanket blocks on privacy relays or shared carrier networks.
+					""".formatted(hours, hours, hours).trim()
+			);
+			case "hunt_stealth_botnets" -> new RenderedPrompt(
+					"Stealth botnet, carpet attack, and scraper hunt (" + hours + "h window)",
+					"""
+					Hunt stealthy botnets, horizontal ASN carpet waves, and automated scrapers across this Collector dataset (%d-hour window):
+					1. Call `get_collector_overview` (hours=%d) to establish the active dataset time horizon and SQL dialect.
+					2. Read `antidos://docs/forensics/4-botnet-forensics-stealth-waves-carpet-attacks-asn-footprints` to apply the Collector's horizontal carpet-attack and bot-score heuristics.
+					3. Use `query_subnet_profiles`, `analyze_user_agents` (hours=%d), and `analyze_endpoints` (hours=%d) to correlate surging subnets, suspicious/outdated browser signatures, and targeted application paths (e.g. `/portal/course/catalog` or `/api/v1/search`).
+					4. If needed, run bounded read-only aggregations via `execute_forensic_sql` on `client_subnet_rollups` (grouped by `asn` and `as_org`) to find ASNs spreading unauthenticated traffic (`authenticated_requests = 0`, low `returning_requests`) across many `/24` or `/64` subnets below per-subnet thresholds.
+					5. For any candidate CIDR or User-Agent block you consider recommending, run `preflight_mitigation_check` first to verify zero collateral damage risk.
+					""".formatted(hours, hours, hours, hours).trim()
+			);
+			case "diagnose_client_issue" -> {
+				String ip = stringArg(args.get("ipAddress"));
+				if (ip == null || ip.isBlank()) {
+					throw new IllegalArgumentException("Required prompt argument 'ipAddress' is missing.");
+				}
+				String path = stringArg(args.get("urlOrPath"));
+				String ua = stringArg(args.get("userAgent"));
+				yield new RenderedPrompt(
+						"Forensic block diagnosis for " + ip,
+						"""
+						Investigate why client `%s`%s%s experienced rate limiting or HTTP 429 responses (%d-hour window):
+						1. Call `diagnose_block` with `ipAddress="%s"`%s%s and `hours=%d`.
+						2. Inspect `query_subnet_profiles` and `list_network_notes_and_reports` for the client's `/24` or `/64` subnet and ASN to check historical baseline behavior and operator annotations.
+						3. Explain clearly:
+						   - Which Valve pipeline stage matched (whitelist bypass, dynamic CIDR rule, dynamic User-Agent rule, static blacklist, or sliding-window rate threshold).
+						   - Whether the client itself breached limits or suffered subnet collateral from neighboring IPs in the same `/24` or `/64`.
+						   - Safe remediation options if the traffic is legitimate.
+						""".formatted(
+								ip,
+								path != null ? " on path `" + path + "`" : "",
+								ua != null ? " with User-Agent `" + ua + "`" : "",
+								hours,
+								ip,
+								path != null ? ", `urlOrPath=\"" + path + "\"`" : "",
+								ua != null ? ", `userAgent=\"" + ua + "\"`" : "",
+								hours
+						).trim()
+				);
+			}
+			default -> throw new IllegalArgumentException("Unknown prompt name: " + name);
+		};
+	}
+
+	private String buildRuntimeEnvironmentJson() {
+		DatasetHorizon horizon = resolveDatasetHorizon();
+		String dialect = sqlExecutor.getDialect();
+		boolean postgres = "POSTGRESQL".equals(dialect);
+
+		Instant ref = horizon.recommendedReferenceTime();
+		Instant refMinus24h = ref.minus(Duration.ofHours(24));
+
+		Map<String, Object> sqlGuidance = new LinkedHashMap<>();
+		sqlGuidance.put("dialect", dialect);
+		if (horizon.historicalSnapshot()) {
+			sqlGuidance.put("snapshotWarning",
+					"IMPORTANT: This database is a historical/offline snapshot whose latest telemetry ends at "
+							+ ref + ". Do NOT filter with datetime('now', ...) or NOW() in custom SQL queries, or you will get 0 rows! "
+							+ "Anchor time filters relative to the snapshot end timestamp shown below.");
+		}
+		if (postgres) {
+			sqlGuidance.put("liveLast24hFilter", "bucket_start >= NOW() - INTERVAL '24 hours'");
+			sqlGuidance.put("snapshotRelative24hFilter",
+					"bucket_start >= TIMESTAMPTZ '" + refMinus24h + "' AND bucket_start <= TIMESTAMPTZ '" + ref + "'");
+		} else {
+			sqlGuidance.put("liveLast24hFilter", "bucket_start >= datetime('now', '-24 hours')");
+			sqlGuidance.put("snapshotRelative24hFilter",
+					"bucket_start >= '" + SQLITE_TS_FMT.format(refMinus24h) + "' AND bucket_start <= '" + SQLITE_TS_FMT.format(ref) + "'");
+			sqlGuidance.put("sqliteEpochNote",
+					"Note: SQLite JDBC stores Instant/Timestamp columns either as ISO text ('YYYY-MM-DD HH:MM:SS...') or epoch milliseconds depending on driver binding; prefer curated tools or inspect MIN(slot_time)/MAX(slot_time) format before writing raw string comparisons.");
+		}
+
+		List<Map<String, Object>> valvesSummary = new ArrayList<>();
+		if (monitoredValveRepository != null) {
+			try {
+				for (MonitoredValve v : monitoredValveRepository.findAll()) {
+					Map<String, Object> vm = new LinkedHashMap<>();
+					vm.put("serverId", v.serverId());
+					vm.put("valveName", v.valveName());
+					vm.put("active", v.isActive());
+					vm.put("pipelineOrder", v.pipelineOrder());
+					vm.put("monitorMode", v.monitorMode());
+					vm.put("simulationMode", v.simulationMode());
+					vm.put("allowedRequestsPerSlot", v.allowedRequestsPerSlot());
+					vm.put("slotLengthSeconds", v.slotLength());
+					vm.put("numberOfSlots", v.numberOfSlots());
+					vm.put("ipv4SubnetMask", v.ipv4SubnetMask());
+					vm.put("ipv6SubnetMask", v.ipv6SubnetMask());
+					vm.put("activeSampleThreshold", v.activeSampleThreshold());
+					vm.put("relevantAuthScope", v.relevantAuthScope());
+					vm.put("visitorCookieEnabled", v.visitorCookieEnabled());
+					vm.put("authTrackingMode", v.authTrackingMode());
+					vm.put("dynamicMitigationEnabled", v.dynamicMitigationEnabled());
+					valvesSummary.add(vm);
+				}
+			} catch (Exception ignored) {
+			}
+		}
+
+		Map<String, Object> env = new LinkedHashMap<>();
+		env.put("configuredMode", properties.getMode().name());
+		env.put("effectiveMode", properties.getEffectiveMode().name());
+		env.put("viewerReadOnly", properties.isViewerMode());
+		env.put("databaseDialect", dialect);
+		env.put("datasetHorizon", horizon);
+		env.put("sqlTimeFilterGuidance", sqlGuidance);
+		env.put("retentionConfig", Map.of(
+				"retentionDays", properties.getRetentionDays(),
+				"activeEventRetentionHours", properties.getActiveEventRetentionHours(),
+				"rollupWindowMinutes", properties.getRollupWindowMinutes(),
+				"rollupRetentionDays", properties.getRollupRetentionDays(),
+				"lowActivityRollupRetentionDays", properties.getLowActivityRollupRetentionDays(),
+				"surgeMinRequests24h", properties.getSurgeMinRequests(),
+				"surgeMultiplierAlert", properties.getSurgeMultiplierAlert()
+		));
+		env.put("mcpSqlSandbox", Map.of(
+				"sqlToolEnabled", properties.getMcp().isSqlToolEnabled(),
+				"queryTimeoutSeconds", properties.getMcp().getSqlQueryTimeoutSeconds(),
+				"maxRows", properties.getMcp().getSqlMaxRows(),
+				"maxCellChars", properties.getMcp().getSqlMaxCellChars()
+		));
+		env.put("monitoredValvesCount", valvesSummary.size());
+		env.put("monitoredValves", valvesSummary);
+		return toJson(env);
+	}
+
+	private String buildSchemaCatalogMarkdown() {
+		StringBuilder sb = new StringBuilder();
+		sb.append("# Anti-DoS Collector Database Schema Catalog\n\n");
+		sb.append("## Critical Forensic Query Rules\n");
+		sb.append("1. **Prefer `client_subnet_rollups` & `subnet_profiles` for analytical slicing:** `client_events` can hold millions of transient slot rows; always include a narrow `slot_time` bound when querying `client_events`.\n");
+		sb.append("2. **Never use SQL `LIKE` on IP columns:** IPv4 ranges use 32-bit unsigned integers (`ip_v4_start <= :end AND ip_v4_end >= :start`). IPv6 ranges use 16-character lowercase hex upper-64-bit prefixes (`ip_v6_start`, `ip_v6_end`). Use the `diagnose_block` tool for exact IP/CIDR containment.\n");
+		sb.append("3. **Check `antidos://runtime/environment` for Snapshot Horizon:** On copied `.db` snapshots in `VIEWER` mode, anchor SQL time bounds to the snapshot's latest timestamp rather than wall-clock `now`.\n");
+		sb.append("4. **Collateral-Damage Indicators:** Always inspect `authenticated_requests` (`authenticated_count`) and `returning_requests` (`returning_count`) before concluding traffic is purely automated.\n\n");
+
+		sb.append("## Live Table Row Counts\n\n");
+		sb.append("| Table Name | Live Row Count | Primary Role |\n");
+		sb.append("|---|---:|---|\n");
+		for (String table : CATALOG_TABLES) {
+			long count = safeTableCount(table);
+			String countStr = count >= 0 ? String.valueOf(count) : "N/A";
+			sb.append("| `").append(table).append("` | ").append(countStr).append(" | ")
+					.append(describeTableRole(table)).append(" |\n");
+		}
+
+		sb.append("\n## Key Table Columns Reference\n\n");
+		sb.append("- **`client_events`**: `id`, `server_id`, `valve_name`, `slot_key`, `slot_time`, `client_key`, `subnet_group`, `ip_version`, `cidr_prefix`, `ip_v4_start`, `ip_v4_end`, `ip_v6_start`, `ip_v6_end`, `request_count`, `retained_count`, `status` (`ACTIVE`|`BLOCKED`|`MARKED`), `distinct_clients`, `distinct_user_agents`, `returning_count`, `authenticated_count`, `ua_mismatch_count`, `asn`, `as_org`, `country_code`, `client_type`, `sample_method`, `sample_uri`, `sample_user_agent`, `sample_authenticated`, `sample_returning_visitor`\n");
+		sb.append("- **`client_subnet_rollups`**: `id`, `bucket_start`, `bucket_end`, `bucket_minutes`, `server_id`, `valve_name`, `subnet_group`, `total_requests`, `active_requests`, `blocked_requests`, `marked_requests`, `distinct_clients`, `distinct_user_agents`, `min_requests_per_client`, `max_requests_per_client`, `slots_active_count`, `asn`, `as_org`, `country_code`, `client_type`, `returning_requests`, `returning_tracked_requests`, `authenticated_requests`, `authenticated_tracked_requests`, `ua_mismatch_requests`\n");
+		sb.append("- **`subnet_profiles`**: `subnet_group`, `first_seen_at`, `last_seen_at`, `days_observed`, `days_dormant`, `baseline_daily_avg`, `peak_daily_requests`, `total_requests`, `last_24h_requests`, `total_blocked_requests`, `last_24h_blocked_requests`, `total_marked_requests`, `last_24h_marked_requests`, `last_24h_surge`, `asn`, `as_org`, `country_code`, `client_type`\n");
+		sb.append("- **`slot_snapshots`**: `id`, `server_id`, `valve_name`, `slot_key`, `start_time`, `end_time`, `total_requests`, `active_counters`, `blocked_counters`, `marked_counters`, `is_completed`\n");
+		sb.append("- **`monitored_valves`**: `server_id`, `valve_name`, `pipeline_order`, `monitor_mode`, `simulation_mode`, `allowed_requests_per_slot`, `slot_length`, `number_of_slots`, `ipv4_subnet_mask`, `ipv6_subnet_mask`, `always_allowed_ips`, `always_forbidden_ips`, `relevant_paths`, `non_relevant_paths`, `relevant_auth_scope`, `active_sample_threshold`, `visitor_cookie_enabled`, `auth_tracking_mode`, `dynamic_mitigation_enabled`, `is_active`\n");
+		sb.append("- **`dim_user_agent`**: `id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `total_requests`, `last_24h_requests`, `last_24h_auth_requests`, `auto_verdict`, `manual_override`, `operator_note`\n");
+		sb.append("- **`network_annotations`**: `id`, `target_type` (`ASN`|`SUBNET`), `target_key`, `asn`, `subnet_group`, `verdict` (`LEGITIMATE`|`INTERNAL`|`SUSPICIOUS`|`MALICIOUS`|`INFO`), `note_markdown`, `updated_at`\n");
+		sb.append("- **`daily_reports`**: `id`, `report_date` (`YYYY-MM-DD`), `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `server_count`, `incident_count`, `report_markdown`\n");
+		sb.append("- **`mitigation_rules` & `mitigation_ua_rules`**: Active and historical dynamic CIDR (`cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`) and User-Agent (`ua_hash_32`, `raw_user_agent`, `status`, `source`, `expires_at`) rules.\n");
+		sb.append("- **`mitigation_audit_log`**: `id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`\n");
+		return sb.toString();
+	}
+
+	private String buildAnnotationsJson() {
+		if (networkAnnotationService == null) {
+			return toJson(Map.of("totalCount", 0, "notes", List.of()));
+		}
+		List<NetworkAnnotation> notes = networkAnnotationService.getAnnotationsFiltered(null, null, null, "updated");
+		Map<String, Object> payload = new LinkedHashMap<>();
+		payload.put("totalCount", networkAnnotationService.getTotalCount());
+		payload.put("verdictCounts", networkAnnotationService.getVerdictCounts());
+		payload.put("count", notes.size());
+		payload.put("notes", notes);
+		return toJson(payload);
+	}
+
+	private long safeTableCount(String tableName) {
+		try {
+			Long cnt = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + tableName, Long.class);
+			return cnt != null ? cnt : 0L;
+		} catch (Exception e) {
+			return -1L;
+		}
+	}
+
+	private static String describeTableRole(String table) {
+		return switch (table) {
+			case "client_events" -> "High-resolution per-slot client/subnet events (24h active, 30d blocked/marked)";
+			case "client_subnet_rollups" -> "Aggregated /24 and /64 time-bucket rollups for historical analytics";
+			case "subnet_profiles" -> "30-day moving baselines, dormancy tracking, and 24h surge multipliers";
+			case "slot_snapshots" -> "Per-valve time-slot request and counter snapshots";
+			case "monitored_valves" -> "Discovered Valve runtime configurations and pipeline metadata";
+			case "endpoint_heartbeats" -> "Monitored Tomcat server health and polling status";
+			case "network_annotations" -> "Permanent analyst notes and verdicts for ASNs and subnets";
+			case "daily_reports" -> "Permanent archived daily Markdown operational summaries";
+			case "dim_user_agent" -> "Normalized User-Agent memory, 3-pillar verdicts, and manual overrides";
+			case "user_agent_hourly_rollups" -> "Hourly User-Agent volume and incident rollups";
+			case "endpoint_rollups" -> "Aggregated URI endpoint hotspot rollups";
+			case "mitigation_rules" -> "Dynamic fleet CIDR block rules and deterrence state";
+			case "mitigation_ua_rules" -> "Dynamic fleet 32-bit FNV-1a User-Agent block rules";
+			case "mitigation_audit_log" -> "Audit trail of manual, autonomous, AI, and sync mitigation events";
+			case "network_entity" -> "Normalized IP/subnet entity enrichment cache";
+			case "intel_source" -> "Configured bot/crawler/anonymizer intelligence sources";
+			case "intel_range" -> "CIDR ranges associated with intelligence sources";
+			case "crawler_feeds" -> "Remote verified crawler feed sync metadata";
+			case "bot_ip_ranges" -> "Verified search engine and AI crawler CIDR ranges";
+			case "poll_event_log" -> "Collector polling latency and ingestion audit trail";
+			default -> "Collector table";
+		};
+	}
+
+	private static <T> T safeOptional(Supplier<Optional<T>> supplier) {
+		try {
+			Optional<T> opt = supplier.get();
+			return opt != null ? opt.orElse(null) : null;
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	private static Instant maxInstant(Instant a, Instant b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return a.isAfter(b) ? a : b;
+	}
+
+	private static int parseHours(Object raw, int fallback) {
+		if (raw == null) {
+			return fallback;
+		}
+		try {
+			int val = Integer.parseInt(String.valueOf(raw).trim());
+			return Math.max(1, Math.min(720, val));
+		} catch (NumberFormatException e) {
+			return fallback;
+		}
+	}
+
+	private static String stringArg(Object raw) {
+		if (raw == null) {
+			return null;
+		}
+		String s = String.valueOf(raw).trim();
+		return s.isEmpty() ? null : s;
+	}
+
+	private String toJson(Object obj) {
+		try {
+			return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(obj);
+		} catch (JsonProcessingException e) {
+			return "{}";
+		}
+	}
+}

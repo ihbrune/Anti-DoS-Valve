@@ -55,6 +55,7 @@ public class DocumentationService {
 	public record DocumentationPayload(String docKey, String title, String html, List<DocumentationTocItem> tableOfContents) {}
 
 	private final Map<String, DocumentationPayload> cachedPayloads = new ConcurrentHashMap<>();
+	private final Map<String, String> cachedRawMarkdown = new ConcurrentHashMap<>();
 	private final Map<String, Node> cachedAsts = new ConcurrentHashMap<>();
 	private final Map<String, List<Heading>> cachedHeadings = new ConcurrentHashMap<>();
 
@@ -99,6 +100,101 @@ public class DocumentationService {
 	}
 
 	/**
+	 * Returns the table of contents for a specific document key.
+	 */
+	public List<DocumentationTocItem> getTableOfContents(String docKey) {
+		return getDocumentation(docKey).tableOfContents();
+	}
+
+	/**
+	 * Returns the raw Markdown source for a specific document key ("ui", "setup", "readme", or "forensics").
+	 */
+	public String getRawMarkdown(String docKey) {
+		String key = normalizeDocKey(docKey);
+		return cachedRawMarkdown.computeIfAbsent(key, k -> {
+			String content = readMarkdownContent(k);
+			return content != null ? content : "";
+		});
+	}
+
+	/**
+	 * Extracts the raw Markdown for a single section matching {@code sectionAnchor} (from its heading
+	 * until the next heading of equal or higher level, ignoring {@code #} lines inside fenced code blocks).
+	 * Returns {@code null} if {@code sectionAnchor} does not match any heading.
+	 */
+	public String getSectionMarkdown(String docKey, String sectionAnchor) {
+		String key = normalizeDocKey(docKey);
+		String raw = getRawMarkdown(key);
+		if (raw.isBlank()) {
+			return null;
+		}
+		if (sectionAnchor == null || sectionAnchor.isBlank()) {
+			return raw;
+		}
+
+		String cleanTarget = normalizeAnchor(sectionAnchor);
+		IdGenerator idGen = IdGenerator.builder().build();
+		String[] lines = raw.split("\\R", -1);
+
+		boolean inCodeFence = false;
+		String fenceDelimiter = null;
+		int startLineIdx = -1;
+		int startHeadingLevel = 0;
+		int endLineIdx = lines.length;
+
+		for (int i = 0; i < lines.length; i++) {
+			String line = lines[i];
+			String trimmed = line.trim();
+			if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+				String marker = trimmed.substring(0, 3);
+				if (!inCodeFence) {
+					inCodeFence = true;
+					fenceDelimiter = marker;
+				} else if (marker.equals(fenceDelimiter)) {
+					inCodeFence = false;
+					fenceDelimiter = null;
+				}
+				continue;
+			}
+			if (inCodeFence) {
+				continue;
+			}
+
+			int level = parseAtxHeadingLevel(trimmed);
+			if (level == 0) {
+				continue;
+			}
+			if (startLineIdx >= 0) {
+				if (level <= startHeadingLevel) {
+					endLineIdx = i;
+					break;
+				}
+				continue;
+			}
+
+			String title = extractAtxHeadingTitle(trimmed, level);
+			String anchorId = idGen.generateId(title);
+			if (matchesAnchor(anchorId, cleanTarget)) {
+				startLineIdx = i;
+				startHeadingLevel = level;
+			}
+		}
+
+		if (startLineIdx < 0) {
+			return null;
+		}
+
+		StringBuilder sb = new StringBuilder();
+		for (int i = startLineIdx; i < endLineIdx; i++) {
+			if (i > startLineIdx) {
+				sb.append('\n');
+			}
+			sb.append(lines[i]);
+		}
+		return sb.toString().stripTrailing();
+	}
+
+	/**
 	 * Extracts and renders only the specific section matching sectionAnchor (including all child
 	 * elements until the next heading of equal or higher level). Ideal for contextual help drawers.
 	 */
@@ -118,33 +214,7 @@ public class DocumentationService {
 		for (Heading h : headings) {
 			String title = extractHeadingText(h);
 			String anchorId = idGen.generateId(title);
-			String simplifiedAnchor = anchorId.replace("-", "");
-			String simplifiedTarget = cleanTarget.replace("-", "");
-			String variantAnchor = simplifiedAnchor.replace("daily", "day").replace("crawlers", "crawler").replace("bots", "bot");
-			String variantTarget = simplifiedTarget.replace("daily", "day").replace("crawlers", "crawler").replace("bots", "bot");
-
-			boolean tokenPrefixMatch = false;
-			String[] targetTokens = cleanTarget.split("[^a-z0-9]+");
-			String[] anchorTokens = anchorId.split("[^a-z0-9]+");
-			if (targetTokens.length >= 2 && anchorTokens.length >= 2) {
-				String t0 = stemWord(targetTokens[0]);
-				String t1 = stemWord(targetTokens[1]);
-				String a0 = stemWord(anchorTokens[0]);
-				String a1 = stemWord(anchorTokens[1]);
-				if (t0.equals(a0) && (t1.equals(a1) || t1.startsWith(a1) || a1.startsWith(t1))) {
-					tokenPrefixMatch = true;
-				}
-			}
-
-			if (anchorId.equalsIgnoreCase(cleanTarget)
-					|| simplifiedAnchor.equalsIgnoreCase(simplifiedTarget)
-					|| anchorId.startsWith(cleanTarget)
-					|| cleanTarget.startsWith(anchorId)
-					|| simplifiedAnchor.contains(simplifiedTarget)
-					|| simplifiedTarget.contains(simplifiedAnchor)
-					|| variantAnchor.contains(variantTarget)
-					|| variantTarget.contains(variantAnchor)
-					|| tokenPrefixMatch) {
+			if (matchesAnchor(anchorId, cleanTarget)) {
 				targetHeading = h;
 				break;
 			}
@@ -188,6 +258,60 @@ public class DocumentationService {
 			s = s.substring(1);
 		}
 		return s;
+	}
+
+	private boolean matchesAnchor(String anchorId, String cleanTarget) {
+		String simplifiedAnchor = anchorId.replace("-", "");
+		String simplifiedTarget = cleanTarget.replace("-", "");
+		String variantAnchor = simplifiedAnchor.replace("daily", "day").replace("crawlers", "crawler").replace("bots", "bot");
+		String variantTarget = simplifiedTarget.replace("daily", "day").replace("crawlers", "crawler").replace("bots", "bot");
+
+		boolean tokenPrefixMatch = false;
+		String[] targetTokens = cleanTarget.split("[^a-z0-9]+");
+		String[] anchorTokens = anchorId.split("[^a-z0-9]+");
+		if (targetTokens.length >= 2 && anchorTokens.length >= 2) {
+			String t0 = stemWord(targetTokens[0]);
+			String t1 = stemWord(targetTokens[1]);
+			String a0 = stemWord(anchorTokens[0]);
+			String a1 = stemWord(anchorTokens[1]);
+			if (t0.equals(a0) && (t1.equals(a1) || t1.startsWith(a1) || a1.startsWith(t1))) {
+				tokenPrefixMatch = true;
+			}
+		}
+
+		return anchorId.equalsIgnoreCase(cleanTarget)
+				|| simplifiedAnchor.equalsIgnoreCase(simplifiedTarget)
+				|| anchorId.startsWith(cleanTarget)
+				|| cleanTarget.startsWith(anchorId)
+				|| simplifiedAnchor.contains(simplifiedTarget)
+				|| simplifiedTarget.contains(simplifiedAnchor)
+				|| variantAnchor.contains(variantTarget)
+				|| variantTarget.contains(variantAnchor)
+				|| tokenPrefixMatch;
+	}
+
+	private static int parseAtxHeadingLevel(String trimmedLine) {
+		int count = 0;
+		while (count < trimmedLine.length() && count < 7 && trimmedLine.charAt(count) == '#') {
+			count++;
+		}
+		if (count >= 1 && count <= 6 && trimmedLine.length() > count && Character.isWhitespace(trimmedLine.charAt(count))) {
+			return count;
+		}
+		return 0;
+	}
+
+	private static String extractAtxHeadingTitle(String trimmedLine, int level) {
+		String title = trimmedLine.substring(level).trim();
+		// Strip optional trailing closing hashes
+		int end = title.length();
+		while (end > 0 && title.charAt(end - 1) == '#') {
+			end--;
+		}
+		if (end < title.length() && (end == 0 || Character.isWhitespace(title.charAt(end - 1)))) {
+			title = title.substring(0, end).trim();
+		}
+		return title;
 	}
 
 	private String stemWord(String word) {

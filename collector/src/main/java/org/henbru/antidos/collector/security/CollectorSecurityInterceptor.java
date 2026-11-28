@@ -5,6 +5,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -60,7 +61,8 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 		}
 
 		boolean isApiRequest = isApiPath(uri);
-		String providedToken = extractToken(request, isApiRequest);
+		boolean isMcpRequest = isMcpPath(uri);
+		String providedToken = extractToken(request, isApiRequest || isMcpRequest);
 		boolean hasTokensConfigured = securityService.hasConfiguredTokens();
 
 		if (providedToken != null) {
@@ -91,6 +93,9 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 		CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
 
+		if (isMcpRequest) {
+			return authorizeMcpRequest(request, response, clientIp, hasTokensConfigured, principal);
+		}
 		if (isApiRequest) {
 			return authorizeApiRequest(request, response, uri, clientIp, hasTokensConfigured, principal);
 		}
@@ -170,6 +175,78 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 		return true;
 	}
 
+	private boolean authorizeMcpRequest(
+			HttpServletRequest request,
+			HttpServletResponse response,
+			String clientIp,
+			boolean hasTokensConfigured,
+			CollectorAuthContext.AuthPrincipal principal) throws IOException {
+
+		if (!properties.getMcp().isEnabled()) {
+			writeJsonError(response, HttpStatus.FORBIDDEN,
+					"FORBIDDEN",
+					"Collector MCP endpoint is disabled via configuration (collector.mcp.enabled=false).");
+			return false;
+		}
+
+		if (!properties.getSecurity().isApiEnabled()
+				&& (principal == null || !principal.authenticatedViaSession())) {
+			writeJsonError(response, HttpStatus.FORBIDDEN,
+					"FORBIDDEN",
+					"Collector API/MCP access is disabled via configuration.");
+			return false;
+		}
+
+		// DNS-rebinding / cross-origin browser protection for unauthenticated requests
+		String origin = request.getHeader(HttpHeaders.ORIGIN);
+		if (principal == null && origin != null && !origin.isBlank() && !isLoopbackOrigin(origin)) {
+			writeJsonError(response, HttpStatus.FORBIDDEN,
+					"FORBIDDEN",
+					"Cross-origin unauthenticated MCP requests are forbidden.");
+			return false;
+		}
+
+		if (principal != null) {
+			return true;
+		}
+
+		if (hasTokensConfigured) {
+			writeJsonError(response, HttpStatus.UNAUTHORIZED,
+					"UNAUTHORIZED",
+					"Authentication token required to access Collector MCP endpoint.");
+			return false;
+		}
+
+		if (CollectorSecurityService.isLoopbackAddress(clientIp) || properties.isDemoMode()) {
+			return true;
+		}
+
+		writeJsonError(response, HttpStatus.UNAUTHORIZED,
+				"UNAUTHORIZED",
+				"Authentication required to access Collector MCP endpoint from non-loopback address.");
+		return false;
+	}
+
+	private static boolean isLoopbackOrigin(String origin) {
+		try {
+			URI parsed = URI.create(origin.trim());
+			String host = parsed.getHost();
+			if (host == null || host.isBlank()) {
+				return false;
+			}
+			String normalized = host.trim();
+			if (normalized.startsWith("[") && normalized.endsWith("]")) {
+				normalized = normalized.substring(1, normalized.length() - 1);
+			}
+			return "localhost".equalsIgnoreCase(normalized)
+					|| "127.0.0.1".equals(normalized)
+					|| "::1".equals(normalized)
+					|| CollectorSecurityService.isLoopbackAddress(normalized);
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
 	private boolean authorizeWebRequest(
 			HttpServletRequest request,
 			HttpServletResponse response,
@@ -231,6 +308,10 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 	private static boolean isApiPath(String uri) {
 		return uri != null && (uri.equals("/api/v1") || uri.startsWith("/api/v1/"));
+	}
+
+	private static boolean isMcpPath(String uri) {
+		return uri != null && (uri.equals("/mcp") || uri.startsWith("/mcp/"));
 	}
 
 	private static boolean isOperationalApiPath(String uri) {

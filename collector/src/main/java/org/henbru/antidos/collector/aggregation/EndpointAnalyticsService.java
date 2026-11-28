@@ -210,8 +210,24 @@ public class EndpointAnalyticsService {
 			String statusFilter,
 			int limit
 	) {
+		return getEndpointAnalytics(hours, Instant.now(), servers, valves, excludeInternal, excludeAutomated, statusFilter, limit);
+	}
+
+	/**
+	 * Computes the aggregated endpoint analytics dashboard relative to {@code referenceTime}.
+	 */
+	public EndpointAnalyticsDashboard getEndpointAnalytics(
+			int hours,
+			Instant referenceTime,
+			List<String> servers,
+			List<String> valves,
+			boolean excludeInternal,
+			boolean excludeAutomated,
+			String statusFilter,
+			int limit
+	) {
 		int safeHours = hours > 0 ? hours : 24;
-		Instant now = Instant.now();
+		Instant now = referenceTime != null ? referenceTime : Instant.now();
 		Instant fromTime = now.minus(safeHours, ChronoUnit.HOURS);
 		String effStatus = (statusFilter != null && !statusFilter.isBlank()) ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
 
@@ -398,8 +414,22 @@ public class EndpointAnalyticsService {
 			List<String> servers,
 			List<String> valves
 	) {
+		return getEndpointDrilldown(endpoint, method, hours, Instant.now(), servers, valves);
+	}
+
+	/**
+	 * Loads detailed forensic drilldown for a specific target endpoint relative to {@code referenceTime}.
+	 */
+	public EndpointDrilldownDto getEndpointDrilldown(
+			String endpoint,
+			String method,
+			int hours,
+			Instant referenceTime,
+			List<String> servers,
+			List<String> valves
+	) {
 		int safeHours = hours > 0 ? hours : 24;
-		Instant now = Instant.now();
+		Instant now = referenceTime != null ? referenceTime : Instant.now();
 		Instant fromTime = now.minus(safeHours, ChronoUnit.HOURS);
 		String cleanEndpoint = EndpointRollup.normalizeUri(endpoint);
 		String effMethod = (method != null && !method.isBlank()) ? method.trim().toUpperCase(Locale.ROOT) : "GET";

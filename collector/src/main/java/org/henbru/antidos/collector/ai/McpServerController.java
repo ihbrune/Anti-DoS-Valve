@@ -1,0 +1,535 @@
+package org.henbru.antidos.collector.ai;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import org.henbru.antidos.collector.ai.CollectorForensicTools.ToolSpec;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.KnowledgeContent;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.KnowledgeResource;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.KnowledgeResourceTemplate;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.PromptArgument;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.PromptDefinition;
+import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.RenderedPrompt;
+import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.security.CollectorAuthContext;
+import org.henbru.antidos.collector.security.CollectorSecurityService;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.util.StreamUtils;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Zero-dependency Model Context Protocol (MCP) Streamable HTTP controller ({@code /mcp}).
+ * Implements JSON-RPC 2.0 discovery and execution for Tools, Resources, Resource Templates,
+ * and Prompts across protocol versions {@code 2025-06-18}, {@code 2025-03-26}, and {@code 2024-11-05}.
+ */
+@RestController
+@RequestMapping("/mcp")
+@ConditionalOnWebApplication
+public class McpServerController {
+
+	public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
+	public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
+	public static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+
+	private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of(
+			"2025-06-18",
+			"2025-03-26",
+			"2024-11-05"
+	);
+
+	private static final int ERR_PARSE = -32700;
+	private static final int ERR_INVALID_REQUEST = -32600;
+	private static final int ERR_METHOD_NOT_FOUND = -32601;
+	private static final int ERR_INVALID_PARAMS = -32602;
+	private static final int ERR_INTERNAL = -32603;
+
+	private static final int MAX_SESSIONS = 1024;
+	private static final Duration SESSION_TTL = Duration.ofHours(2);
+
+	private static final String SERVER_INSTRUCTIONS = """
+			Anti-DoS Collector Forensic MCP Server:
+			1. Start by calling `get_collector_overview` or reading resource `antidos://runtime/environment` to inspect the active SQL dialect (SQLITE vs POSTGRESQL), operational mode (VIEWER/OPERATOR/FULL), monitored Valves, and the dataset timestamp horizon. When inspecting an offline historical snapshot, anchor time windows to `recommendedReferenceTime` rather than wall-clock `now`.
+			2. Prefer curated forensic tools (`run_advisor_diagnostics`, `diagnose_block`, `query_subnet_rollups`, `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`) for fast, domain-accurate answers.
+			3. Before running custom SQL via `execute_forensic_sql`, consult `antidos://schema/catalog` and `antidos://docs/forensics/toc` (or `antidos://docs/forensics/{section}`). Never full-scan `client_events` without narrow time bounds, never use SQL `LIKE` on IP columns, and always check `authenticated_requests` and `returning_requests` before concluding traffic is malicious.
+			""".trim();
+
+	private final CollectorProperties properties;
+	private final CollectorSecurityService securityService;
+	private final CollectorKnowledgeProvider knowledgeProvider;
+	private final CollectorForensicTools forensicTools;
+	private final ObjectMapper objectMapper;
+	private final ConcurrentHashMap<String, Instant> activeSessions = new ConcurrentHashMap<>();
+
+	public McpServerController(
+			CollectorProperties properties,
+			CollectorSecurityService securityService,
+			CollectorKnowledgeProvider knowledgeProvider,
+			CollectorForensicTools forensicTools,
+			ObjectMapper objectMapper) {
+		this.properties = properties;
+		this.securityService = securityService;
+		this.knowledgeProvider = knowledgeProvider;
+		this.forensicTools = forensicTools;
+		this.objectMapper = objectMapper;
+	}
+
+	@PostMapping
+	public ResponseEntity<byte[]> handlePost(
+			HttpServletRequest request,
+			@RequestHeader(value = HEADER_SESSION_ID, required = false) String incomingSessionId) {
+
+		byte[] rawBody;
+		try {
+			rawBody = StreamUtils.copyToByteArray(request.getInputStream());
+		} catch (IOException e) {
+			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+					jsonRpcError(null, ERR_PARSE, "Failed to read request body: " + e.getMessage()));
+		}
+
+		if (rawBody.length == 0) {
+			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+					jsonRpcError(null, ERR_PARSE, "Empty JSON-RPC request body."));
+		}
+
+		JsonNode root;
+		try {
+			root = objectMapper.readTree(rawBody);
+		} catch (Exception e) {
+			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload: " + e.getMessage()));
+		}
+
+		if (incomingSessionId != null && !incomingSessionId.isBlank()) {
+			touchSession(incomingSessionId.trim());
+		}
+
+		ResponseHeadersHolder headersHolder = new ResponseHeadersHolder(
+				incomingSessionId != null && !incomingSessionId.isBlank() ? incomingSessionId.trim() : null);
+
+		if (root.isArray()) {
+			if (root.isEmpty()) {
+				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
+			}
+			List<Map<String, Object>> batchResponses = new ArrayList<>();
+			for (JsonNode item : root) {
+				Optional<Map<String, Object>> resp = processSingleMessage(item, headersHolder);
+				resp.ifPresent(batchResponses::add);
+			}
+			if (batchResponses.isEmpty()) {
+				return acceptedEmptyResponse(headersHolder.sessionId, headersHolder.protocolVersion);
+			}
+			return jsonResponse(HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, batchResponses);
+		}
+
+		if (root.isObject()) {
+			Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
+			if (singleResponse.isEmpty()) {
+				return acceptedEmptyResponse(headersHolder.sessionId, headersHolder.protocolVersion);
+			}
+			return jsonResponse(HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
+		}
+
+		return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+				jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
+	}
+
+	/**
+	 * Per MCP Streamable HTTP specification, servers that do not emit unsolicited server-initiated
+	 * SSE streams return {@code 405 Method Not Allowed} on {@code GET /mcp}.
+	 */
+	@GetMapping
+	public ResponseEntity<Void> handleGet() {
+		return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+				.allow(HttpMethod.POST, HttpMethod.DELETE, HttpMethod.OPTIONS)
+				.build();
+	}
+
+	@DeleteMapping
+	public ResponseEntity<Void> handleDelete(
+			@RequestHeader(value = HEADER_SESSION_ID, required = false) String sessionId) {
+		if (sessionId != null && !sessionId.isBlank()) {
+			activeSessions.remove(sessionId.trim());
+		}
+		return ResponseEntity.noContent().build();
+	}
+
+	@RequestMapping(method = RequestMethod.OPTIONS)
+	public ResponseEntity<Void> handleOptions() {
+		return ResponseEntity.noContent()
+				.allow(HttpMethod.POST, HttpMethod.DELETE, HttpMethod.OPTIONS)
+				.build();
+	}
+
+	private Optional<Map<String, Object>> processSingleMessage(JsonNode msg, ResponseHeadersHolder headersHolder) {
+		if (msg == null || !msg.isObject()) {
+			return Optional.of(jsonRpcError(null, ERR_INVALID_REQUEST, "Invalid JSON-RPC message object."));
+		}
+
+		JsonNode jsonrpcNode = msg.get("jsonrpc");
+		boolean hasId = msg.has("id");
+		Object idValue = hasId ? extractId(msg.get("id")) : null;
+
+		if (jsonrpcNode == null || !"2.0".equals(jsonrpcNode.asText())) {
+			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing or unsupported jsonrpc version (expected '2.0')."));
+		}
+
+		JsonNode methodNode = msg.get("method");
+		if (methodNode == null || !methodNode.isTextual() || methodNode.asText().isBlank()) {
+			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing JSON-RPC 'method' string."));
+		}
+
+		String method = methodNode.asText().trim();
+		JsonNode paramsNode = msg.get("params");
+
+		if (!hasId) {
+			return Optional.empty();
+		}
+
+		try {
+			Object result = switch (method) {
+				case "initialize" -> handleInitialize(paramsNode, headersHolder);
+				case "ping" -> Map.of();
+				case "tools/list" -> handleToolsList();
+				case "tools/call" -> handleToolsCall(paramsNode);
+				case "resources/list" -> handleResourcesList();
+				case "resources/templates/list" -> handleResourceTemplatesList();
+				case "resources/read" -> handleResourcesRead(paramsNode);
+				case "prompts/list" -> handlePromptsList();
+				case "prompts/get" -> handlePromptsGet(paramsNode);
+				default -> null;
+			};
+
+			if (result == null) {
+				return Optional.of(jsonRpcError(idValue, ERR_METHOD_NOT_FOUND, "Unsupported MCP method: " + method));
+			}
+			return Optional.of(jsonRpcSuccess(idValue, result));
+		} catch (McpRpcException rpcEx) {
+			return Optional.of(jsonRpcError(idValue, rpcEx.code, rpcEx.getMessage()));
+		} catch (Exception ex) {
+			return Optional.of(jsonRpcError(idValue, ERR_INTERNAL, "Internal MCP server error: " + ex.getMessage()));
+		}
+	}
+
+	private Map<String, Object> handleInitialize(JsonNode params, ResponseHeadersHolder headersHolder) {
+		String requestedVersion = params != null && params.hasNonNull("protocolVersion")
+				? params.get("protocolVersion").asText().trim()
+				: DEFAULT_PROTOCOL_VERSION;
+		String negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.contains(requestedVersion)
+				? requestedVersion
+				: DEFAULT_PROTOCOL_VERSION;
+
+		String newSessionId = createSession();
+		headersHolder.sessionId = newSessionId;
+		headersHolder.protocolVersion = negotiatedVersion;
+
+		Map<String, Object> capabilities = new LinkedHashMap<>();
+		capabilities.put("tools", Map.of("listChanged", false));
+		capabilities.put("resources", Map.of("subscribe", false, "listChanged", false));
+		capabilities.put("prompts", Map.of("listChanged", false));
+
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("protocolVersion", negotiatedVersion);
+		result.put("capabilities", capabilities);
+		result.put("serverInfo", Map.of(
+				"name", "anti-dos-collector",
+				"version", "2.1.0"
+		));
+		result.put("instructions", SERVER_INSTRUCTIONS);
+		return result;
+	}
+
+	private Map<String, Object> handleToolsList() {
+		List<Map<String, Object>> toolDefs = new ArrayList<>();
+		for (ToolSpec spec : forensicTools.listTools()) {
+			Map<String, Object> def = new LinkedHashMap<>();
+			def.put("name", spec.name());
+			def.put("title", spec.title());
+			def.put("description", spec.description());
+			def.put("inputSchema", spec.inputSchema());
+			def.put("annotations", Map.of(
+					"title", spec.title(),
+					"readOnlyHint", !spec.mutating(),
+					"destructiveHint", false,
+					"idempotentHint", !spec.mutating(),
+					"openWorldHint", false
+			));
+			toolDefs.add(def);
+		}
+		return Map.of("tools", toolDefs);
+	}
+
+	private Map<String, Object> handleToolsCall(JsonNode params) {
+		if (params == null || !params.isObject()) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, "tools/call requires a JSON object in 'params'.");
+		}
+		JsonNode nameNode = params.get("name");
+		if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, "tools/call requires a non-empty tool 'name'.");
+		}
+		String toolName = nameNode.asText().trim();
+		ToolSpec spec = forensicTools.findTool(toolName)
+				.orElseThrow(() -> new McpRpcException(ERR_INVALID_PARAMS, "Unknown MCP tool: " + toolName));
+
+		if (spec.mutating()) {
+			CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
+			if (!securityService.hasConfiguredTokens() || principal == null || !properties.canModifyOperationalData()) {
+				return toolTextResult("Forbidden: mutating MCP tools require an authenticated operational token and writable Collector mode.", true);
+			}
+		}
+
+		Map<String, Object> args = Map.of();
+		JsonNode argsNode = params.get("arguments");
+		if (argsNode != null && !argsNode.isNull()) {
+			if (!argsNode.isObject()) {
+				throw new McpRpcException(ERR_INVALID_PARAMS, "Tool 'arguments' must be a JSON object.");
+			}
+			args = objectMapper.convertValue(argsNode, new TypeReference<>() {});
+		}
+
+		try {
+			Object output = spec.handler().apply(args);
+			String jsonText = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(output);
+			return toolTextResult(jsonText, false);
+		} catch (IllegalArgumentException | IllegalStateException | DataAccessException ex) {
+			return toolTextResult("Error: " + ex.getMessage(), true);
+		} catch (Exception ex) {
+			return toolTextResult("Unexpected tool execution error: " + ex.getMessage(), true);
+		}
+	}
+
+	private Map<String, Object> handleResourcesList() {
+		List<Map<String, Object>> resources = new ArrayList<>();
+		for (KnowledgeResource r : knowledgeProvider.listResources()) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("uri", r.uri());
+			item.put("name", r.name());
+			item.put("description", r.description());
+			item.put("mimeType", r.mimeType());
+			resources.add(item);
+		}
+		return Map.of("resources", resources);
+	}
+
+	private Map<String, Object> handleResourceTemplatesList() {
+		List<Map<String, Object>> templates = new ArrayList<>();
+		for (KnowledgeResourceTemplate t : knowledgeProvider.listResourceTemplates()) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("uriTemplate", t.uriTemplate());
+			item.put("name", t.name());
+			item.put("description", t.description());
+			item.put("mimeType", t.mimeType());
+			templates.add(item);
+		}
+		return Map.of("resourceTemplates", templates);
+	}
+
+	private Map<String, Object> handleResourcesRead(JsonNode params) {
+		if (params == null || !params.isObject() || !params.hasNonNull("uri")) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, "resources/read requires a 'uri' string parameter.");
+		}
+		String uri = params.get("uri").asText();
+		try {
+			KnowledgeContent content = knowledgeProvider.readResource(uri);
+			Map<String, Object> entry = new LinkedHashMap<>();
+			entry.put("uri", content.uri());
+			entry.put("mimeType", content.mimeType());
+			entry.put("text", content.text());
+			return Map.of("contents", List.of(entry));
+		} catch (IllegalArgumentException ex) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, ex.getMessage());
+		}
+	}
+
+	private Map<String, Object> handlePromptsList() {
+		List<Map<String, Object>> prompts = new ArrayList<>();
+		for (PromptDefinition p : knowledgeProvider.listPrompts()) {
+			List<Map<String, Object>> args = new ArrayList<>();
+			for (PromptArgument a : p.arguments()) {
+				args.add(Map.of(
+						"name", a.name(),
+						"description", a.description(),
+						"required", a.required()
+				));
+			}
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("name", p.name());
+			item.put("description", p.description());
+			item.put("arguments", args);
+			prompts.add(item);
+		}
+		return Map.of("prompts", prompts);
+	}
+
+	private Map<String, Object> handlePromptsGet(JsonNode params) {
+		if (params == null || !params.isObject() || !params.hasNonNull("name")) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, "prompts/get requires a 'name' string parameter.");
+		}
+		String name = params.get("name").asText();
+		Map<String, Object> args = Map.of();
+		JsonNode argsNode = params.get("arguments");
+		if (argsNode != null && argsNode.isObject()) {
+			args = objectMapper.convertValue(argsNode, new TypeReference<>() {});
+		}
+		try {
+			RenderedPrompt rendered = knowledgeProvider.renderPrompt(name, args);
+			Map<String, Object> message = Map.of(
+					"role", "user",
+					"content", Map.of(
+							"type", "text",
+							"text", rendered.userMessage()
+					)
+			);
+			return Map.of(
+					"description", rendered.description(),
+					"messages", List.of(message)
+			);
+		} catch (IllegalArgumentException ex) {
+			throw new McpRpcException(ERR_INVALID_PARAMS, ex.getMessage());
+		}
+	}
+
+	private static Map<String, Object> toolTextResult(String text, boolean isError) {
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("content", List.of(Map.of(
+				"type", "text",
+				"text", text
+		)));
+		result.put("isError", isError);
+		return result;
+	}
+
+	private static Map<String, Object> jsonRpcSuccess(Object id, Object result) {
+		Map<String, Object> resp = new LinkedHashMap<>();
+		resp.put("jsonrpc", "2.0");
+		resp.put("id", id);
+		resp.put("result", result);
+		return resp;
+	}
+
+	private static Map<String, Object> jsonRpcError(Object id, int code, String message) {
+		Map<String, Object> err = new LinkedHashMap<>();
+		err.put("code", code);
+		err.put("message", message);
+
+		Map<String, Object> resp = new LinkedHashMap<>();
+		resp.put("jsonrpc", "2.0");
+		resp.put("id", id);
+		resp.put("error", err);
+		return resp;
+	}
+
+	private static Object extractId(JsonNode idNode) {
+		if (idNode == null || idNode.isNull()) {
+			return null;
+		}
+		if (idNode.isIntegralNumber()) {
+			return idNode.numberValue();
+		}
+		if (idNode.isFloatingPointNumber()) {
+			return idNode.doubleValue();
+		}
+		if (idNode.isTextual()) {
+			return idNode.asText();
+		}
+		return idNode.toString();
+	}
+
+	private ResponseEntity<byte[]> acceptedEmptyResponse(String sessionId, String protocolVersion) {
+		HttpHeaders headers = new HttpHeaders();
+		if (sessionId != null) {
+			headers.set(HEADER_SESSION_ID, sessionId);
+		}
+		if (protocolVersion != null) {
+			headers.set(HEADER_PROTOCOL_VERSION, protocolVersion);
+		}
+		return new ResponseEntity<>(new byte[0], headers, HttpStatus.ACCEPTED);
+	}
+
+	private ResponseEntity<byte[]> jsonResponse(
+			HttpStatus status,
+			String sessionId,
+			String protocolVersion,
+			Object bodyObject) {
+		byte[] bytes;
+		try {
+			bytes = objectMapper.writeValueAsBytes(bodyObject);
+		} catch (Exception e) {
+			bytes = "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"Serialization error\"}}"
+					.getBytes(StandardCharsets.UTF_8);
+		}
+		HttpHeaders headers = new HttpHeaders();
+		headers.setContentType(new MediaType(MediaType.APPLICATION_JSON, StandardCharsets.UTF_8));
+		if (sessionId != null) {
+			headers.set(HEADER_SESSION_ID, sessionId);
+		}
+		if (protocolVersion != null) {
+			headers.set(HEADER_PROTOCOL_VERSION, protocolVersion);
+		}
+		return new ResponseEntity<>(bytes, headers, status);
+	}
+
+	private String createSession() {
+		Instant now = Instant.now();
+		if (activeSessions.size() >= MAX_SESSIONS) {
+			Instant cutoff = now.minus(SESSION_TTL);
+			activeSessions.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
+			if (activeSessions.size() >= MAX_SESSIONS) {
+				String firstKey = activeSessions.keys().nextElement();
+				if (firstKey != null) {
+					activeSessions.remove(firstKey);
+				}
+			}
+		}
+		String id = UUID.randomUUID().toString();
+		activeSessions.put(id, now);
+		return id;
+	}
+
+	private void touchSession(String sessionId) {
+		activeSessions.computeIfPresent(sessionId, (k, v) -> Instant.now());
+	}
+
+	private static final class ResponseHeadersHolder {
+		String sessionId;
+		String protocolVersion;
+
+		ResponseHeadersHolder(String sessionId) {
+			this.sessionId = sessionId;
+		}
+	}
+
+	private static final class McpRpcException extends RuntimeException {
+		final int code;
+
+		McpRpcException(int code, String message) {
+			super(message);
+			this.code = code;
+		}
+	}
+}
