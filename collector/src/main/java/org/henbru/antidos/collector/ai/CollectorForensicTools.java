@@ -1,5 +1,6 @@
 package org.henbru.antidos.collector.ai;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -14,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import org.henbru.antidos.collector.advisor.AdvisorReport;
 import org.henbru.antidos.collector.advisor.AdvisorService;
@@ -58,8 +60,39 @@ import org.springframework.stereotype.Service;
 public class CollectorForensicTools {
 
 	private static final int MAX_DIAGNOSIS_EVENT_SAMPLES = 25;
+	private static final int SUMMARY_DIAGNOSIS_EVENT_SAMPLES = 5;
 	private static final DateTimeFormatter FALLBACK_UTC_FMT =
 			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+	private static final ObjectMapper JSON_PARSER = new ObjectMapper();
+
+	private static final List<String> CLIENT_TYPES = List.of(
+			"DATACENTER", "RESIDENTIAL", "MOBILE", "SEARCH_ENGINE",
+			"AI_CRAWLER", "PRIVACY_RELAY", "TOR_EXIT_NODE", "PRIVATE_NETWORK"
+	);
+	private static final List<String> DETAIL_LEVELS = List.of("summary", "full");
+	private static final List<String> SUBNET_PATTERNS = List.of(
+			"ALL", "HIGH_SURGE", "DORMANT_BREAKOUT", "RECENT_BLOCKS", "CONSISTENT"
+	);
+	private static final List<String> SUBNET_SORT_BY = List.of(
+			"SURGE", "REQUESTS_24H", "BLOCKED_24H", "TOTAL_REQUESTS", "DORMANT"
+	);
+	private static final List<String> EVENT_STATUSES = List.of("ALL", "BLOCKED", "MARKED", "ACTIVE");
+	private static final List<String> HTTP_METHODS = List.of("GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH");
+	private static final List<String> ANNOTATION_TARGET_TYPES = List.of("ASN", "SUBNET");
+	private static final List<String> ANNOTATION_VERDICTS = List.of(
+			"LEGITIMATE", "INTERNAL", "SUSPICIOUS", "MALICIOUS", "INFO"
+	);
+	private static final List<String> REFERENCE_TOPICS = List.of(
+			"environment", "schema", "runbook_toc", "runbook_section", "annotations"
+	);
+	private static final Set<String> COMPACT_TOOL_NAMES = Set.of(
+			"get_collector_overview",
+			"run_advisor_diagnostics",
+			"diagnose_block",
+			"query_subnet_rollups",
+			"get_forensic_reference",
+			"execute_forensic_sql"
+	);
 
 	public record ToolSpec(
 			String name,
@@ -128,15 +161,23 @@ public class CollectorForensicTools {
 	}
 
 	public List<ToolSpec> listTools() {
+		return listTools(true);
+	}
+
+	public List<ToolSpec> listTools(boolean respectProfile) {
+		boolean compact = respectProfile && "compact".equalsIgnoreCase(properties.getMcp().getToolProfile());
 		List<ToolSpec> tools = new ArrayList<>();
 
 		tools.add(new ToolSpec(
 				"get_collector_overview",
 				"Collector & Fleet Overview",
-				"Returns Collector runtime mode, SQL dialect, dataset timestamp horizon (auto-anchoring historical snapshots), monitored server heartbeats, active Valve configurations, window request/block/mark totals, and active mitigation rule counts.",
+				compact
+						? "Returns mode, SQL dialect, snapshot timestamp horizon, window request/block totals, and Valve summary. Call first."
+						: "What is the current traffic volume, mode, and fleet health? Returns Collector runtime mode, SQL dialect, dataset timestamp horizon (auto-anchoring historical snapshots), monitored server heartbeats, Valve configurations, window totals, and active mitigation counts. Use first before any investigation.",
 				objectSchema(Map.of(
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
-						"referenceTime", strProp("Optional ISO-8601 window end timestamp (e.g. 2026-11-22T15:00:00Z). Defaults to latest dataset timestamp on historical snapshots or current UTC time on live instances.")
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"referenceTime", strProp("Optional ISO-8601 window end timestamp (e.g. 2026-11-22T15:00:00Z). Defaults to latest dataset timestamp on historical snapshots or current UTC time on live instances."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeOverview
@@ -145,12 +186,15 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"run_advisor_diagnostics",
 				"Expert Rate-Limit & Threat Advisor",
-				"Evaluates telemetry against 8 expert rules: blocked authenticated users, search engine collateral, unwhitelisted RFC 1918 subnets, corporate NAT vs. chameleon scrapers, datacenter scraping waves, stealth carpet attacks, and missing active sampling.",
+				compact
+						? "Runs 8 expert rules to detect false positives, blocked auth/crawlers, internal subnets, and stealth botnet waves."
+						: "Are legitimate users, crawlers, or internal subnets being blocked, or are stealth attacks happening? Evaluates telemetry against 8 expert rules (authenticated user lockouts, crawler collateral, RFC 1918 misses, NAT vs. scrapers, datacenter waves, stealth carpet attacks, missing sampling).",
 				objectSchema(Map.of(
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
-						"valves", strArrayProp("Optional filter list of Valve monitor names.")
+						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeAdvisor
@@ -159,17 +203,20 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"diagnose_block",
 				"6-Stage Client Block Diagnosis",
-				"Investigates why a specific IPv4/IPv6 address, CIDR range, User-Agent, or URL path (e.g. /portal/course/catalog) was blocked, marked, or bypassed across Valve regex rules, dynamic CIDR/UA mitigations, observed slot events, and subnet rollups.",
+				compact
+						? "Diagnoses why an IP/CIDR, User-Agent, or URL path was blocked or bypassed across all 6 Valve/mitigation stages."
+						: "Why was a specific IPv4/IPv6 address, CIDR range, User-Agent, or URL path blocked, marked, or bypassed? Traces all 6 Valve regex, dynamic CIDR/UA, slot event, and subnet rollup stages.",
 				objectSchema(Map.of(
 						"ipAddress", strProp("Client IPv4/IPv6 address or CIDR range (e.g. 203.0.113.42 or 198.51.100.0/24)."),
 						"userAgent", strProp("Full User-Agent header or substring."),
 						"urlOrPath", strProp("Target URL or request path (e.g. /api/v1/search)."),
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"assumeAuthenticated", boolProp("Simulate evaluation as an authenticated user session (default: false)."),
-						"assumeReturningVisitor", boolProp("Simulate evaluation with a valid returning visitor cookie (default: false).")
+						"assumeReturningVisitor", boolProp("Simulate evaluation with a valid returning visitor cookie (default: false)."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeDiagnoseBlock
@@ -178,17 +225,19 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"query_subnet_rollups",
 				"Query Aggregated Subnet Rollups",
-				"Queries persistent /24 (IPv4) and /64 (IPv6) time-bucket rollups with request counts, blocked/marked counts, distinct client cardinality, User-Agent diversity, returning cookie counts, authenticated counts, ASN, and client classification.",
+				compact
+						? "Queries time-windowed /24 and /64 rollups with request/block/auth/returning counts, ASN, and clientType."
+						: "Which /24 or /64 subnets generated traffic, blocks, or authenticated hits in a time window? Use for time-windowed slicing, ASN/clientType filtering, and auth/returning ratios (not for 30-day baselines — use query_subnet_profiles).",
 				objectSchema(Map.of(
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
-						"asn", intProp("Optional Autonomous System Number (e.g. 64512)."),
-						"clientTypes", strArrayProp("Optional client classifications (DATACENTER, RESIDENTIAL, MOBILE, SEARCH_ENGINE, AI_CRAWLER, PRIVACY_RELAY, TOR_EXIT_NODE, PRIVATE_NETWORK)."),
-						"limit", intProp("Maximum rows to return (default: 50, max: 200)."),
-						"offset", intProp("Pagination offset (default: 0).")
+						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
+						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list."),
+						"limit", boundedIntProp(1, 200, 50, "Maximum rows to return (default: 50, max: 200)."),
+						"offset", boundedIntProp(0, 100_000, 0, "Pagination offset (default: 0).")
 				), List.of()),
 				false,
 				this::executeQuerySubnetRollups
@@ -197,17 +246,17 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"query_subnet_profiles",
 				"Query 30-Day Subnet Surge Profiles",
-				"Queries 30-day behavioral subnet profiles with baseline daily averages, 24h surge multipliers, dormancy breakouts, and blocked/marked request totals.",
+				"Which subnets are surging above their 30-day baseline or breaking out of dormancy? Use for 30-day surge and dormancy baselines (not for time-windowed auth/UA ratios — use query_subnet_rollups).",
 				objectSchema(Map.of(
-						"pattern", strProp("Activity filter: ALL (default), HIGH_SURGE, DORMANT_BREAKOUT, RECENT_BLOCKS, CONSISTENT."),
-						"minRequests24h", intProp("Minimum 24h request count filter."),
+						"pattern", enumProp(SUBNET_PATTERNS, "ALL", "Activity filter (default: ALL)."),
+						"minRequests24h", boundedIntProp(0, 100_000_000, null, "Minimum 24h request count filter."),
 						"subnetQuery", strProp("Optional subnet CIDR or organization search query."),
-						"asn", intProp("Optional Autonomous System Number (e.g. 64512)."),
+						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
 						"asOrg", strProp("Optional ASN organization substring."),
-						"clientTypes", strArrayProp("Optional client classification filter list."),
-						"sortBy", strProp("Sort order: SURGE (default), REQUESTS_24H, BLOCKED_24H, TOTAL_REQUESTS, DORMANT."),
-						"limit", intProp("Maximum profiles to return (default: 50, max: 200)."),
-						"offset", intProp("Pagination offset (default: 0).")
+						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list."),
+						"sortBy", enumProp(SUBNET_SORT_BY, "SURGE", "Sort order (default: SURGE)."),
+						"limit", boundedIntProp(1, 200, 50, "Maximum profiles to return (default: 50, max: 200)."),
+						"offset", boundedIntProp(0, 100_000, 0, "Pagination offset (default: 0).")
 				), List.of()),
 				false,
 				this::executeQuerySubnetProfiles
@@ -216,18 +265,18 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"analyze_endpoints",
 				"Endpoint Hotspot & URI Drilldown",
-				"Analyzes top requested or attacked normalized application endpoints (stripping session matrix parameters), or performs a subnet/User-Agent origin drilldown on a single endpoint path.",
+				"Which application URI paths receive the most traffic or blocks, and which subnets/User-Agents hit a specific path? Analyzes top normalized endpoints or drills down on a single endpointDrilldown path.",
 				objectSchema(Map.of(
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"excludeInternal", boolProp("Exclude internal network traffic."),
 						"excludeAutomated", boolProp("Exclude configured automated health/sync prefixes."),
-						"status", strProp("Event status filter: ALL (default), BLOCKED, MARKED, ACTIVE."),
+						"status", enumProp(EVENT_STATUSES, "ALL", "Event status filter (default: ALL)."),
 						"endpointDrilldown", strProp("Optional specific endpoint path (e.g. /portal/course/catalog) to inspect top originating subnets and User-Agents."),
-						"method", strProp("HTTP method for endpointDrilldown (default: GET)."),
-						"limit", intProp("Maximum endpoints to return (default: 30, max: 100).")
+						"method", enumProp(HTTP_METHODS, "GET", "HTTP method for endpointDrilldown (default: GET)."),
+						"limit", boundedIntProp(1, 100, 30, "Maximum endpoints to return (default: 30, max: 100).")
 				), List.of()),
 				false,
 				this::executeAnalyzeEndpoints
@@ -235,15 +284,15 @@ public class CollectorForensicTools {
 
 		tools.add(new ToolSpec(
 				"analyze_user_agents",
-				"User-Agent Forensics & 3-Pillar Heuristics",
-				"Evaluates sampled User-Agents using browser family classification, version lag, Stage-0 immunity checks, and 3-pillar botnet heuristics (ultra-spread residential proxy, incident/mitigation correlation, datacenter concentration).",
+				"User-Agent Forensics & Botnet Heuristics",
+				"Which User-Agents look automated, outdated, or part of a distributed botnet wave? Evaluates sampled User-Agents for browser family, version lag, immunity, and botnet spread/concentration.",
 				objectSchema(Map.of(
-						"hours", intProp("Lookback window in hours (default: 24, max: 720)."),
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"suspiciousOnly", boolProp("Return only User-Agent items flagged as suspicious (default: false)."),
-						"limit", intProp("Maximum User-Agent items to return (default: 30, max: 100).")
+						"limit", boundedIntProp(1, 100, 30, "Maximum User-Agent items to return (default: 30, max: 100).")
 				), List.of()),
 				false,
 				this::executeAnalyzeUserAgents
@@ -252,13 +301,14 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"list_network_notes_and_reports",
 				"Operator Annotations & Daily Operational Reports",
-				"Retrieves persistent operator network annotations (ASN/SUBNET verdicts and Markdown notes) plus recent daily operational report summaries or the full report Markdown for a specific YYYY-MM-DD date.",
+				"What did human operators already record about ASNs, subnets, or daily incidents? Retrieves persistent network annotations plus recent daily report summaries or a specific YYYY-MM-DD report.",
 				objectSchema(Map.of(
-						"targetType", strProp("Optional annotation target filter: ASN or SUBNET."),
-						"verdict", strProp("Optional verdict filter: LEGITIMATE, INTERNAL, SUSPICIOUS, MALICIOUS, INFO."),
+						"targetType", enumProp(ANNOTATION_TARGET_TYPES, null, "Optional annotation target filter."),
+						"verdict", enumProp(ANNOTATION_VERDICTS, null, "Optional verdict filter."),
 						"query", strProp("Optional search query across annotations."),
-						"includeRecentReports", intProp("Number of recent daily report summaries to include (default: 7, max: 30, 0 to skip)."),
-						"reportDate", strProp("Optional specific date (YYYY-MM-DD) to load full daily report Markdown and operator note.")
+						"includeRecentReports", boundedIntProp(0, 30, 7, "Number of recent daily report summaries to include (default: 7, max: 30, 0 to skip)."),
+						"reportDate", strProp("Optional specific date (YYYY-MM-DD) to load full daily report Markdown and operator note."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeNotesAndReports
@@ -267,7 +317,7 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"preflight_mitigation_check",
 				"Read-Only Mitigation Preflight Check",
-				"Performs a read-only dry-run safety check for candidate CIDR blocks and/or a User-Agent signature against collateral-damage guardrails (authenticated users, search engines, private subnets, protected overrides) and lists currently active dynamic rules.",
+				"Is it safe to block candidate CIDRs or a User-Agent without locking out authenticated users, crawlers, or private networks? Performs a read-only dry-run safety check and lists active dynamic rules.",
 				objectSchema(Map.of(
 						"cidrs", strArrayProp("Optional list of candidate IPv4/IPv6 addresses or CIDRs (e.g. [\"198.51.100.0/24\"]) to evaluate."),
 						"userAgent", strProp("Optional raw User-Agent string (or '<EMPTY>') to evaluate for dynamic UA blocking.")
@@ -276,20 +326,52 @@ public class CollectorForensicTools {
 				this::executePreflightCheck
 		));
 
-		if (properties.getMcp().isSqlToolEnabled()) {
+		tools.add(new ToolSpec(
+				"get_forensic_reference",
+				"Schema, Runtime Horizon & Forensics Runbook",
+				compact
+						? "Reads runtime environment, DB schema (optionally for one table), runbook TOC/sections, or annotations without MCP resources."
+						: "Need DB table columns, SQLite/PostgreSQL dialect guidance, or forensics runbook queries when MCP resources are unavailable? Retrieves runtime environment, table schema (single table or full catalog), runbook TOC/sections, or operator annotations.",
+				objectSchema(Map.of(
+						"topic", enumProp(REFERENCE_TOPICS, null, "Reference topic to retrieve."),
+						"table", strProp("Optional table name when topic='schema' (e.g. client_subnet_rollups) for focused single-table column metadata."),
+						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc').")
+				), List.of("topic")),
+				false,
+				this::executeForensicReference
+		));
+
+		if (properties.isMcpSqlToolEffectivelyEnabled()) {
+			String dialect = sqlExecutor.getDialect();
+			DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
+			String dynamicHint = "Active SQL dialect: " + dialect + "."
+					+ (horizon.historicalSnapshot()
+							? " Historical snapshot ends at " + horizon.recommendedReferenceTime()
+									+ " — anchor time filters to this timestamp instead of NOW()."
+							: "");
 			tools.add(new ToolSpec(
 					"execute_forensic_sql",
 					"Execute Read-Only Forensic SQL Query",
-					"Executes a single read-only SELECT or WITH SQL query against the Collector database in a strict read-only sandbox with query timeout and row limit. Read antidos://runtime/environment and antidos://schema/catalog (or DB_FORENSICS_GUIDE sections) first to check SQL dialect and snapshot timestamp bounds.",
+					(compact
+							? "Runs a single read-only SELECT or WITH SQL query in a strict sandbox. "
+							: "Need custom ad-hoc SQL beyond the curated tools? Executes a single read-only SELECT or WITH SQL query in a strict read-only sandbox with timeout, byte budget, and row limit. Inspect schema via get_forensic_reference(topic='schema', table=...) or antidos://schema/catalog first. ")
+							+ dynamicHint,
 					objectSchema(Map.of(
-							"sql", strProp("Single read-only SELECT or WITH SQL query. Semicolon chaining, PRAGMA, DDL, and DML keywords are forbidden."),
-							"limit", intProp("Maximum rows to return (default: " + properties.getMcp().getSqlMaxRows() + ", max: " + properties.getMcp().getSqlMaxRows() + ").")
+							"sql", strProp("Single read-only SELECT or WITH SQL query. Semicolon chaining, dollar-quoting, PRAGMA, DDL, and DML keywords are forbidden."),
+							"limit", boundedIntProp(1, properties.getMcp().getSqlMaxRows(), properties.getMcp().getSqlMaxRows(),
+									"Maximum rows to return (default: " + properties.getMcp().getSqlMaxRows()
+											+ ", max: " + properties.getMcp().getSqlMaxRows() + ").")
 					), List.of("sql")),
 					false,
 					this::executeForensicSql
 			));
 		}
 
+		if (compact) {
+			return tools.stream()
+					.filter(t -> COMPACT_TOOL_NAMES.contains(t.name()))
+					.toList();
+		}
 		return tools;
 	}
 
@@ -298,13 +380,32 @@ public class CollectorForensicTools {
 			return Optional.empty();
 		}
 		String trimmed = name.trim();
-		return listTools().stream().filter(t -> t.name().equals(trimmed)).findFirst();
+		return listTools(false).stream().filter(t -> t.name().equals(trimmed)).findFirst();
+	}
+
+	@SuppressWarnings("unchecked")
+	public void validateToolArguments(ToolSpec spec, Map<String, Object> args) {
+		if (spec == null || args == null || args.isEmpty()) {
+			return;
+		}
+		Object propsObj = spec.inputSchema().get("properties");
+		if (!(propsObj instanceof Map<?, ?> propsMap)) {
+			return;
+		}
+		for (String key : args.keySet()) {
+			if (!propsMap.containsKey(key)) {
+				throw new IllegalArgumentException(
+						"Unknown argument '" + key + "' for tool '" + spec.name()
+								+ "'. Supported arguments: " + String.join(", ", ((Map<String, ?>) propsMap).keySet()));
+			}
+		}
 	}
 
 	public Object callTool(String name, Map<String, Object> arguments) {
 		ToolSpec spec = findTool(name)
 				.orElseThrow(() -> new IllegalArgumentException("Unknown forensic tool: " + name));
 		Map<String, Object> safeArgs = arguments != null ? arguments : Map.of();
+		validateToolArguments(spec, safeArgs);
 		return spec.handler().apply(safeArgs);
 	}
 
@@ -327,6 +428,8 @@ public class CollectorForensicTools {
 	}
 
 	private Object executeOverview(Map<String, Object> args) {
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
 		ResolvedWindow win = resolveWindow(args, 24);
 		Timestamp fromTs = Timestamp.from(win.from());
@@ -349,18 +452,48 @@ public class CollectorForensicTools {
 				? monitoredValveRepository.findAll()
 				: List.of();
 		List<MitigationRule> activeCidrRules = mitigationService != null
-				? mitigationService.getActiveRules()
+				? mitigationService.peekActiveRules()
 				: List.of();
 		List<MitigationUaRule> activeUaRules = mitigationService != null
-				? mitigationService.getActiveUaRules()
+				? mitigationService.peekActiveUaRules()
 				: List.of();
 
 		int onlineEndpoints = (int) heartbeats.stream().filter(EndpointHeartbeat::online).count();
+		String dialect = sqlExecutor.getDialect();
+
+		String summaryText = String.format(
+				"Mode: %s | Dialect: %s | Window: %dh%s | Requests: %d (blocked: %d, marked: %d) | Online endpoints: %d/%d | Valves: %d | Active dynamic rules: %d CIDR, %d UA.",
+				properties.getEffectiveMode().name(),
+				dialect,
+				win.hours(),
+				win.anchoredToSnapshotHorizon() ? " (historical snapshot anchored to " + win.to() + ")" : "",
+				totalRequests,
+				blockedRequests,
+				markedRequests,
+				onlineEndpoints,
+				heartbeats.size(),
+				valves.size(),
+				activeCidrRules.size(),
+				activeUaRules.size()
+		);
+
+		Map<String, Object> fleetMap = new LinkedHashMap<>();
+		fleetMap.put("totalEndpoints", heartbeats.size());
+		fleetMap.put("onlineEndpoints", onlineEndpoints);
+		fleetMap.put("offlineEndpoints", heartbeats.size() - onlineEndpoints);
+		fleetMap.put("endpoints", full ? heartbeats : capList(heartbeats, 10));
+		if (!full && heartbeats.size() > 10) {
+			fleetMap.put("endpointsTruncated", true);
+		}
+
+		List<?> valveView = full ? valves : valves.stream().map(CollectorForensicTools::compactValveSummary).toList();
 
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", summaryText);
+		out.put("detailMode", detail);
 		out.put("configuredMode", properties.getMode().name());
 		out.put("effectiveMode", properties.getEffectiveMode().name());
-		out.put("databaseDialect", sqlExecutor.getDialect());
+		out.put("databaseDialect", dialect);
 		out.put("datasetHorizon", horizon);
 		out.put("analysisWindow", win);
 		out.put("windowMetrics", Map.of(
@@ -370,14 +503,9 @@ public class CollectorForensicTools {
 				"totalMarkedRequests", markedRequests,
 				"distinctMarkedClients", distinctMarkedClients
 		));
-		out.put("fleetEndpoints", Map.of(
-				"totalEndpoints", heartbeats.size(),
-				"onlineEndpoints", onlineEndpoints,
-				"offlineEndpoints", heartbeats.size() - onlineEndpoints,
-				"endpoints", heartbeats
-		));
+		out.put("fleetEndpoints", fleetMap);
 		out.put("monitoredValvesCount", valves.size());
-		out.put("monitoredValves", valves);
+		out.put("monitoredValves", valveView);
 		out.put("activeMitigationsSummary", Map.of(
 				"activeCidrRulesCount", activeCidrRules.size(),
 				"activeUaRulesCount", activeUaRules.size()
@@ -389,12 +517,18 @@ public class CollectorForensicTools {
 		if (advisorService == null) {
 			throw new IllegalStateException("AdvisorService is not available.");
 		}
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
 		List<String> servers = asStringList(args.get("servers"));
 		List<String> valves = asStringList(args.get("valves"));
 		AdvisorReport report = advisorService.generateReport(win.hours(), win.to(), servers, valves);
 
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", String.format(
+				"Advisor diagnostics (%dh): %d critical, %d warning, %d info findings.",
+				win.hours(), report.criticalCount(), report.warningCount(), report.infoCount()));
+		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
 		out.put("criticalCount", report.criticalCount());
 		out.put("warningCount", report.warningCount());
@@ -402,7 +536,7 @@ public class CollectorForensicTools {
 		out.put("recommendedAlwaysAllowedSubnets", report.recommendedAlwaysAllowedSubnets());
 		out.put("consolidatedAlwaysAllowedRegex", report.consolidatedAlwaysAllowedRegex());
 		out.put("consolidatedServerXmlSnippet", report.consolidatedServerXmlSnippet());
-		out.put("findings", report.findings());
+		out.put("findings", full ? report.findings() : capList(report.findings(), 15));
 		return out;
 	}
 
@@ -418,6 +552,8 @@ public class CollectorForensicTools {
 					"Provide at least one of 'ipAddress', 'userAgent', or 'urlOrPath' to run block diagnosis.");
 		}
 
+		String detail = resolveDetailMode(args);
+		int sampleCap = "full".equals(detail) ? MAX_DIAGNOSIS_EVENT_SAMPLES : SUMMARY_DIAGNOSIS_EVENT_SAMPLES;
 		ResolvedWindow win = resolveWindow(args, 24);
 		List<String> servers = asStringList(args.get("servers"));
 		List<String> valves = asStringList(args.get("valves"));
@@ -442,6 +578,7 @@ public class CollectorForensicTools {
 		out.put("verdictLevel", report.verdictLevel());
 		out.put("verdictHeadline", report.verdictHeadline());
 		out.put("verdictSummary", report.verdictSummary());
+		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
 		out.put("normalizedIp", report.normalizedIp());
 		out.put("normalizedUrlPath", report.normalizedUrlPath());
@@ -457,10 +594,10 @@ public class CollectorForensicTools {
 		out.put("dynamicUaMatches", report.dynamicUaMatches());
 		out.put("matchedUaProfiles", report.matchedUaProfiles());
 		out.put("blockedOrMarkedEventsTotal", report.blockedOrMarkedEvents() != null ? report.blockedOrMarkedEvents().size() : 0);
-		out.put("blockedOrMarkedEventsSample", capList(report.blockedOrMarkedEvents(), MAX_DIAGNOSIS_EVENT_SAMPLES));
+		out.put("blockedOrMarkedEventsSample", capList(report.blockedOrMarkedEvents(), sampleCap));
 		out.put("activeEventsTotal", report.activeEvents() != null ? report.activeEvents().size() : 0);
-		out.put("activeEventsSample", capList(report.activeEvents(), MAX_DIAGNOSIS_EVENT_SAMPLES));
-		out.put("matchedRollups", capList(report.matchedRollups(), MAX_DIAGNOSIS_EVENT_SAMPLES));
+		out.put("activeEventsSample", capList(report.activeEvents(), sampleCap));
+		out.put("matchedRollups", capList(report.matchedRollups(), sampleCap));
 		return out;
 	}
 
@@ -481,6 +618,7 @@ public class CollectorForensicTools {
 				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes, limit, offset);
 		long totalCount = subnetRollupRepository.countRollupsFiltered(
 				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes);
+		boolean hasMore = (long) offset + rollups.size() < totalCount;
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("analysisWindow", win);
@@ -488,6 +626,8 @@ public class CollectorForensicTools {
 		out.put("returnedCount", rollups.size());
 		out.put("limit", limit);
 		out.put("offset", offset);
+		out.put("hasMore", hasMore);
+		out.put("nextOffset", hasMore ? offset + rollups.size() : null);
 		out.put("rollups", rollups);
 		return out;
 	}
@@ -510,6 +650,7 @@ public class CollectorForensicTools {
 				pattern, minReq, subnetQuery, asn, asOrg, clientTypes, sortBy, limit, offset);
 		long total = subnetProfileService.countProfilesFiltered(
 				pattern, minReq, subnetQuery, asn, asOrg, clientTypes);
+		boolean hasMore = (long) offset + profiles.size() < total;
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("freshness", subnetProfileService.getProfileFreshness());
@@ -518,6 +659,8 @@ public class CollectorForensicTools {
 		out.put("returnedCount", profiles.size());
 		out.put("limit", limit);
 		out.put("offset", offset);
+		out.put("hasMore", hasMore);
+		out.put("nextOffset", hasMore ? offset + profiles.size() : null);
 		out.put("profiles", profiles);
 		return out;
 	}
@@ -536,6 +679,7 @@ public class CollectorForensicTools {
 			EndpointAnalyticsService.EndpointDrilldownDto drilldown =
 					endpointAnalyticsService.getEndpointDrilldown(drilldownPath, method, win.hours(), win.to(), servers, valves);
 			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("summary", "Endpoint drilldown (" + win.hours() + "h) for " + method + " " + drilldownPath + ".");
 			out.put("analysisWindow", win);
 			out.put("drilldown", drilldown);
 			return out;
@@ -554,7 +698,11 @@ public class CollectorForensicTools {
 				endpointAnalyticsService.getEndpointAnalytics(
 						win.hours(), win.to(), servers, valves, effExcludeInternal, effExcludeAutomated, status, limit);
 
+		int endpointCount = dashboard.endpoints() != null ? dashboard.endpoints().size() : 0;
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", String.format(
+				"Endpoint hotspots (%dh, status=%s): %d endpoints returned.",
+				win.hours(), status, endpointCount));
 		out.put("analysisWindow", win);
 		out.put("dashboard", dashboard);
 		return out;
@@ -576,8 +724,12 @@ public class CollectorForensicTools {
 				.filter(item -> !suspiciousOnly || item.isSuspicious())
 				.limit(limit)
 				.toList();
+		long suspiciousCount = filteredItems.stream().filter(UserAgentItemSummary::isSuspicious).count();
 
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", String.format(
+				"User-Agent forensics (%dh): %d distinct UAs across %d sampled requests (%d suspicious in returned %d items).",
+				win.hours(), dto.distinctUserAgents(), dto.totalSampledRequests(), suspiciousCount, filteredItems.size()));
 		out.put("analysisWindow", win);
 		out.put("totalSampledRequests", dto.totalSampledRequests());
 		out.put("totalSampledEvents", dto.totalSampledEvents());
@@ -592,7 +744,10 @@ public class CollectorForensicTools {
 	}
 
 	private Object executeNotesAndReports(Map<String, Object> args) {
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("detailMode", detail);
 
 		if (networkAnnotationService != null) {
 			AnnotationTargetType targetType = parseEnum(args.get("targetType"), AnnotationTargetType.class);
@@ -602,7 +757,13 @@ public class CollectorForensicTools {
 			out.put("annotationsTotalCount", networkAnnotationService.getTotalCount());
 			out.put("annotationsVerdictCounts", networkAnnotationService.getVerdictCounts());
 			out.put("annotationsReturnedCount", notes.size());
-			out.put("annotations", capList(notes, 100));
+			if (full) {
+				out.put("annotations", capList(notes, 100));
+			} else {
+				out.put("annotations", capList(notes, 25).stream()
+						.map(CollectorForensicTools::compactAnnotationSummary)
+						.toList());
+			}
 		}
 
 		if (dailyReportService != null) {
@@ -656,8 +817,8 @@ public class CollectorForensicTools {
 		if (ua != null) {
 			out.put("userAgentPreflight", mitigationService.evaluateUaPreflight(ua));
 		}
-		List<MitigationRule> activeCidrs = mitigationService.getActiveRules();
-		List<MitigationUaRule> activeUas = mitigationService.getActiveUaRules();
+		List<MitigationRule> activeCidrs = mitigationService.peekActiveRules();
+		List<MitigationUaRule> activeUas = mitigationService.peekActiveUaRules();
 		out.put("activeCidrRulesCount", activeCidrs.size());
 		out.put("activeCidrRules", capList(activeCidrs, 50));
 		out.put("activeUaRulesCount", activeUas.size());
@@ -670,6 +831,49 @@ public class CollectorForensicTools {
 				"allowAsnBatchBlock", properties.getSecurity().getAiGuardrails().isAllowAsnBatchBlock()
 		));
 		return out;
+	}
+
+	private Object executeForensicReference(Map<String, Object> args) {
+		String topic = asString(args.get("topic"));
+		if (topic == null) {
+			throw new IllegalArgumentException(
+					"Argument 'topic' is required (" + String.join(", ", REFERENCE_TOPICS) + ").");
+		}
+		String normalized = topic.toLowerCase(Locale.ROOT);
+		return switch (normalized) {
+			case "environment" -> parseJsonResource(CollectorKnowledgeProvider.URI_RUNTIME_ENV);
+			case "schema" -> {
+				String table = asString(args.get("table"));
+				if (table != null) {
+					yield knowledgeProvider.describeSingleTable(table);
+				}
+				var content = knowledgeProvider.readResource(CollectorKnowledgeProvider.URI_SCHEMA_CATALOG);
+				yield Map.of("uri", content.uri(), "mimeType", content.mimeType(), "markdown", content.text());
+			}
+			case "runbook_toc" -> parseJsonResource(CollectorKnowledgeProvider.URI_FORENSICS_TOC);
+			case "runbook_section" -> {
+				String section = asString(args.get("section"));
+				if (section == null) {
+					throw new IllegalArgumentException(
+							"Argument 'section' is required when topic='runbook_section'. Call topic='runbook_toc' to list section anchors.");
+				}
+				var content = knowledgeProvider.readResource(
+						CollectorKnowledgeProvider.URI_FORENSICS_SECTION_PREFIX + section);
+				yield Map.of("uri", content.uri(), "mimeType", content.mimeType(), "markdown", content.text());
+			}
+			case "annotations" -> parseJsonResource(CollectorKnowledgeProvider.URI_ANNOTATIONS);
+			default -> throw new IllegalArgumentException(
+					"Unknown topic '" + topic + "'. Valid topics: " + String.join(", ", REFERENCE_TOPICS));
+		};
+	}
+
+	private Object parseJsonResource(String uri) {
+		var content = knowledgeProvider.readResource(uri);
+		try {
+			return JSON_PARSER.readValue(content.text(), Object.class);
+		} catch (Exception e) {
+			return Map.of("uri", content.uri(), "text", content.text());
+		}
 	}
 
 	private Object executeForensicSql(Map<String, Object> args) {
@@ -752,10 +956,54 @@ public class CollectorForensicTools {
 		return list.size() <= max ? list : list.subList(0, max);
 	}
 
+	private static String resolveDetailMode(Map<String, Object> args) {
+		String raw = asString(args.get("detail"));
+		if (raw == null) {
+			return "summary";
+		}
+		String norm = raw.toLowerCase(Locale.ROOT);
+		if ("summary".equals(norm) || "full".equals(norm)) {
+			return norm;
+		}
+		throw new IllegalArgumentException("Invalid detail level '" + raw + "'. Allowed values: summary, full.");
+	}
+
+	private static Map<String, Object> compactValveSummary(MonitoredValve v) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("serverId", v.serverId());
+		m.put("valveName", v.valveName());
+		m.put("active", v.isActive());
+		m.put("monitorMode", v.monitorMode());
+		m.put("simulationMode", v.simulationMode());
+		m.put("allowedRequestsPerSlot", v.allowedRequestsPerSlot());
+		m.put("slotLength", v.slotLength());
+		m.put("relevantAuthScope", v.relevantAuthScope());
+		m.put("activeSampleThreshold", v.activeSampleThreshold());
+		m.put("dynamicMitigationEnabled", v.dynamicMitigationEnabled());
+		return m;
+	}
+
+	private static Map<String, Object> compactAnnotationSummary(NetworkAnnotation a) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("targetType", a.targetType());
+		m.put("targetKey", a.targetKey());
+		m.put("asn", a.asn());
+		m.put("subnetGroup", a.subnetGroup());
+		m.put("verdict", a.verdict());
+		String md = a.noteMarkdown();
+		if (md != null && md.length() > 200) {
+			md = md.substring(0, 200) + "... [truncated]";
+		}
+		m.put("noteMarkdown", md);
+		m.put("updatedAt", a.updatedAt());
+		return m;
+	}
+
 	private static Map<String, Object> objectSchema(Map<String, Object> properties, List<String> required) {
 		Map<String, Object> schema = new LinkedHashMap<>();
 		schema.put("type", "object");
 		schema.put("properties", properties);
+		schema.put("additionalProperties", false);
 		if (required != null && !required.isEmpty()) {
 			schema.put("required", required);
 		}
@@ -766,8 +1014,32 @@ public class CollectorForensicTools {
 		return Map.of("type", "string", "description", description);
 	}
 
-	private static Map<String, Object> intProp(String description) {
-		return Map.of("type", "integer", "description", description);
+	private static Map<String, Object> detailProp() {
+		return enumProp(DETAIL_LEVELS, "summary",
+				"Output verbosity: 'summary' (default, compact) or 'full' (includes complete raw records).");
+	}
+
+	private static Map<String, Object> enumProp(List<String> values, String defaultVal, String description) {
+		Map<String, Object> prop = new LinkedHashMap<>();
+		prop.put("type", "string");
+		prop.put("enum", values);
+		if (defaultVal != null) {
+			prop.put("default", defaultVal);
+		}
+		prop.put("description", description);
+		return prop;
+	}
+
+	private static Map<String, Object> boundedIntProp(int min, int max, Integer defaultVal, String description) {
+		Map<String, Object> prop = new LinkedHashMap<>();
+		prop.put("type", "integer");
+		prop.put("minimum", min);
+		prop.put("maximum", max);
+		if (defaultVal != null) {
+			prop.put("default", defaultVal);
+		}
+		prop.put("description", description);
+		return prop;
 	}
 
 	private static Map<String, Object> boolProp(String description) {
@@ -778,6 +1050,14 @@ public class CollectorForensicTools {
 		return Map.of(
 				"type", "array",
 				"items", Map.of("type", "string"),
+				"description", description
+		);
+	}
+
+	private static Map<String, Object> enumArrayProp(List<String> values, String description) {
+		return Map.of(
+				"type", "array",
+				"items", Map.of("type", "string", "enum", values),
 				"description", description
 		);
 	}

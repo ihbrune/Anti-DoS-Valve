@@ -4,7 +4,9 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,6 +18,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.henbru.antidos.collector.ai.CollectorForensicTools.ToolSpec;
 import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.KnowledgeContent;
 import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.KnowledgeResource;
@@ -33,7 +40,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.util.StreamUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -68,14 +74,19 @@ public class McpServerController {
 	private static final int ERR_INVALID_PARAMS = -32602;
 	private static final int ERR_INTERNAL = -32603;
 
+	private static final Logger log = LoggerFactory.getLogger(McpServerController.class);
+
 	private static final int MAX_SESSIONS = 1024;
 	private static final Duration SESSION_TTL = Duration.ofHours(2);
+	private static final int MAX_REQUEST_BODY_BYTES = 262_144;
+	private static final int MAX_BATCH_SIZE = 10;
+	private static final long CONCURRENCY_ACQUIRE_TIMEOUT_MS = 1_500L;
 
 	private static final String SERVER_INSTRUCTIONS = """
 			Anti-DoS Collector Forensic MCP Server:
-			1. Start by calling `get_collector_overview` or reading resource `antidos://runtime/environment` to inspect the active SQL dialect (SQLITE vs POSTGRESQL), operational mode (VIEWER/OPERATOR/FULL), monitored Valves, and the dataset timestamp horizon. When inspecting an offline historical snapshot, anchor time windows to `recommendedReferenceTime` rather than wall-clock `now`.
+			1. Start by calling `get_collector_overview` or `get_forensic_reference(topic="environment")` (or reading `antidos://runtime/environment`) to inspect the active SQL dialect (SQLITE vs POSTGRESQL), operational mode (VIEWER/OPERATOR/FULL), monitored Valves, and dataset timestamp horizon. When inspecting an offline historical snapshot, anchor time windows to `recommendedReferenceTime` rather than wall-clock `now`.
 			2. Prefer curated forensic tools (`run_advisor_diagnostics`, `diagnose_block`, `query_subnet_rollups`, `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`) for fast, domain-accurate answers.
-			3. Before running custom SQL via `execute_forensic_sql`, consult `antidos://schema/catalog` and `antidos://docs/forensics/toc` (or `antidos://docs/forensics/{section}`). Never full-scan `client_events` without narrow time bounds, never use SQL `LIKE` on IP columns, and always check `authenticated_requests` and `returning_requests` before concluding traffic is malicious.
+			3. Before running custom SQL via `execute_forensic_sql`, inspect `get_forensic_reference(topic="schema", table=...)` or `antidos://schema/catalog` and `antidos://docs/forensics/toc`. Never full-scan `client_events` without narrow time bounds, never use SQL `LIKE` on IP columns, and always check `authenticated_requests` and `returning_requests` before concluding traffic is malicious.
 			""".trim();
 
 	private final CollectorProperties properties;
@@ -84,6 +95,9 @@ public class McpServerController {
 	private final CollectorForensicTools forensicTools;
 	private final ObjectMapper objectMapper;
 	private final ConcurrentHashMap<String, Instant> activeSessions = new ConcurrentHashMap<>();
+	private final ReentrantLock concurrencyLock = new ReentrantLock();
+	private final Condition slotAvailable = concurrencyLock.newCondition();
+	private int activeHeavyCalls = 0;
 
 	public McpServerController(
 			CollectorProperties properties,
@@ -105,10 +119,13 @@ public class McpServerController {
 
 		byte[] rawBody;
 		try {
-			rawBody = StreamUtils.copyToByteArray(request.getInputStream());
+			rawBody = readLimitedBody(request.getInputStream(), MAX_REQUEST_BODY_BYTES);
+		} catch (PayloadTooLargeException e) {
+			return jsonResponse(HttpStatus.PAYLOAD_TOO_LARGE, null, null,
+					jsonRpcError(null, ERR_INVALID_REQUEST, e.getMessage()));
 		} catch (IOException e) {
 			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
-					jsonRpcError(null, ERR_PARSE, "Failed to read request body: " + e.getMessage()));
+					jsonRpcError(null, ERR_PARSE, "Failed to read request body."));
 		}
 
 		if (rawBody.length == 0) {
@@ -121,7 +138,7 @@ public class McpServerController {
 			root = objectMapper.readTree(rawBody);
 		} catch (Exception e) {
 			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
-					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload: " + e.getMessage()));
+					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload."));
 		}
 
 		if (incomingSessionId != null && !incomingSessionId.isBlank()) {
@@ -135,6 +152,11 @@ public class McpServerController {
 			if (root.isEmpty()) {
 				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
+			}
+			if (root.size() > MAX_BATCH_SIZE) {
+				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+						jsonRpcError(null, ERR_INVALID_REQUEST,
+								"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages."));
 			}
 			List<Map<String, Object>> batchResponses = new ArrayList<>();
 			for (JsonNode item : root) {
@@ -232,7 +254,8 @@ public class McpServerController {
 		} catch (McpRpcException rpcEx) {
 			return Optional.of(jsonRpcError(idValue, rpcEx.code, rpcEx.getMessage()));
 		} catch (Exception ex) {
-			return Optional.of(jsonRpcError(idValue, ERR_INTERNAL, "Internal MCP server error: " + ex.getMessage()));
+			log.warn("Unhandled MCP JSON-RPC error on method '{}': {}", method, ex.getMessage(), ex);
+			return Optional.of(jsonRpcError(idValue, ERR_INTERNAL, "Internal MCP server error."));
 		}
 	}
 
@@ -298,7 +321,11 @@ public class McpServerController {
 
 		if (spec.mutating()) {
 			CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
-			if (!securityService.hasConfiguredTokens() || principal == null || !properties.canModifyOperationalData()) {
+			if (!securityService.hasConfiguredTokens()
+					|| principal == null
+					|| principal.role() == null
+					|| principal.role().isViewer()
+					|| !properties.canModifyOperationalData()) {
 				return toolTextResult("Forbidden: mutating MCP tools require an authenticated operational token and writable Collector mode.", true);
 			}
 		}
@@ -313,13 +340,34 @@ public class McpServerController {
 		}
 
 		try {
-			Object output = spec.handler().apply(args);
-			String jsonText = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(output);
-			return toolTextResult(jsonText, false);
-		} catch (IllegalArgumentException | IllegalStateException | DataAccessException ex) {
+			forensicTools.validateToolArguments(spec, args);
+		} catch (IllegalArgumentException ex) {
 			return toolTextResult("Error: " + ex.getMessage(), true);
+		}
+
+		if (!tryAcquireConcurrencySlot()) {
+			return toolTextResult(
+					"Server busy: maximum concurrent MCP requests ("
+							+ properties.getMcp().getMaxConcurrentRequests()
+							+ ") reached. Retry shortly.",
+					true);
+		}
+
+		try {
+			Object output = spec.handler().apply(args);
+			String jsonText = objectMapper.writeValueAsString(output);
+			return toolTextResult(jsonText, false);
+		} catch (IllegalArgumentException | IllegalStateException ex) {
+			return toolTextResult("Error: " + sanitizeErrorMessage(ex.getMessage()), true);
+		} catch (DataAccessException ex) {
+			Throwable cause = ex.getMostSpecificCause();
+			String detail = cause != null ? cause.getMessage() : ex.getMessage();
+			return toolTextResult("Database query error: " + sanitizeErrorMessage(detail), true);
 		} catch (Exception ex) {
-			return toolTextResult("Unexpected tool execution error: " + ex.getMessage(), true);
+			log.warn("Unexpected MCP tool execution error on '{}': {}", toolName, ex.getMessage(), ex);
+			return toolTextResult("Unexpected tool execution error.", true);
+		} finally {
+			releaseConcurrencySlot();
 		}
 	}
 
@@ -354,6 +402,12 @@ public class McpServerController {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "resources/read requires a 'uri' string parameter.");
 		}
 		String uri = params.get("uri").asText();
+		if (!tryAcquireConcurrencySlot()) {
+			throw new McpRpcException(ERR_INTERNAL,
+					"Server busy: maximum concurrent MCP requests ("
+							+ properties.getMcp().getMaxConcurrentRequests()
+							+ ") reached. Retry shortly.");
+		}
 		try {
 			KnowledgeContent content = knowledgeProvider.readResource(uri);
 			Map<String, Object> entry = new LinkedHashMap<>();
@@ -363,6 +417,8 @@ public class McpServerController {
 			return Map.of("contents", List.of(entry));
 		} catch (IllegalArgumentException ex) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, ex.getMessage());
+		} finally {
+			releaseConcurrencySlot();
 		}
 	}
 
@@ -513,6 +569,67 @@ public class McpServerController {
 
 	private void touchSession(String sessionId) {
 		activeSessions.computeIfPresent(sessionId, (k, v) -> Instant.now());
+	}
+
+	private boolean tryAcquireConcurrencySlot() {
+		long remainingNanos = TimeUnit.MILLISECONDS.toNanos(CONCURRENCY_ACQUIRE_TIMEOUT_MS);
+		concurrencyLock.lock();
+		try {
+			while (activeHeavyCalls >= properties.getMcp().getMaxConcurrentRequests()) {
+				if (remainingNanos <= 0L) {
+					return false;
+				}
+				remainingNanos = slotAvailable.awaitNanos(remainingNanos);
+			}
+			activeHeavyCalls++;
+			return true;
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			return false;
+		} finally {
+			concurrencyLock.unlock();
+		}
+	}
+
+	private void releaseConcurrencySlot() {
+		concurrencyLock.lock();
+		try {
+			if (activeHeavyCalls > 0) {
+				activeHeavyCalls--;
+			}
+			slotAvailable.signalAll();
+		} finally {
+			concurrencyLock.unlock();
+		}
+	}
+
+	private static byte[] readLimitedBody(InputStream in, int maxBytes) throws IOException {
+		ByteArrayOutputStream out = new ByteArrayOutputStream();
+		byte[] buf = new byte[4096];
+		int total = 0;
+		int n;
+		while ((n = in.read(buf)) != -1) {
+			total += n;
+			if (total > maxBytes) {
+				throw new PayloadTooLargeException("Request body exceeds maximum size of " + maxBytes + " bytes.");
+			}
+			out.write(buf, 0, n);
+		}
+		return out.toByteArray();
+	}
+
+	private static String sanitizeErrorMessage(String raw) {
+		if (raw == null || raw.isBlank()) {
+			return "Unknown error.";
+		}
+		String clean = raw.replace('\r', ' ').replace('\n', ' ').trim();
+		return clean.length() > 300 ? clean.substring(0, 300) + "..." : clean;
+	}
+
+	private static final class PayloadTooLargeException extends IOException {
+		PayloadTooLargeException(String message) {
+			super(message);
+		}
 	}
 
 	private static final class ResponseHeadersHolder {

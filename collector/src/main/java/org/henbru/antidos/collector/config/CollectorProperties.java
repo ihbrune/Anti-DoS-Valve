@@ -449,6 +449,10 @@ public class CollectorProperties {
 		this.endpointAnalytics = endpointAnalytics != null ? endpointAnalytics : new EndpointAnalyticsConfig();
 	}
 
+	public boolean isMcpSqlToolEffectivelyEnabled() {
+		return getMcp().isSqlToolEnabled() && (!isDemoMode() || getMcp().isSqlAllowedInDemoMode());
+	}
+
 	public McpConfig getMcp() {
 		if (mcp == null) {
 			mcp = new McpConfig();
@@ -843,9 +847,13 @@ public class CollectorProperties {
 	public static class McpConfig {
 		private boolean enabled = true;
 		private boolean sqlToolEnabled = true;
+		private boolean sqlAllowedInDemoMode = false;
 		private int sqlQueryTimeoutSeconds = 10;
 		private int sqlMaxRows = 200;
 		private int sqlMaxCellChars = 500;
+		private int sqlMaxResultBytes = 1_048_576;
+		private int maxConcurrentRequests = 2;
+		private String toolProfile = "full";
 
 		public boolean isEnabled() {
 			return enabled;
@@ -861,6 +869,14 @@ public class CollectorProperties {
 
 		public void setSqlToolEnabled(boolean sqlToolEnabled) {
 			this.sqlToolEnabled = sqlToolEnabled;
+		}
+
+		public boolean isSqlAllowedInDemoMode() {
+			return sqlAllowedInDemoMode;
+		}
+
+		public void setSqlAllowedInDemoMode(boolean sqlAllowedInDemoMode) {
+			this.sqlAllowedInDemoMode = sqlAllowedInDemoMode;
 		}
 
 		public int getSqlQueryTimeoutSeconds() {
@@ -885,6 +901,34 @@ public class CollectorProperties {
 
 		public void setSqlMaxCellChars(int sqlMaxCellChars) {
 			this.sqlMaxCellChars = Math.max(64, Math.min(8000, sqlMaxCellChars));
+		}
+
+		public int getSqlMaxResultBytes() {
+			return sqlMaxResultBytes;
+		}
+
+		public void setSqlMaxResultBytes(int sqlMaxResultBytes) {
+			this.sqlMaxResultBytes = Math.max(65_536, Math.min(16_777_216, sqlMaxResultBytes));
+		}
+
+		public int getMaxConcurrentRequests() {
+			return maxConcurrentRequests;
+		}
+
+		public void setMaxConcurrentRequests(int maxConcurrentRequests) {
+			this.maxConcurrentRequests = Math.max(1, Math.min(16, maxConcurrentRequests));
+		}
+
+		public String getToolProfile() {
+			return toolProfile;
+		}
+
+		public void setToolProfile(String toolProfile) {
+			if (toolProfile != null && "compact".equalsIgnoreCase(toolProfile.trim())) {
+				this.toolProfile = "compact";
+			} else {
+				this.toolProfile = "full";
+			}
 		}
 	}
 }

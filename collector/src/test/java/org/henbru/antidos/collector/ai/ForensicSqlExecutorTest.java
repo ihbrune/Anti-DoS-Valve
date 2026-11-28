@@ -2,6 +2,8 @@ package org.henbru.antidos.collector.ai;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -10,6 +12,7 @@ import java.util.List;
 import javax.sql.DataSource;
 import org.henbru.antidos.collector.config.CollectorMode;
 import org.henbru.antidos.collector.config.CollectorProperties;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -38,6 +41,11 @@ class ForensicSqlExecutorTest {
 		this.properties = new CollectorProperties();
 		this.properties.setMode(CollectorMode.FULL);
 		this.executor = new ForensicSqlExecutor(ds, properties);
+	}
+
+	@AfterEach
+	void tearDown() {
+		this.executor.shutdownWatchdog();
 	}
 
 	@Test
@@ -111,9 +119,141 @@ class ForensicSqlExecutorTest {
 	}
 
 	@Test
-	void rejectsExecutionWhenSqlToolDisabled() {
+	void rejectsExecutionWhenSqlToolDisabledOrDemoModeWithoutOptIn() {
 		properties.getMcp().setSqlToolEnabled(false);
 		assertThrows(IllegalStateException.class,
 				() -> executor.executeQuery("SELECT COUNT(*) FROM test_events", 10));
+
+		properties.getMcp().setSqlToolEnabled(true);
+		properties.setDemoMode(true);
+		assertThrows(IllegalStateException.class,
+				() -> executor.executeQuery("SELECT COUNT(*) FROM test_events", 10));
+
+		properties.getMcp().setSqlAllowedInDemoMode(true);
+		ForensicSqlExecutor.SqlQueryResult res = executor.executeQuery("SELECT COUNT(*) AS cnt FROM test_events", 10);
+		assertEquals(3, ((Number) res.rows().get(0).get("cnt")).intValue());
+	}
+
+	@Test
+	void rejectsValidatorBypassAttemptsAndDangerousFunctions() {
+		List<String> maliciousInputs = List.of(
+				"SELECT $q$ ' $q$ AS a; DELETE FROM test_events; -- '",
+				"SELECT $$hello$$",
+				"SELECT E'\\'' AS a; DELETE FROM test_events; -- '",
+				"SELECT 'foo\\' AS a; DELETE FROM test_events",
+				"/* outer /* inner */ ; DROP TABLE test_events */ SELECT 1",
+				"/* unclosed /* inner */",
+				"SELECT [id] FROM test_events",
+				"SELECT\u00A0*\u00A0FROM\u00A0test_events; DELETE FROM test_events",
+				"WITH d AS (DELETE FROM test_events RETURNING *) SELECT * FROM d",
+				"SELECT * FROM test_events FOR UPDATE",
+				"SELECT setval('client_events_id_seq', 1)",
+				"SELECT pg_catalog.setval('client_events_id_seq', 1)",
+				"SELECT \"setval\"('client_events_id_seq', 1)",
+				"SELECT pg_advisory_lock(42)",
+				"SELECT set_config('statement_timeout', '0', false)",
+				"SELECT pg_terminate_backend(1)",
+				"SELECT lo_unlink(1)",
+				"SELECT pg_sleep(5)",
+				"SELECT zeroblob(1000000)",
+				"SELECT randomblob(1000000)",
+				"SELECT printf('%.*c', 1000000, 'x')",
+				"SELECT repeat('x', 1000000)"
+		);
+		for (String sql : maliciousInputs) {
+			assertThrows(IllegalArgumentException.class,
+					() -> ForensicSqlExecutor.validateReadOnlyQuery(sql),
+					"Expected validator rejection for: " + sql);
+		}
+		// SUBSTRING(... FROM ... FOR ...) remains permitted
+		assertDoesNotThrow(() -> ForensicSqlExecutor.validateReadOnlyQuery(
+				"SELECT SUBSTRING(uri FROM 1 FOR 3) FROM test_events"));
+	}
+
+	@Test
+	void enforcesSqliteQueryOnlyAsSecondLineOfDefenseEvenWhenValidatorBypassed() throws Exception {
+		// FULL mode
+		assertThrows(IllegalArgumentException.class,
+				() -> executor.executeValidatedQuery("DELETE FROM test_events", 10));
+		// Runtime-switched VIEWER mode (without Hikari connection-init-sql)
+		properties.setMode(CollectorMode.VIEWER);
+		assertThrows(IllegalArgumentException.class,
+				() -> executor.executeValidatedQuery("DELETE FROM test_events", 10));
+
+		try (Connection conn = dataSource.getConnection();
+			 Statement st = conn.createStatement();
+			 ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM test_events")) {
+			assertTrue(rs.next());
+			assertEquals(3, rs.getInt(1));
+		}
+	}
+
+	@Test
+	void enforcesHardTimeoutWatchdogOnCpuBoundSqliteQueries() {
+		properties.getMcp().setSqlQueryTimeoutSeconds(1);
+		long t0 = System.nanoTime();
+		IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+				() -> executor.executeValidatedQuery(
+						"WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r LIMIT 500000000) SELECT count(*) FROM r",
+						5));
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		assertTrue(ex.getMessage().toLowerCase().contains("timed out"), "Unexpected message: " + ex.getMessage());
+		assertTrue(elapsedMs < 5000, "Timeout watchdog took too long: " + elapsedMs + "ms");
+	}
+
+	@Test
+	void enforcesSqliteLengthLimitAndResultByteBudget() throws Exception {
+		// SQLITE_LIMIT_LENGTH blocks huge zeroblob before heap allocation
+		assertThrows(IllegalArgumentException.class,
+				() -> executor.executeValidatedQuery("SELECT zeroblob(50000000) AS b", 5));
+
+		// Result byte budget caps cumulative rows cleanly
+		try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+			String payload = "a".repeat(20_000);
+			for (int id = 10; id < 20; id++) {
+				st.execute("INSERT INTO test_events (id, uri, asn) VALUES (" + id + ", '" + payload + "', 64520)");
+			}
+		}
+		properties.getMcp().setSqlMaxCellChars(8000);
+		properties.getMcp().setSqlMaxResultBytes(65_536);
+
+		ForensicSqlExecutor.SqlQueryResult bounded = executor.executeQuery(
+				"SELECT id, uri FROM test_events WHERE id >= 10 ORDER BY id ASC", 50);
+		assertTrue(bounded.truncated());
+		assertTrue(bounded.rowCount() < 10);
+		assertTrue(bounded.rowCount() >= 1);
+	}
+
+	@Test
+	void preventsHikariPoolPoisoningAfterNormalAndTimedOutQueries() throws Exception {
+		HikariConfig cfg = new HikariConfig();
+		cfg.setJdbcUrl("jdbc:sqlite:" + tempDir.resolve("hikari-pool-test.db").toAbsolutePath());
+		cfg.setMaximumPoolSize(1);
+		try (HikariDataSource hikari = new HikariDataSource(cfg)) {
+			try (Connection c = hikari.getConnection(); Statement st = c.createStatement()) {
+				st.execute("CREATE TABLE test_events (id INTEGER PRIMARY KEY, uri TEXT, asn INTEGER)");
+				st.execute("INSERT INTO test_events (id, uri, asn) VALUES (1, '/ok', 64512)");
+			}
+
+			CollectorProperties p = new CollectorProperties();
+			p.setMode(CollectorMode.FULL);
+			p.getMcp().setSqlQueryTimeoutSeconds(1);
+			ForensicSqlExecutor pooledExec = new ForensicSqlExecutor(hikari, p);
+			try {
+				ForensicSqlExecutor.SqlQueryResult ok = pooledExec.executeQuery("SELECT COUNT(*) AS cnt FROM test_events", 5);
+				assertEquals(1, ((Number) ok.rows().get(0).get("cnt")).intValue());
+
+				assertThrows(IllegalArgumentException.class, () -> pooledExec.executeValidatedQuery(
+						"WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r LIMIT 500000000) SELECT count(*) FROM r",
+						5));
+
+				// The single pooled connection must remain writable for Collector ingestion
+				try (Connection c = hikari.getConnection(); Statement st = c.createStatement()) {
+					st.execute("INSERT INTO test_events (id, uri, asn) VALUES (2, '/after-timeout', 64513)");
+				}
+			} finally {
+				pooledExec.shutdownWatchdog();
+			}
+		}
 	}
 }

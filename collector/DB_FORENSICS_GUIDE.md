@@ -121,6 +121,9 @@ ORDER BY retention_tier;
 
 ### 2.4 Manual Differential Purge & Vacuum Guidelines (SQLite)
 
+> [!NOTE]
+> **Operator-Only DBA Maintenance:** The `PRAGMA`, `DELETE`, and `VACUUM` statements below are for direct command-line DBA maintenance only and are intentionally rejected by the read-only `/mcp` forensic SQL sandbox.
+
 When operating with SQLite, deleting rows does not automatically shrink file size on disk unless `VACUUM` or auto-vacuum is run. Long-running transactions should never block WAL checkpoints.
 
 ```sql
@@ -198,10 +201,10 @@ ORDER BY authenticated_requests DESC
 LIMIT 20;
 ```
 
-**Real-World Production Case Study (IdP CSP Reporter Storm):**
-* **Finding:** On `IdP03` and `IdP04`, authenticated users experienced thousands of blocks on `/idp/ContentSecurityPolicyLoggingReporter`. Browsers fired bursts of CSP violation reports simultaneously, exhausting the valve's 50-request limit.
+**Example Incident Pattern (CSP Reporter Burst):**
+* **Finding:** On `edge-node-01` and `edge-node-02`, authenticated users experienced thousands of blocks on `/portal/csp-report`. Browsers fired bursts of CSP violation reports simultaneously, exhausting the valve's 50-request limit.
 * **Remediation Action:**
-  1. Add `/idp/ContentSecurityPolicyLoggingReporter` to `nonRelevantPaths`.
+  1. Add `/portal/csp-report` to `nonRelevantPaths`.
   2. Set `relevantAuthScope="UNAUTHENTICATED"` on public frontend valves so logged-in users are immune to rate-limit lockouts.
 
 ---
@@ -231,13 +234,13 @@ ORDER BY blocked_requests DESC;
 ```
 
 **Remediation Action:**
-1. Note the `subnet_group` (e.g. `10.68.252.0/24`).
-2. Convert CIDR to Tomcat regex: `10\.68\.252\..*`.
+1. Note the `subnet_group` (e.g. `10.20.30.0/24`).
+2. Convert CIDR to Tomcat regex: `10\.20\.30\..*`.
 3. Merge into `alwaysAllowedIPs` in `server.xml`:
    ```xml
    <Valve className="org.henbru.antidos.AntiDoSValve"
-          monitorName="FUER-EXTERNE"
-          alwaysAllowedIPs="129\.70\..*|10\.68\..*|10\.77\..*" />
+          monitorName="PUBLIC-WEB-VALVE"
+          alwaysAllowedIPs="198\.51\.100\..*|10\.20\..*" />
    ```
 
 ---
@@ -276,7 +279,7 @@ LIMIT 25;
 
 ---
 
-### 3.4 Verified Search Engine & Crawler Drops (Googlebot, Bingbot, Applebot)
+### 3.4 Verified Search Engine & Crawler Drops
 
 ```sql
 -- Search engine and verified crawler subnets hitting rate limits
@@ -400,12 +403,12 @@ LIMIT 25;
 
 ---
 
-### 4.4 Cloudflare ASN 13335 Forensics: Apple iCloud Private Relay Caution
+### 4.4 Shared Privacy Relay & Egress ASN Forensics (e.g. ASN 64512)
 
-Operators often mistake Cloudflare (`AS13335`) for pure datacenter scraper traffic. However, Apple routes Safari iCloud Private Relay egress traffic through Cloudflare and Fastly:
+Operators often mistake shared CDN egress or consumer privacy relay ASNs (e.g. `AS64512`) for pure datacenter scraper traffic. However, modern browsers and mobile devices route consumer privacy relay traffic through shared CDN egress proxies:
 
 ```sql
--- Inspect Cloudflare ASN 13335 legitimacy breakdown
+-- Inspect shared privacy relay ASN 64512 legitimacy breakdown
 SELECT 
     subnet_group,
     SUM(total_requests) AS total_req,
@@ -414,15 +417,15 @@ SELECT
     ROUND(SUM(authenticated_requests) * 100.0 / NULLIF(SUM(total_requests), 0), 1) AS auth_pct,
     ROUND(SUM(returning_requests) * 100.0 / NULLIF(SUM(total_requests), 0), 1) AS returning_pct
 FROM client_subnet_rollups
-WHERE asn = 13335
+WHERE asn = 64512
 GROUP BY subnet_group
 ORDER BY total_req DESC
 LIMIT 20;
 ```
 
 > [!CAUTION]
-> **Never Blanket-Block ASN 13335!**  
-> In real production metrics, Cloudflare traffic shows up to **39.8% authenticated users** and **81.5% returning visitor cookies**. Blanket-blocking ASN 13335 immediately locks out mobile iOS/macOS Safari users.
+> **Never Blanket-Block Shared Privacy Relay ASNs!**  
+> In typical production metrics, shared privacy relay egress traffic shows high proportions of **authenticated users** (~40%) and **returning visitor cookies** (~80%). Blanket-blocking such an ASN immediately locks out legitimate mobile and privacy-preserving desktop users.
 
 ---
 
@@ -479,7 +482,10 @@ LIMIT 20;
 
 ## 6. SRE & Database Performance Tooling Cheat Sheet
 
-### 6.1 Fast SQLite CLI Configuration
+### 6.1 Fast SQLite CLI Configuration (Operator-Only)
+
+> [!NOTE]
+> **Operator-Only CLI Command:** `PRAGMA` statements are for direct DBA CLI usage and are rejected by the `/mcp` read-only SQL sandbox.
 
 When connecting to production SQLite databases via the command line, always configure pragmas to prevent lock contention with the running Collector background thread:
 

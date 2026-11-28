@@ -958,7 +958,9 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
   ```
   When no `collector.security.tokens` are configured, loopback requests (`127.0.0.1` / `::1`) to `http://localhost:8090/mcp` are accepted automatically in strict read-only mode (`PRAGMA query_only=ON`). Non-loopback requests and unauthenticated cross-origin browser requests (`Origin` outside loopback) are rejected (`401`/`403`) to prevent DNS-rebinding attacks.
 * **Networked / Multi-User Instances (`OPERATOR` or `FULL` Mode):**
-  Once any enabled token is configured under `collector.security.tokens`, `/mcp` enforces `Authorization: Bearer <token>` or `X-AntiDoS-Token: <token>` authentication (`401 UNAUTHORIZED` JSON on missing/invalid tokens) and respects `collector.mode` and token role boundaries (such as `VIEWER` or `AI_AGENT`).
+  Once any enabled token is configured under `collector.security.tokens`, `/mcp` enforces `Authorization: Bearer <token>` or `X-AntiDoS-Token: <token>` authentication (`401 UNAUTHORIZED` JSON on missing/invalid tokens; `?token=` query parameters are disabled on `/mcp` to prevent token leakage in access logs) and respects `collector.mode` and token role boundaries (such as `VIEWER` or `AI_AGENT`).
+  > [!WARNING]
+  > **Reverse Proxy Deployments:** If the Collector sits behind a local reverse proxy (e.g., Nginx/Apache on `127.0.0.1`), `request.getRemoteAddr()` appears as loopback. Always configure `collector.security.tokens` on proxied or shared hosts so `/mcp` requires authentication.
 
 ### 2. Configuration (`collector.mcp.*`)
 
@@ -966,9 +968,13 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 |---|---|---|---|
 | `mcp.enabled` | `COLLECTOR_MCP_ENABLED` | `true` | Enables or disables the `/mcp` Streamable HTTP endpoint (`403 Forbidden` when disabled). |
 | `mcp.sql-tool-enabled` | `COLLECTOR_MCP_SQL_TOOL_ENABLED` | `true` | Enables or disables the guarded read-only `execute_forensic_sql` tool. |
-| `mcp.sql-query-timeout-seconds` | `COLLECTOR_MCP_SQL_QUERY_TIMEOUT_SECONDS` | `10` | Hard JDBC statement timeout in seconds (`1..60`). |
+| `mcp.sql-allowed-in-demo-mode` | `COLLECTOR_MCP_SQL_ALLOWED_IN_DEMO_MODE` | `false` | Keeps `execute_forensic_sql` disabled in `collector.demo-mode=true` unless explicitly opted in. |
+| `mcp.sql-query-timeout-seconds` | `COLLECTOR_MCP_SQL_QUERY_TIMEOUT_SECONDS` | `10` | Hard JDBC statement + active cancellation watchdog timeout in seconds (`1..60`). |
 | `mcp.sql-max-rows` | `COLLECTOR_MCP_SQL_MAX_ROWS` | `200` | Maximum number of rows returned per SQL query (`1..1000`). |
 | `mcp.sql-max-cell-chars` | `COLLECTOR_MCP_SQL_MAX_CELL_CHARS` | `500` | Maximum character length per returned cell before truncation (`64..8000`). |
+| `mcp.sql-max-result-bytes` | `COLLECTOR_MCP_SQL_MAX_RESULT_BYTES` | `1048576` | Result byte budget and SQLite `SQLITE_LIMIT_LENGTH` cap (`65536..16777216`). |
+| `mcp.max-concurrent-requests` | `COLLECTOR_MCP_MAX_CONCURRENT_REQUESTS` | `2` | Maximum concurrent MCP tool/resource executions (`1..16`). |
+| `mcp.tool-profile` | `COLLECTOR_MCP_TOOL_PROFILE` | `full` | Tool advertisement profile (`full` or `compact` for small-context local LLMs). |
 
 ### 3. Exposed MCP Capabilities (Phase 1: Read-Only Forensics)
 * **Resources & Templates (`resources/list`, `resources/templates/list`, `resources/read`):**
@@ -979,8 +985,8 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 * **Investigation Prompts (`prompts/list`, `prompts/get`):**
   * `overview_triage`, `investigate_false_positives`, `hunt_stealth_botnets`, and `diagnose_client_issue` (for example, diagnosing `203.0.113.42` on `/portal/course/catalog` or `/api/v1/search`).
 * **Curated Read-Only Tools (`tools/list`, `tools/call`):**
-  * `get_collector_overview`, `run_advisor_diagnostics`, `diagnose_block` (exposing the 6-stage `BlockDiagnosisService` for IP/CIDR `198.51.100.0/24` / `203.0.113.42`, User-Agent, and application paths), `query_subnet_rollups` (filterable by ASN e.g. `64512`), `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, and `preflight_mitigation_check`.
+  * `get_collector_overview`, `run_advisor_diagnostics`, `diagnose_block` (exposing the 6-stage `BlockDiagnosisService` for IP/CIDR `198.51.100.0/24` / `203.0.113.42`, User-Agent, and application paths), `query_subnet_rollups` (filterable by ASN e.g. `64512`), `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`, and `get_forensic_reference` (tool-based schema/runbook lookup for clients without MCP resource support).
   * **Snapshot Time-Anchoring:** When `referenceTime` is omitted on a copied historical snapshot whose latest telemetry is older than 2 hours, all time-windowed forensic tools automatically anchor their lookback window to the snapshot's latest timestamp instead of wall-clock `now`.
 * **Guarded Read-Only SQL Sandbox (`execute_forensic_sql`):**
-  * Accepts only a single `SELECT`, `WITH`, or `EXPLAIN` (`SELECT`/`WITH`, without `ANALYZE`) statement, rejects semicolon chaining and mutating/administrative keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `ATTACH`, `VACUUM`, `PRAGMA`, `INTO`, etc.), and executes on a read-only database session (`PRAGMA query_only = ON` on SQLite, `Connection.setReadOnly(true)` on PostgreSQL) with timeout and row/cell bounds.
+  * Accepts only a single `SELECT`, `WITH`, or `EXPLAIN` (`SELECT`/`WITH`, without `ANALYZE`) statement, rejects semicolon chaining, dollar-quoting, escape-strings, bracketed identifiers, side-effect functions (`setval`, `pg_advisory_lock`, `set_config`, `zeroblob`, etc.), and mutating/administrative keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `ATTACH`, `VACUUM`, `PRAGMA`, `INTO`, etc.), and executes on a read-only database session (`PRAGMA query_only = ON` + `SQLITE_LIMIT_LENGTH` on SQLite, `setAutoCommit(false)` + `SET TRANSACTION READ ONLY` + `rollback()` on PostgreSQL) with active watchdog cancellation, byte budget, and row/cell bounds.
 

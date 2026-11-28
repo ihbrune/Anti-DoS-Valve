@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -67,6 +68,31 @@ public class CollectorKnowledgeProvider {
 			"poll_event_log"
 	);
 
+	private static final Duration TABLE_COUNT_CACHE_TTL = Duration.ofSeconds(60);
+
+	private static final Map<String, String> TABLE_COLUMNS_REF = createTableColumnsRef();
+
+	private static Map<String, String> createTableColumnsRef() {
+		Map<String, String> m = new LinkedHashMap<>();
+		m.put("client_events", "`id`, `server_id`, `valve_name`, `slot_key`, `slot_time`, `client_key`, `subnet_group`, `ip_version`, `cidr_prefix`, `ip_v4_start`, `ip_v4_end`, `ip_v6_start`, `ip_v6_end`, `request_count`, `retained_count`, `status` (`ACTIVE`|`BLOCKED`|`MARKED`), `distinct_clients`, `distinct_user_agents`, `returning_count`, `authenticated_count`, `ua_mismatch_count`, `asn`, `as_org`, `country_code`, `client_type`, `sample_method`, `sample_uri`, `sample_user_agent`, `sample_authenticated`, `sample_returning_visitor`");
+		m.put("client_subnet_rollups", "`id`, `bucket_start`, `bucket_end`, `bucket_minutes`, `server_id`, `valve_name`, `subnet_group`, `total_requests`, `active_requests`, `blocked_requests`, `marked_requests`, `distinct_clients`, `distinct_user_agents`, `min_requests_per_client`, `max_requests_per_client`, `slots_active_count`, `asn`, `as_org`, `country_code`, `client_type`, `returning_requests`, `returning_tracked_requests`, `authenticated_requests`, `authenticated_tracked_requests`, `ua_mismatch_requests`");
+		m.put("subnet_profiles", "`subnet_group`, `first_seen_at`, `last_seen_at`, `days_observed`, `days_dormant`, `baseline_daily_avg`, `peak_daily_requests`, `total_requests`, `last_24h_requests`, `total_blocked_requests`, `last_24h_blocked_requests`, `total_marked_requests`, `last_24h_marked_requests`, `last_24h_surge`, `asn`, `as_org`, `country_code`, `client_type`");
+		m.put("slot_snapshots", "`id`, `server_id`, `valve_name`, `slot_key`, `start_time`, `end_time`, `total_requests`, `active_counters`, `blocked_counters`, `marked_counters`, `is_completed`");
+		m.put("monitored_valves", "`server_id`, `valve_name`, `pipeline_order`, `monitor_mode`, `simulation_mode`, `allowed_requests_per_slot`, `slot_length`, `number_of_slots`, `ipv4_subnet_mask`, `ipv6_subnet_mask`, `always_allowed_ips`, `always_forbidden_ips`, `relevant_paths`, `non_relevant_paths`, `relevant_auth_scope`, `active_sample_threshold`, `visitor_cookie_enabled`, `auth_tracking_mode`, `dynamic_mitigation_enabled`, `is_active`");
+		m.put("endpoint_heartbeats", "`server_id`, `url`, `online`, `last_poll_at`, `last_success_at`, `last_error`, `valves_count`");
+		m.put("network_annotations", "`id`, `target_type` (`ASN`|`SUBNET`), `target_key`, `asn`, `subnet_group`, `verdict` (`LEGITIMATE`|`INTERNAL`|`SUSPICIOUS`|`MALICIOUS`|`INFO`), `note_markdown`, `updated_at`");
+		m.put("daily_reports", "`id`, `report_date` (`YYYY-MM-DD`), `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `server_count`, `incident_count`, `report_markdown`");
+		m.put("dim_user_agent", "`id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `total_requests`, `last_24h_requests`, `last_24h_auth_requests`, `auto_verdict`, `manual_override`, `operator_note`");
+		m.put("user_agent_hourly_rollups", "`bucket_start`, `server_id`, `valve_name`, `user_agent_hash`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
+		m.put("endpoint_rollups", "`bucket_start`, `server_id`, `valve_name`, `http_method`, `endpoint_path`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
+		m.put("mitigation_rules", "`id`, `cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`");
+		m.put("mitigation_ua_rules", "`id`, `ua_hash_32`, `raw_user_agent`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`");
+		m.put("mitigation_audit_log", "`id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`");
+		return Map.copyOf(m);
+	}
+
+	private record CachedTableCounts(Instant fetchedAt, Map<String, Long> counts) {}
+
 	public record DatasetHorizon(
 			Instant wallClockNow,
 			Instant latestEventSlotTime,
@@ -122,6 +148,7 @@ public class CollectorKnowledgeProvider {
 	private final SubnetRollupRepository subnetRollupRepository;
 	private final NetworkAnnotationService networkAnnotationService;
 	private final ObjectMapper objectMapper;
+	private volatile CachedTableCounts cachedTableCounts;
 
 	@Autowired
 	public CollectorKnowledgeProvider(
@@ -472,25 +499,74 @@ public class CollectorKnowledgeProvider {
 		sb.append("## Live Table Row Counts\n\n");
 		sb.append("| Table Name | Live Row Count | Primary Role |\n");
 		sb.append("|---|---:|---|\n");
+		Map<String, Long> counts = getCachedTableCounts();
 		for (String table : CATALOG_TABLES) {
-			long count = safeTableCount(table);
+			long count = counts.getOrDefault(table, -1L);
 			String countStr = count >= 0 ? String.valueOf(count) : "N/A";
 			sb.append("| `").append(table).append("` | ").append(countStr).append(" | ")
 					.append(describeTableRole(table)).append(" |\n");
 		}
 
 		sb.append("\n## Key Table Columns Reference\n\n");
-		sb.append("- **`client_events`**: `id`, `server_id`, `valve_name`, `slot_key`, `slot_time`, `client_key`, `subnet_group`, `ip_version`, `cidr_prefix`, `ip_v4_start`, `ip_v4_end`, `ip_v6_start`, `ip_v6_end`, `request_count`, `retained_count`, `status` (`ACTIVE`|`BLOCKED`|`MARKED`), `distinct_clients`, `distinct_user_agents`, `returning_count`, `authenticated_count`, `ua_mismatch_count`, `asn`, `as_org`, `country_code`, `client_type`, `sample_method`, `sample_uri`, `sample_user_agent`, `sample_authenticated`, `sample_returning_visitor`\n");
-		sb.append("- **`client_subnet_rollups`**: `id`, `bucket_start`, `bucket_end`, `bucket_minutes`, `server_id`, `valve_name`, `subnet_group`, `total_requests`, `active_requests`, `blocked_requests`, `marked_requests`, `distinct_clients`, `distinct_user_agents`, `min_requests_per_client`, `max_requests_per_client`, `slots_active_count`, `asn`, `as_org`, `country_code`, `client_type`, `returning_requests`, `returning_tracked_requests`, `authenticated_requests`, `authenticated_tracked_requests`, `ua_mismatch_requests`\n");
-		sb.append("- **`subnet_profiles`**: `subnet_group`, `first_seen_at`, `last_seen_at`, `days_observed`, `days_dormant`, `baseline_daily_avg`, `peak_daily_requests`, `total_requests`, `last_24h_requests`, `total_blocked_requests`, `last_24h_blocked_requests`, `total_marked_requests`, `last_24h_marked_requests`, `last_24h_surge`, `asn`, `as_org`, `country_code`, `client_type`\n");
-		sb.append("- **`slot_snapshots`**: `id`, `server_id`, `valve_name`, `slot_key`, `start_time`, `end_time`, `total_requests`, `active_counters`, `blocked_counters`, `marked_counters`, `is_completed`\n");
-		sb.append("- **`monitored_valves`**: `server_id`, `valve_name`, `pipeline_order`, `monitor_mode`, `simulation_mode`, `allowed_requests_per_slot`, `slot_length`, `number_of_slots`, `ipv4_subnet_mask`, `ipv6_subnet_mask`, `always_allowed_ips`, `always_forbidden_ips`, `relevant_paths`, `non_relevant_paths`, `relevant_auth_scope`, `active_sample_threshold`, `visitor_cookie_enabled`, `auth_tracking_mode`, `dynamic_mitigation_enabled`, `is_active`\n");
-		sb.append("- **`dim_user_agent`**: `id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `total_requests`, `last_24h_requests`, `last_24h_auth_requests`, `auto_verdict`, `manual_override`, `operator_note`\n");
-		sb.append("- **`network_annotations`**: `id`, `target_type` (`ASN`|`SUBNET`), `target_key`, `asn`, `subnet_group`, `verdict` (`LEGITIMATE`|`INTERNAL`|`SUSPICIOUS`|`MALICIOUS`|`INFO`), `note_markdown`, `updated_at`\n");
-		sb.append("- **`daily_reports`**: `id`, `report_date` (`YYYY-MM-DD`), `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `server_count`, `incident_count`, `report_markdown`\n");
-		sb.append("- **`mitigation_rules` & `mitigation_ua_rules`**: Active and historical dynamic CIDR (`cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`) and User-Agent (`ua_hash_32`, `raw_user_agent`, `status`, `source`, `expires_at`) rules.\n");
-		sb.append("- **`mitigation_audit_log`**: `id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`\n");
+		for (Map.Entry<String, String> entry : TABLE_COLUMNS_REF.entrySet()) {
+			sb.append("- **`").append(entry.getKey()).append("`**: ").append(entry.getValue()).append('\n');
+		}
 		return sb.toString();
+	}
+
+	public Map<String, Object> describeSingleTable(String rawTableName) {
+		if (rawTableName == null || rawTableName.isBlank()) {
+			throw new IllegalArgumentException("Table name is required.");
+		}
+		String target = rawTableName.trim().toLowerCase(Locale.ROOT);
+		String matched = CATALOG_TABLES.stream()
+				.filter(t -> t.equals(target))
+				.findFirst()
+				.orElseThrow(() -> new IllegalArgumentException(
+						"Unknown table '" + rawTableName + "'. Available tables: " + String.join(", ", CATALOG_TABLES)));
+
+		Map<String, Long> counts = getCachedTableCounts();
+		Map<String, Object> info = new LinkedHashMap<>();
+		info.put("table", matched);
+		info.put("liveRowCount", counts.getOrDefault(matched, -1L));
+		info.put("role", describeTableRole(matched));
+		info.put("columns", TABLE_COLUMNS_REF.getOrDefault(matched, "Consult DB_FORENSICS_GUIDE.md or PRAGMA/information_schema."));
+		return info;
+	}
+
+	private Map<String, Long> getCachedTableCounts() {
+		CachedTableCounts cached = this.cachedTableCounts;
+		Instant now = Instant.now();
+		if (cached != null && Duration.between(cached.fetchedAt(), now).compareTo(TABLE_COUNT_CACHE_TTL) < 0) {
+			return cached.counts();
+		}
+		Map<String, Long> fresh = new LinkedHashMap<>();
+		boolean postgres = "POSTGRESQL".equals(sqlExecutor.getDialect());
+		for (String table : CATALOG_TABLES) {
+			fresh.put(table, safeTableCount(table, postgres));
+		}
+		this.cachedTableCounts = new CachedTableCounts(now, Map.copyOf(fresh));
+		return fresh;
+	}
+
+	private long safeTableCount(String tableName, boolean postgres) {
+		if (postgres) {
+			try {
+				Long estimate = jdbcTemplate.queryForObject(
+						"SELECT GREATEST(0, reltuples::bigint) FROM pg_class WHERE relname = ? AND relkind = 'r'",
+						Long.class, tableName);
+				if (estimate != null && estimate > 0) {
+					return estimate;
+				}
+			} catch (Exception ignored) {
+			}
+		}
+		try {
+			Long cnt = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + tableName, Long.class);
+			return cnt != null ? cnt : 0L;
+		} catch (Exception e) {
+			return -1L;
+		}
 	}
 
 	private String buildAnnotationsJson() {
@@ -506,13 +582,8 @@ public class CollectorKnowledgeProvider {
 		return toJson(payload);
 	}
 
-	private long safeTableCount(String tableName) {
-		try {
-			Long cnt = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + tableName, Long.class);
-			return cnt != null ? cnt : 0L;
-		} catch (Exception e) {
-			return -1L;
-		}
+	void invalidateCacheForTest() {
+		this.cachedTableCounts = null;
 	}
 
 	private static String describeTableRole(String table) {
@@ -578,7 +649,7 @@ public class CollectorKnowledgeProvider {
 
 	private String toJson(Object obj) {
 		try {
-			return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(obj);
+			return objectMapper.writeValueAsString(obj);
 		} catch (JsonProcessingException e) {
 			return "{}";
 		}

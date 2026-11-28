@@ -444,6 +444,16 @@ public class MitigationService {
 		return uaRuleRepository.findActiveRules(now);
 	}
 
+	/**
+	 * Pure read-only lookup of active User-Agent rules without triggering housekeeping writes.
+	 */
+	public List<MitigationUaRule> peekActiveUaRules() {
+		if (uaRuleRepository == null) {
+			return List.of();
+		}
+		return uaRuleRepository.findActiveRules(Instant.now());
+	}
+
 	// =========================================================================
 	// Fleet Guardrails & Policy Helpers
 	// =========================================================================
@@ -1851,6 +1861,13 @@ public class MitigationService {
 			ruleRepository.expireElapsedRules(now);
 		}
 		return ruleRepository.findActiveRules(now);
+	}
+
+	/**
+	 * Pure read-only lookup of active CIDR rules without triggering housekeeping writes.
+	 */
+	public List<MitigationRule> peekActiveRules() {
+		return ruleRepository.findActiveRules(Instant.now());
 	}
 
 	// =========================================================================

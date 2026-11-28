@@ -3,6 +3,7 @@ package org.henbru.antidos.collector.ai;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -12,11 +13,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.henbru.antidos.collector.config.CollectorMode;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CollectorTokenRole;
@@ -87,6 +94,12 @@ class McpServerIntegrationTest {
 	@Autowired
 	private SlotSnapshotRepository slotSnapshotRepository;
 
+	@Autowired
+	private CollectorKnowledgeProvider knowledgeProvider;
+
+	@Autowired
+	private CollectorForensicTools forensicTools;
+
 	@BeforeEach
 	void resetState() {
 		properties.setMode(CollectorMode.FULL);
@@ -96,12 +109,17 @@ class McpServerIntegrationTest {
 		properties.getSecurity().setTokens(List.of());
 		properties.getMcp().setEnabled(true);
 		properties.getMcp().setSqlToolEnabled(true);
+		properties.getMcp().setSqlAllowedInDemoMode(false);
+		properties.getMcp().setToolProfile("full");
+		properties.getMcp().setMaxConcurrentRequests(2);
 		securityService.clearAllFailures();
+		knowledgeProvider.invalidateCacheForTest();
 
 		jdbcTemplate.update("DELETE FROM client_events");
 		jdbcTemplate.update("DELETE FROM client_subnet_rollups");
 		jdbcTemplate.update("DELETE FROM slot_snapshots");
 		jdbcTemplate.update("DELETE FROM network_annotations");
+		jdbcTemplate.update("DELETE FROM mitigation_rules");
 	}
 
 	@Test
@@ -400,5 +418,249 @@ class McpServerIntegrationTest {
 						.content(ping))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.status").value("FORBIDDEN"));
+	}
+
+	@Test
+	void curatedToolsAreStrictlyReadOnlyWithoutImplicitWrites() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		Instant past = now.minus(2, ChronoUnit.HOURS);
+		// Seed an expired rule that is still marked ACTIVE
+		jdbcTemplate.update(
+				"INSERT INTO mitigation_rules (cidr, ip_version, prefix_length, target_scope, status, source, reason, created_at, updated_at, expires_at) "
+						+ "VALUES (?, ?, ?, 'ALL', 'ACTIVE', 'MANUAL', 'test expired', ?, ?, ?)",
+				"198.51.100.0/24", 4, 24, Timestamp.from(past.minus(1, ChronoUnit.HOURS)),
+				Timestamp.from(past.minus(1, ChronoUnit.HOURS)), Timestamp.from(past));
+
+		List<Map<String, Object>> calls = List.of(
+				Map.of("name", "get_collector_overview", "arguments", Map.of("hours", 24)),
+				Map.of("name", "run_advisor_diagnostics", "arguments", Map.of("hours", 24)),
+				Map.of("name", "diagnose_block", "arguments", Map.of("ipAddress", "198.51.100.42")),
+				Map.of("name", "query_subnet_rollups", "arguments", Map.of("hours", 24)),
+				Map.of("name", "query_subnet_profiles", "arguments", Map.of("pattern", "ALL")),
+				Map.of("name", "analyze_endpoints", "arguments", Map.of("hours", 24)),
+				Map.of("name", "analyze_user_agents", "arguments", Map.of("hours", 24)),
+				Map.of("name", "list_network_notes_and_reports", "arguments", Map.of("includeRecentReports", 3)),
+				Map.of("name", "preflight_mitigation_check", "arguments", Map.of("cidrs", List.of("198.51.100.0/24"))),
+				Map.of("name", "get_forensic_reference", "arguments", Map.of("topic", "schema", "table", "client_events"))
+		);
+
+		int id = 100;
+		for (Map<String, Object> params : calls) {
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content(objectMapper.writeValueAsString(Map.of(
+									"jsonrpc", "2.0",
+									"id", id++,
+									"method", "tools/call",
+									"params", params
+							))))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(false));
+		}
+
+		// Verify no implicit expireElapsedRules write occurred
+		String ruleStatus = jdbcTemplate.queryForObject(
+				"SELECT status FROM mitigation_rules WHERE cidr = '198.51.100.0/24'", String.class);
+		assertEquals("ACTIVE", ruleStatus);
+	}
+
+	@Test
+	void enforcesQueryParamTokenRejectionDemoSqlHideBatchCapBodyCapAndConcurrencyLimit() throws Exception {
+		properties.getSecurity().setTokens(List.of(
+				new CollectorProperties.TokenEntry("audit-viewer", CollectorTokenRole.VIEWER, VIEWER_TOKEN, true)
+		));
+		String ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+
+		// ?token= query parameter must be rejected on /mcp
+		mockMvc.perform(post("/mcp?token=" + VIEWER_TOKEN)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isUnauthorized())
+				.andExpect(jsonPath("$.status").value("UNAUTHORIZED"));
+
+		// Bearer header still works
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + VIEWER_TOKEN)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isOk());
+
+		// Demo mode hides execute_forensic_sql by default
+		properties.getSecurity().setTokens(List.of());
+		properties.setDemoMode(true);
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("execute_forensic_sql"))));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"execute_forensic_sql\",\"arguments\":{\"sql\":\"SELECT 1\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.error.code").value(-32602));
+
+		properties.setDemoMode(false);
+
+		// Batch size > 10 rejected
+		StringBuilder batch = new StringBuilder("[");
+		for (int i = 0; i < 11; i++) {
+			if (i > 0) batch.append(',');
+			batch.append("{\"jsonrpc\":\"2.0\",\"id\":").append(i).append(",\"method\":\"ping\"}");
+		}
+		batch.append(']');
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(batch.toString()))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.message", containsString("batch size")));
+
+		// Body > 256 KiB returns 413 Payload Too Large
+		String oversized = "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\",\"pad\":\""
+				+ "x".repeat(270_000) + "\"}";
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(oversized))
+				.andExpect(status().isPayloadTooLarge());
+
+		// Concurrency limit deterministically returns 'Server busy' when saturated
+		CountDownLatch entered = new CountDownLatch(1);
+		CountDownLatch release = new CountDownLatch(1);
+		CollectorForensicTools blockingTools = new CollectorForensicTools(
+				properties, knowledgeProvider,
+				new ForensicSqlExecutor(null, properties), jdbcTemplate,
+				null, null, null, null, null, null, null, null, null, null, null) {
+			@Override
+			public List<ToolSpec> listTools(boolean respectProfile) {
+				return List.of(new ToolSpec(
+						"slow_test_tool", "Slow", "Blocks briefly",
+						Map.of("type", "object", "properties", Map.of(), "additionalProperties", false),
+						false, args -> {
+							entered.countDown();
+							try {
+								release.await(5, TimeUnit.SECONDS);
+							} catch (InterruptedException ignored) {
+							}
+							return Map.of("ok", true);
+						}));
+			}
+		};
+		properties.getMcp().setMaxConcurrentRequests(1);
+		McpServerController busyController = new McpServerController(
+				properties, securityService, knowledgeProvider, blockingTools, objectMapper);
+		org.springframework.test.web.servlet.MockMvc standalone =
+				org.springframework.test.web.servlet.setup.MockMvcBuilders.standaloneSetup(busyController).build();
+
+		ExecutorService pool = Executors.newFixedThreadPool(2);
+		try {
+			Future<MvcResult> f1 = pool.submit(() -> standalone.perform(post("/mcp")
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"slow_test_tool\",\"arguments\":{}}}"))
+					.andReturn());
+			assertTrue(entered.await(2, TimeUnit.SECONDS));
+
+			MvcResult r2 = standalone.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"slow_test_tool\",\"arguments\":{}}}"))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(true))
+					.andExpect(jsonPath("$.result.content[0].text", containsString("Server busy")))
+					.andReturn();
+			assertNotNull(r2);
+
+			release.countDown();
+			assertEquals(200, f1.get(5, TimeUnit.SECONDS).getResponse().getStatus());
+		} finally {
+			pool.shutdownNow();
+		}
+	}
+
+	@Test
+	void supportsCompactJsonUnknownArgRejectionSchemaEnumsReferenceToolCompactProfileAndNeutralDocs() throws Exception {
+		// Compact JSON output (no pretty-print indentation) & summary headline
+		MvcResult overviewRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":30,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{\"hours\":24}}}"))
+				.andExpect(status().isOk())
+				.andReturn();
+		String overviewText = objectMapper.readTree(overviewRes.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertFalse(overviewText.contains("\n  \""), "Expected compact JSON without pretty-print indentation");
+		JsonNode overviewJson = objectMapper.readTree(overviewText);
+		assertTrue(overviewJson.hasNonNull("summary"));
+
+		// Unknown argument rejected with helpful suggestion
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"tools/call\",\"params\":{\"name\":\"diagnose_block\",\"arguments\":{\"ip\":\"203.0.113.42\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Unknown argument 'ip'")))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("ipAddress")));
+
+		// Schema includes additionalProperties=false and enum values
+		MvcResult listRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":32,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andReturn();
+		JsonNode toolsNode = objectMapper.readTree(listRes.getResponse().getContentAsString()).path("result").path("tools");
+		boolean checkedProfileSchema = false;
+		for (JsonNode t : toolsNode) {
+			assertFalse(t.path("inputSchema").path("additionalProperties").asBoolean(true));
+			if ("query_subnet_profiles".equals(t.path("name").asText())) {
+				assertTrue(t.path("inputSchema").path("properties").path("pattern").path("enum").isArray());
+				checkedProfileSchema = true;
+			}
+		}
+		assertTrue(checkedProfileSchema);
+
+		// get_forensic_reference works for single-table schema and runbook section
+		MvcResult tableSchemaRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":33,\"method\":\"tools/call\",\"params\":{\"name\":\"get_forensic_reference\",\"arguments\":{\"topic\":\"schema\",\"table\":\"client_events\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andReturn();
+		String tableText = objectMapper.readTree(tableSchemaRes.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(tableText.contains("client_events"));
+		assertFalse(tableText.contains("mitigation_audit_log"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":34,\"method\":\"tools/call\",\"params\":{\"name\":\"get_forensic_reference\",\"arguments\":{\"topic\":\"runbook_section\",\"section\":\"4-botnet-forensics-stealth-waves-carpet-attacks-asn-footprints\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Horizontal Stealth Carpet Attacks")));
+
+		// Compact profile reduces advertised tools while keeping direct calls working
+		properties.getMcp().setToolProfile("compact");
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.tools.length()").value(6))
+				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("analyze_endpoints"))));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":36,\"method\":\"tools/call\",\"params\":{\"name\":\"analyze_endpoints\",\"arguments\":{\"hours\":24}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false));
+
+		// Forensics guide neutrality check
+		MvcResult guideRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":37,\"method\":\"resources/read\",\"params\":{\"uri\":\"antidos://docs/forensics/full\"}}"))
+				.andExpect(status().isOk())
+				.andReturn();
+		String guideText = objectMapper.readTree(guideRes.getResponse().getContentAsString())
+				.path("result").path("contents").get(0).path("text").asText();
+		assertFalse(guideText.contains("Cloudflare"));
+		assertFalse(guideText.contains("13335"));
+		assertFalse(guideText.contains("iCloud"));
+		assertFalse(guideText.contains("FUER-EXTERNE"));
+		assertFalse(guideText.contains("ContentSecurityPolicyLoggingReporter"));
 	}
 }

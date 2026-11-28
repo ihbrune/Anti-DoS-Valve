@@ -62,7 +62,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 		boolean isApiRequest = isApiPath(uri);
 		boolean isMcpRequest = isMcpPath(uri);
-		String providedToken = extractToken(request, isApiRequest || isMcpRequest);
+		String providedToken = extractToken(request, isApiRequest);
 		boolean hasTokensConfigured = securityService.hasConfiguredTokens();
 
 		if (providedToken != null) {
