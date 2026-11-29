@@ -213,7 +213,12 @@ class ForensicSqlExecutorTest {
 				"SELECT zeroblob(1000000)",
 				"SELECT randomblob(1000000)",
 				"SELECT printf('%.*c', 1000000, 'x')",
-				"SELECT repeat('x', 1000000)"
+				"SELECT repeat('x', 1000000)",
+				"SELECT * FROM system_settings",
+				"SELECT setting_value FROM \"system_settings\"",
+				"SELECT * FROM `system_settings`",
+				"SELECT * FROM public.system_settings",
+				"SELECT * FROM flyway_schema_history"
 		);
 		for (String sql : maliciousInputs) {
 			assertThrows(IllegalArgumentException.class,

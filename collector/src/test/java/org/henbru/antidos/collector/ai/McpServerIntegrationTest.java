@@ -1241,4 +1241,37 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.isError").value(true))
 				.andExpect(jsonPath("$.result.content[0].text", containsString("recentHours")));
 	}
+
+	@Test
+	void blocksForensicSqlAccessToSystemSettingsAndFlywayHistory() throws Exception {
+		String secretWebhookUrl = "https://hooks.example.com/services/T00000/B00000/secret-token-xyz";
+		jdbcTemplate.update(
+				"INSERT INTO system_settings (setting_key, setting_value, description, updated_at, updated_by) "
+						+ "VALUES ('notification_webhook_url', ?, 'Test webhook', CURRENT_TIMESTAMP, 'ADMIN') "
+						+ "ON CONFLICT (setting_key) DO UPDATE SET setting_value = excluded.setting_value",
+				secretWebhookUrl);
+		try {
+			MvcResult settingsRes = mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":89,"method":"tools/call","params":{"name":"execute_forensic_sql","arguments":{"sql":"SELECT setting_key, setting_value FROM system_settings"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(true))
+					.andExpect(jsonPath("$.result.content[0].text", containsString("SYSTEM_SETTINGS")))
+					.andReturn();
+			assertFalse(settingsRes.getResponse().getContentAsString().contains(secretWebhookUrl));
+
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":90,"method":"tools/call","params":{"name":"execute_forensic_sql","arguments":{"sql":"SELECT version, description FROM flyway_schema_history"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(true))
+					.andExpect(jsonPath("$.result.content[0].text", containsString("FLYWAY_SCHEMA_HISTORY")));
+		} finally {
+			jdbcTemplate.update("DELETE FROM system_settings WHERE setting_key = 'notification_webhook_url'");
+		}
+	}
 }

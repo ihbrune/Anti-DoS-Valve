@@ -68,13 +68,16 @@ public class ForensicSqlExecutor {
 	private static final String FORBIDDEN_IDENTIFIER_PREFIX = "PRAGMA_";
 
 	/**
-	 * Server-configuration and credential catalogs that are never needed for forensic analysis and
-	 * would disclose file paths, authentication rules, or other sessions' queries.
+	 * Server-configuration, credential, and internal administrative tables (including
+	 * {@code system_settings}, which may store webhook secret URLs, and {@code flyway_schema_history})
+	 * that are never needed for forensic analysis and would disclose secrets, file paths,
+	 * authentication rules, or other sessions' queries.
 	 */
 	private static final Set<String> FORBIDDEN_RELATIONS = Set.of(
 			"PG_SETTINGS", "PG_FILE_SETTINGS", "PG_HBA_FILE_RULES", "PG_IDENT_FILE_MAPPINGS",
 			"PG_SHADOW", "PG_AUTHID", "PG_USER_MAPPINGS", "PG_STAT_ACTIVITY", "PG_STAT_SSL",
-			"PG_STAT_GSSAPI", "PG_STAT_REPLICATION", "PG_CONFIG", "PG_BACKEND_MEMORY_CONTEXTS"
+			"PG_STAT_GSSAPI", "PG_STAT_REPLICATION", "PG_CONFIG", "PG_BACKEND_MEMORY_CONTEXTS",
+			"SYSTEM_SETTINGS", "FLYWAY_SCHEMA_HISTORY"
 	);
 
 	private static final Set<String> FORBIDDEN_FUNCTIONS = Set.of(

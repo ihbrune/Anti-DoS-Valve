@@ -978,7 +978,7 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 | `mcp.tool-profile` | `COLLECTOR_MCP_TOOL_PROFILE` | `full` | Tool advertisement profile (`full` or `compact` for small-context local LLMs). |
 | `mcp.datasource.isolated-pool-enabled` | `COLLECTOR_MCP_DATASOURCE_ISOLATED_POOL_ENABLED` | `true` | Uses a dedicated read-only pool (`SQLite OPEN_READONLY` or PostgreSQL `READ ONLY` session) isolated from Collector ingestion. |
 | `mcp.datasource.url` | `COLLECTOR_MCP_DATASOURCE_URL` | *(primary URL)* | Optional dedicated JDBC URL (for example a PostgreSQL read-replica) for MCP forensic SQL queries. |
-| `mcp.datasource.username` | `COLLECTOR_MCP_DATASOURCE_USERNAME` | *(primary user)* | Optional dedicated read-only PostgreSQL role (e.g. `antidos_readonly` with `SELECT`-only grants, reusable for `VIEWER` instances). |
+| `mcp.datasource.username` | `COLLECTOR_MCP_DATASOURCE_USERNAME` | *(primary user)* | Optional dedicated read-only PostgreSQL role (e.g. `antidos_readonly` with `SELECT`-only grants on telemetry tables, excluding `system_settings` via `REVOKE SELECT ON system_settings FROM antidos_readonly`). |
 | `mcp.datasource.password` | `COLLECTOR_MCP_DATASOURCE_PASSWORD` | *(primary pass)* | Password for the optional dedicated MCP read-only database user. |
 | `mcp.datasource.max-pool-size` | `COLLECTOR_MCP_DATASOURCE_MAX_POOL_SIZE` | `2` | Maximum connections in the isolated MCP forensic SQL pool (`1..8`). |
 
