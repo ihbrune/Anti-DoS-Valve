@@ -440,7 +440,7 @@ public class SystemStatusService {
 
 	private SystemStatusDto.RuntimeInfo buildRuntimeInfo() {
 		String appVersion = getClass().getPackage() != null && getClass().getPackage().getImplementationVersion() != null
-				? getClass().getPackage().getImplementationVersion() : "2.1.0-SNAPSHOT";
+				? getClass().getPackage().getImplementationVersion() : "2.2.0-SNAPSHOT";
 
 		String javaVersion = System.getProperty("java.version");
 		String javaVendor = System.getProperty("java.vendor");

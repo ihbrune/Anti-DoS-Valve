@@ -42,6 +42,48 @@
         }
     }
 
+    function isElementSettling(el) {
+        return !!(el && el.classList && (el.classList.contains('htmx-added') || el.classList.contains('htmx-settling')));
+    }
+
+    window.AntiDoSCharts.destroyChart = destroyChart;
+
+    window.AntiDoSCharts.registerChart = function(canvasId, chart) {
+        if (canvasId && chart) {
+            chartInstances.set(canvasId, chart);
+        }
+    };
+
+    /**
+     * Defers chart initialization until HTMX finishes its settle phase (which otherwise resets
+     * canvas width/height/style attributes on elements sharing an ID across outerHTML swaps).
+     */
+    window.AntiDoSCharts.runAfterHtmxSettle = function(rootId, callback) {
+        const root = typeof rootId === 'string' ? document.getElementById(rootId) : rootId;
+        if (!isElementSettling(root)) {
+            callback();
+            return;
+        }
+        let done = false;
+        const finish = function() {
+            const currentRoot = typeof rootId === 'string' ? document.getElementById(rootId) : rootId;
+            if (isElementSettling(currentRoot)) {
+                return;
+            }
+            if (done) return;
+            done = true;
+            document.removeEventListener('htmx:afterSettle', finish);
+            requestAnimationFrame(callback);
+        };
+        document.addEventListener('htmx:afterSettle', finish);
+        setTimeout(function() {
+            if (done) return;
+            done = true;
+            document.removeEventListener('htmx:afterSettle', finish);
+            requestAnimationFrame(callback);
+        }, 120);
+    };
+
     /**
      * 1. Traffic & Attack Timeline (Stacked Bar / Area)
      */

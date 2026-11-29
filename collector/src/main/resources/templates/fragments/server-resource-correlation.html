@@ -125,17 +125,19 @@
                         setTimeout(renderChart, 50);
                         return;
                     }
-                    const payloadEl = document.getElementById('server-resource-data-payload');
-                    const canvas = document.getElementById('serverResourceCorrelationChart');
-                    if (!payloadEl || !canvas) return;
-                    try {
-                        const data = JSON.parse(payloadEl.textContent || '{}');
-                        if (data && Array.isArray(data.points) && data.points.length > 0) {
-                            window.AntiDoSCharts.renderResourceCorrelation('serverResourceCorrelationChart', data, currentFocus);
+                    window.AntiDoSCharts.runAfterHtmxSettle('server-resource-correlation-section', function () {
+                        const payloadEl = document.getElementById('server-resource-data-payload');
+                        const canvas = document.getElementById('serverResourceCorrelationChart');
+                        if (!payloadEl || !canvas) return;
+                        try {
+                            const data = JSON.parse(payloadEl.textContent || '{}');
+                            if (data && Array.isArray(data.points) && data.points.length > 0) {
+                                window.AntiDoSCharts.renderResourceCorrelation('serverResourceCorrelationChart', data, currentFocus);
+                            }
+                        } catch (e) {
+                            console.error('Failed to render server resource correlation chart:', e);
                         }
-                    } catch (e) {
-                        console.error('Failed to render server resource correlation chart:', e);
-                    }
+                    });
                 }
 
                 window.setServerResourceFocus = function (mode, btn) {

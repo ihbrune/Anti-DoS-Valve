@@ -1903,7 +1903,13 @@
                 function scheduleInit() {
                     syncFilterInputs();
                     if (initTimer) clearTimeout(initTimer);
-                    initTimer = setTimeout(doInitCharts, 25);
+                    initTimer = setTimeout(function () {
+                        if (window.AntiDoSCharts && typeof window.AntiDoSCharts.runAfterHtmxSettle === 'function') {
+                            window.AntiDoSCharts.runAfterHtmxSettle('analytics-container', doInitCharts);
+                        } else {
+                            doInitCharts();
+                        }
+                    }, 25);
                 }
 
                 window.highlightScatterTableRow = function (subnetGroup) {
@@ -2030,7 +2036,7 @@
 
                 if (!window.__antiDoSChartsHtmxBound) {
                     window.__antiDoSChartsHtmxBound = true;
-                    document.addEventListener('htmx:afterSwap', function (evt) {
+                    document.addEventListener('htmx:afterSettle', function (evt) {
                         if (evt.target && (evt.target.id === 'analytics-container' || (evt.target.querySelector && evt.target.querySelector('#analytics-container')))) {
                             scheduleInit();
                         }
