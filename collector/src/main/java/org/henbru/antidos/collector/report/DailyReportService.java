@@ -2873,15 +2873,16 @@ public class DailyReportService {
 		return noteRepository.findDatesWithNotes();
 	}
 
+	public static final String NOTE_SECTION_HEADER = "### 📝 Operator Notes & Highlights";
+
 	public String buildNoteSectionMarkdown(String noteMarkdown) {
-		StringBuilder sb = new StringBuilder();
-		sb.append("<!-- DAILY_NOTE_START -->\n");
-		if (noteMarkdown != null && !noteMarkdown.isBlank()) {
-			sb.append("### 📝 Operator Notes & Highlights\n\n");
-			sb.append(noteMarkdown.trim()).append("\n\n");
-			sb.append("---\n\n");
+		if (noteMarkdown == null || noteMarkdown.isBlank()) {
+			return "";
 		}
-		sb.append("<!-- DAILY_NOTE_END -->\n\n");
+		StringBuilder sb = new StringBuilder();
+		sb.append(NOTE_SECTION_HEADER).append("\n\n");
+		sb.append(noteMarkdown.trim()).append("\n\n");
+		sb.append("---\n\n");
 		return sb.toString();
 	}
 
@@ -3114,13 +3115,29 @@ public class DailyReportService {
 				end++;
 			}
 			updatedMd = currentMd.substring(0, start) + noteSection + currentMd.substring(end);
-		} else {
-			// Older report without markers: insert before Section 2
-			int sec2Idx = currentMd.indexOf("## ⚡ 2.");
-			if (sec2Idx != -1) {
-				updatedMd = currentMd.substring(0, sec2Idx) + noteSection + currentMd.substring(sec2Idx);
+		} else if (currentMd.contains(NOTE_SECTION_HEADER)) {
+			int start = currentMd.indexOf(NOTE_SECTION_HEADER);
+			int end = currentMd.indexOf("\n---\n\n", start);
+			if (end != -1) {
+				end += "\n---\n\n".length();
 			} else {
-				updatedMd = currentMd + "\n\n" + noteSection;
+				int nextSec = currentMd.indexOf("\n## ", start);
+				end = nextSec != -1 ? nextSec : currentMd.length();
+			}
+			updatedMd = currentMd.substring(0, start) + noteSection + currentMd.substring(end);
+		} else {
+			if (!noteSection.isEmpty()) {
+				int insIdx = currentMd.indexOf("## 💡 Actionable Insights");
+				if (insIdx == -1) {
+					insIdx = currentMd.indexOf("## ⚡ 2.");
+				}
+				if (insIdx != -1) {
+					updatedMd = currentMd.substring(0, insIdx) + noteSection + currentMd.substring(insIdx);
+				} else {
+					updatedMd = currentMd + "\n\n" + noteSection;
+				}
+			} else {
+				updatedMd = currentMd;
 			}
 		}
 

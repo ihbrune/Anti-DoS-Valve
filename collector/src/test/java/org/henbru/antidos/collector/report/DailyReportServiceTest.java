@@ -168,6 +168,7 @@ class DailyReportServiceTest {
 		assertEquals(0L, report.totalBlocked());
 		assertEquals("NORMAL", report.status());
 		assertNotNull(report.reportMarkdown());
+		assertFalse(report.reportMarkdown().contains("DAILY_NOTE"), "Report without notes should not contain note comment markers");
 	}
 
 	@Test
@@ -266,6 +267,7 @@ class DailyReportServiceTest {
 		Optional<DailyReport> reportAfterDelete = dailyReportRepository.findByReportDate(noteDate.toString());
 		assertTrue(reportAfterDelete.isPresent());
 		assertFalse(reportAfterDelete.get().reportMarkdown().contains("Migration succeeded without downtime"));
+		assertFalse(reportAfterDelete.get().reportMarkdown().contains("DAILY_NOTE"), "Report after note deletion should not contain note markers");
 	}
 
 	@Test

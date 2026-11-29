@@ -36,6 +36,9 @@ public class AnnotationMarkdownService {
 	/** The only raw HTML fragment permitted in Markdown input: a plain line break. */
 	private static final Pattern ALLOWED_BREAK_TAG = Pattern.compile("(?i)<br\\s*/?>");
 
+	/** Matches one or more complete HTML comments with optional surrounding whitespace. */
+	private static final Pattern HTML_COMMENT_PATTERN = Pattern.compile("(?s)^(?:<!--.*?-->\\s*)+$");
+
 	private final Parser parser;
 	private final HtmlRenderer renderer;
 
@@ -126,8 +129,13 @@ public class AnnotationMarkdownService {
 	}
 
 	/**
-	 * Renders raw HTML nodes ({@link HtmlInline} and {@link HtmlBlock}) as escaped text, allowing
-	 * only the {@code <br>} line-break tag to pass through unchanged.
+	 * Renders raw HTML nodes ({@link HtmlInline} and {@link HtmlBlock}) safely:
+	 * <ul>
+	 *   <li>Pure HTML comments ({@code <!-- ... -->}) are discarded completely so technical delimiters
+	 *       do not leak into visible text.</li>
+	 *   <li>The safe line-break tag {@code <br>} passes through as {@code <br />}.</li>
+	 *   <li>All other raw HTML fragments are rendered as escaped text to prevent XSS injection.</li>
+	 * </ul>
 	 */
 	private static final class SafeHtmlNodeRenderer implements NodeRenderer {
 
@@ -148,16 +156,27 @@ public class AnnotationMarkdownService {
 				String literal = inline.getLiteral();
 				if (literal != null && ALLOWED_BREAK_TAG.matcher(literal).matches()) {
 					html.raw("<br />");
+				} else if (literal != null && isHtmlComment(literal)) {
+					// Drop HTML comments completely - never emit them to HTML
 				} else {
 					html.text(literal != null ? literal : "");
 				}
 			} else if (node instanceof HtmlBlock block) {
-				html.line();
-				html.tag("p");
-				html.text(block.getLiteral() != null ? block.getLiteral() : "");
-				html.tag("/p");
-				html.line();
+				String literal = block.getLiteral();
+				if (literal != null && isHtmlComment(literal)) {
+					// Drop HTML comments completely - never emit them to HTML
+				} else {
+					html.line();
+					html.tag("p");
+					html.text(literal != null ? literal : "");
+					html.tag("/p");
+					html.line();
+				}
 			}
+		}
+
+		private static boolean isHtmlComment(String literal) {
+			return HTML_COMMENT_PATTERN.matcher(literal.strip()).matches();
 		}
 	}
 }

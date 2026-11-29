@@ -29,6 +29,18 @@ class AnnotationMarkdownServiceTest {
 	}
 
 	@Test
+	void suppressesHtmlCommentsCompletely() {
+		String markdown = "<!-- DAILY_NOTE_START -->\n<!-- DAILY_NOTE_END -->\n\nHello <!-- inline comment --> world";
+		String html = service.renderToHtml(markdown);
+
+		assertFalse(html.contains("DAILY_NOTE"), html);
+		assertFalse(html.contains("inline comment"), html);
+		assertFalse(html.contains("&lt;!--"), html);
+		assertFalse(html.contains("<!--"), html);
+		assertTrue(html.contains("<p>Hello  world</p>"), html);
+	}
+
+	@Test
 	void doesNotAllowBreakTagWithInjectedAttributes() {
 		String html = service.renderToHtml("a <br onclick=alert(1)> b");
 
