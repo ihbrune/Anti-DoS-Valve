@@ -1861,7 +1861,7 @@ public class DailyReportService {
 						|| asnTop.clientType() == ClientType.PRIVATE_NETWORK
 						|| (asnTop.clientKey() != null && asnTop.clientKey().toUpperCase().contains("PRIVATE"));
 				String asnLabel = isPrivate ? "Private / Local" : (asnTop.asn() != null ? "AS" + asnTop.asn() : asnTop.clientKey());
-				String org = resolveAsnOrg(asnTop.asn(), asnTop.asOrg(), isPrivate);
+				String org = markdownOrg(asnTop.asn(), asnTop.asOrg(), isPrivate);
 				String country = isPrivate ? "–" : (asnTop.countryCode() != null && !asnTop.countryCode().isBlank() ? asnTop.countryCode() : "–");
 				String clientType = resolveAsnCategory(asnTop.asn(), asnTop.clientType(), isPrivate);
 				double share = totalRequests > 0 ? (asnTop.totalRequests() * 100.0) / totalRequests : 0.0;
@@ -1949,7 +1949,7 @@ public class DailyReportService {
 			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
 			for (TopOffenderSummary top : topExternalClients) {
-				String asnStr = top.asn() != null ? "AS" + top.asn() + (top.asOrg() != null ? " (" + top.asOrg() + ")" : "") : "Unknown";
+				String asnStr = top.asn() != null ? "AS" + top.asn() + (top.asOrg() != null ? " (" + MarkdownEscape.text(top.asOrg()) + ")" : "") : "Unknown";
 				String country = top.countryCode() != null && !top.countryCode().isBlank() ? top.countryCode() : "–";
 				String clientType = top.clientType() != null ? top.clientType().name() : "UNKNOWN";
 
@@ -1971,7 +1971,7 @@ public class DailyReportService {
 			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
 			for (TopOffenderSummary topInt : topInternalClients) {
-				String asnStr = topInt.asn() != null ? "AS" + topInt.asn() + (topInt.asOrg() != null ? " (" + topInt.asOrg() + ")" : "") : (topInt.asOrg() != null ? topInt.asOrg() : "Internal Infrastructure");
+				String asnStr = topInt.asn() != null ? "AS" + topInt.asn() + (topInt.asOrg() != null ? " (" + MarkdownEscape.text(topInt.asOrg()) + ")" : "") : (topInt.asOrg() != null ? MarkdownEscape.text(topInt.asOrg()) : "Internal Infrastructure");
 				String country = topInt.countryCode() != null && !topInt.countryCode().isBlank() ? topInt.countryCode() : "–";
 				String clientType = topInt.clientType() != null ? topInt.clientType().name() : "INTERNAL_NETWORK";
 
@@ -1995,7 +1995,7 @@ public class DailyReportService {
 						|| asnTop.clientType() == ClientType.PRIVATE_NETWORK
 						|| (asnTop.clientKey() != null && asnTop.clientKey().toUpperCase().contains("PRIVATE"));
 				String asnLabel = isPrivate ? "Private / Local" : asnTop.clientKey();
-				String org = resolveAsnOrg(asnTop.asn(), asnTop.asOrg(), isPrivate);
+				String org = markdownOrg(asnTop.asn(), asnTop.asOrg(), isPrivate);
 				sb.append("| `").append(asnLabel).append("` | ")
 						.append(org).append(" | ")
 						.append(numFmt.format(asnTop.totalRequests())).append(" | ")
@@ -2010,7 +2010,7 @@ public class DailyReportService {
 			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
 			for (TopOffenderSummary topMrk : topMarkedClients) {
-				String asnStr = topMrk.asn() != null ? "AS" + topMrk.asn() + (topMrk.asOrg() != null ? " (" + topMrk.asOrg() + ")" : "") : "Unknown";
+				String asnStr = topMrk.asn() != null ? "AS" + topMrk.asn() + (topMrk.asOrg() != null ? " (" + MarkdownEscape.text(topMrk.asOrg()) + ")" : "") : "Unknown";
 				String country = topMrk.countryCode() != null && !topMrk.countryCode().isBlank() ? topMrk.countryCode() : "–";
 				String clientType = topMrk.clientType() != null ? topMrk.clientType().name() : "UNKNOWN";
 
@@ -2036,7 +2036,7 @@ public class DailyReportService {
 			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
 			for (FingerprintAnomaly fp : fingerprintAnomalies) {
-				String asnStr = fp.asn() > 0 ? "AS" + fp.asn() + (!fp.asOrg().isBlank() ? " (" + fp.asOrg() + ")" : "") : fp.asOrg();
+				String asnStr = fp.asn() > 0 ? "AS" + fp.asn() + (!fp.asOrg().isBlank() ? " (" + MarkdownEscape.text(fp.asOrg()) + ")" : "") : MarkdownEscape.text(fp.asOrg());
 				String country = !fp.countryCode().isBlank() ? fp.countryCode() : "–";
 				String type = fp.clientType() != null ? fp.clientType() : "UNKNOWN";
 				String blkStr = fp.blockedRequests() > 0 ? "**" + numFmt.format(fp.blockedRequests()) + "**" : "0 (0.00%)";
@@ -2066,7 +2066,7 @@ public class DailyReportService {
 			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
 
 			for (BaselineSurgeEntry surge : baselineSurges) {
-				String asnStr = surge.asn() > 0 ? "AS" + surge.asn() + (!surge.asOrg().isBlank() ? " (" + surge.asOrg() + ")" : "") : surge.asOrg();
+				String asnStr = surge.asn() > 0 ? "AS" + surge.asn() + (!surge.asOrg().isBlank() ? " (" + MarkdownEscape.text(surge.asOrg()) + ")" : "") : MarkdownEscape.text(surge.asOrg());
 				String country = !surge.countryCode().isBlank() ? surge.countryCode() : "–";
 				String type = surge.clientType() != null ? surge.clientType() : "UNKNOWN";
 				String baselineStr = surge.baselineDailyAvg() > 0 ? String.format(Locale.US, "%.1f req/day", surge.baselineDailyAvg()) : "None (New/Dormant)";
@@ -2611,7 +2611,7 @@ public class DailyReportService {
 		List<MitigationRule> top5 = sorted.stream().limit(5).toList();
 
 		for (MitigationRule r : top5) {
-			String asnStr = r.asn() != null && r.asn() > 0 ? "AS" + r.asn() + (r.asnOrganization() != null ? " (" + r.asnOrganization() + ")" : "") : (r.asnOrganization() != null ? r.asnOrganization() : "–");
+			String asnStr = r.asn() != null && r.asn() > 0 ? "AS" + r.asn() + (r.asnOrganization() != null ? " (" + MarkdownEscape.text(r.asnOrganization()) + ")" : "") : (r.asnOrganization() != null ? MarkdownEscape.text(r.asnOrganization()) : "–");
 			String hitsStr = r.totalBlockedHits() > 0 ? "**" + numFmt.format(r.totalBlockedHits()) + "**" : "0";
 			String ipsStr = r.peakDistinctIps() > 0 ? r.peakDistinctIps() + " IPs" : "–";
 			String dState = switch (r.deterrenceState()) {
@@ -2620,7 +2620,7 @@ public class DailyReportService {
 				default -> "⚪ `OBSERVING`";
 			};
 			long ttlMin = (r.createdAt() != null && r.expiresAt() != null) ? Duration.between(r.createdAt(), r.expiresAt()).toMinutes() : 60;
-			String reason = r.reason() != null ? r.reason().replaceAll("[\\r\\n]+", " ") : "–";
+			String reason = MarkdownEscape.text(r.reason());
 
 			sb.append("| `").append(r.cidr()).append("` | `")
 					.append(r.targetScope()).append("` | ")
@@ -2678,7 +2678,7 @@ public class DailyReportService {
 				default -> "⚪ `OBSERVING`";
 			};
 			long ttlMin = (u.createdAt() != null && u.expiresAt() != null) ? Duration.between(u.createdAt(), u.expiresAt()).toMinutes() : 60;
-			String reason = u.reason() != null ? u.reason().replace("|", "\\|").replaceAll("[\\r\\n]+", " ") : "–";
+			String reason = MarkdownEscape.text(u.reason());
 
 			sb.append("| ").append(uaDisplay).append(" | ")
 					.append(browserFamily).append(" | ")
@@ -2909,7 +2909,7 @@ public class DailyReportService {
 			if (!edgeCandidates.isEmpty()) {
 				TopOffenderSummary worst = edgeCandidates.get(0);
 				double blkRate = (worst.totalBlockedRequests() * 100.0) / worst.totalRequests();
-				String orgStr = worst.asOrg() != null && !worst.asOrg().isBlank() ? " (" + (worst.asn() != null ? "AS" + worst.asn() + " " : "") + worst.asOrg() + ")" : "";
+				String orgStr = worst.asOrg() != null && !worst.asOrg().isBlank() ? " (" + (worst.asn() != null ? "AS" + worst.asn() + " " : "") + MarkdownEscape.text(worst.asOrg()) + ")" : "";
 				if (edgeCandidates.size() == 1) {
 					items.add(String.format(Locale.US,
 							"🌐 **Edge Firewall Offloading Candidate:** External client `%s`%s sent **%s requests** with a **%.1f%% block rate** (HTTP 429). Offloading this client or its subnet to an edge firewall, reverse proxy, or upstream ACL will prevent Tomcat worker thread exhaustion.",
@@ -2928,7 +2928,7 @@ public class DailyReportService {
 			long totalInternalBlocked = topInternalClients.stream().mapToLong(TopOffenderSummary::totalBlockedRequests).sum();
 			if (totalInternalBlocked >= 100) {
 				TopOffenderSummary topInt = topInternalClients.get(0);
-				String intOrg = topInt.asOrg() != null && !topInt.asOrg().isBlank() ? " (" + topInt.asOrg() + ")" : "";
+				String intOrg = topInt.asOrg() != null && !topInt.asOrg().isBlank() ? " (" + MarkdownEscape.text(topInt.asOrg()) + ")" : "";
 				items.add(String.format(Locale.US,
 						"🏢 **Campus / Internal Network Scraper Hotspots:** Internal/campus clients%s accumulated **%s blocked requests** (peak: `%s` with %s blocks). Coordinate with internal teams or system owners to identify misconfigured crawlers or automated scripts.",
 						intOrg, numFmt.format(totalInternalBlocked), topInt.clientKey(), numFmt.format(topInt.totalBlockedRequests())));
@@ -2988,7 +2988,7 @@ public class DailyReportService {
 			FingerprintAnomaly worstFp = fingerprintAnomalies.get(0);
 			items.add(String.format(Locale.US,
 					"🕵️ **Scraping / Fingerprint Anomaly Detected:** Subnet `%s` (%s, %s) exhibited **%s** across %d distinct IPs and %d User-Agents (%s requests). Inspect Section 5 for forensic breakdown.",
-					worstFp.subnetGroup(), worstFp.asOrg(), worstFp.countryCode(), worstFp.anomalyType(), worstFp.distinctClients(), worstFp.distinctUserAgents(), numFmt.format(worstFp.totalRequests())));
+					worstFp.subnetGroup(), MarkdownEscape.text(worstFp.asOrg()), worstFp.countryCode(), worstFp.anomalyType(), worstFp.distinctClients(), worstFp.distinctUserAgents(), numFmt.format(worstFp.totalRequests())));
 		}
 
 		// 7. Verified Search Engine / AI Crawler Rate-Limiting
@@ -3234,6 +3234,16 @@ public class DailyReportService {
 			clean = clean.substring(0, 77) + "...";
 		}
 		return clean;
+	}
+
+	/**
+	 * Resolves the organisation label for a report table and escapes it as plain Markdown text when it is the
+	 * externally supplied organisation name. Built-in labels such as "Internal Infrastructure (RFC 1918)" are
+	 * trusted constants and stay unescaped.
+	 */
+	private static String markdownOrg(Long asn, String asOrg, boolean isPrivate) {
+		String resolved = resolveAsnOrg(asn, asOrg, isPrivate);
+		return resolved != null && resolved.equals(asOrg) ? MarkdownEscape.text(resolved) : resolved;
 	}
 
 	public static String resolveAsnOrg(Long asn, String asOrg, boolean isPrivate) {

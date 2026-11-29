@@ -86,7 +86,8 @@ public class CollectorForensicTools {
 			"LEGITIMATE", "INTERNAL", "SUSPICIOUS", "MALICIOUS", "INFO"
 	);
 	private static final List<String> REFERENCE_TOPICS = List.of(
-			"environment", "schema", "runbook_toc", "runbook_section", "annotations", "sql_predicates"
+			"environment", "schema", "runbook_toc", "runbook_section", "annotations", "sql_predicates",
+			"report_toc", "report_section"
 	);
 	private static final List<String> TIMELINE_INTERVALS = List.of("auto", "hour", "day");
 	private static final List<String> TIMELINE_GROUPINGS = List.of("none", "asn", "subnet", "clientType");
@@ -319,13 +320,13 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"list_network_notes_and_reports",
 				"Operator Annotations & Daily Operational Reports",
-				"What did human operators already record about ASNs, subnets, or daily incidents? Retrieves persistent network annotations plus recent daily report summaries or a specific YYYY-MM-DD report.",
+				"What did human operators already record about ASNs, subnets, or daily incidents? Retrieves persistent network annotations plus recent daily report key figures (up to 30 days, permanent history beyond the rollup retention). With reportDate (YYYY-MM-DD) it returns that day's key figures, operator note, and the report's section list; read single sections with get_forensic_reference(topic='report_section', date, section).",
 				objectSchema(Map.of(
 						"targetType", enumProp(ANNOTATION_TARGET_TYPES, null, "Optional annotation target filter."),
 						"verdict", enumProp(ANNOTATION_VERDICTS, null, "Optional verdict filter."),
 						"query", strProp("Optional search query across annotations."),
 						"includeRecentReports", boundedIntProp(0, 30, 7, "Number of recent daily report summaries to include (default: 7, max: 30, 0 to skip)."),
-						"reportDate", strProp("Optional specific date (YYYY-MM-DD) to load full daily report Markdown and operator note."),
+						"reportDate", strProp("Optional specific date (YYYY-MM-DD): returns key figures, the operator note, and the section list of that daily report (not the full Markdown)."),
 						"detail", detailProp()
 				), List.of()),
 				false,
@@ -402,12 +403,14 @@ public class CollectorForensicTools {
 				"get_forensic_reference",
 				"Schema, Runtime Horizon & Forensics Runbook",
 				compact
-						? "Reads runtime environment, DB schema (or single table), SQL CIDR/time WHERE predicates, runbook TOC/sections, or annotations."
-						: "Need DB table columns, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, or forensics runbook queries? Retrieves runtime environment, table schema (single table or full catalog), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, or operator annotations.",
+						? "Reads runtime environment, DB schema (or single table), SQL CIDR/time WHERE predicates, runbook TOC/sections, annotations, or daily report section lists/sections (report_toc, report_section with date)."
+						: "Need DB table columns, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, forensics runbook queries, or a permanent daily report? Retrieves runtime environment, table schema (single table or full catalog), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, operator annotations, or a daily report: topic='report_toc' (date) lists a report's key figures and sections, topic='report_section' (date, section, optional offset) reads one section (max 6000 characters per read). Read only the report sections you need.",
 				objectSchema(Map.of(
 						"topic", enumProp(REFERENCE_TOPICS, null, "Reference topic to retrieve."),
 						"table", strProp("Optional table name when topic='schema' (e.g. client_subnet_rollups) for focused single-table column metadata."),
-						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc')."),
+						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc') or topic='report_section' (discover anchors via topic='report_toc')."),
+						"date", strProp("Report date YYYY-MM-DD, required for topic='report_toc' and topic='report_section' (list dates via list_network_notes_and_reports)."),
+						"offset", boundedIntProp(0, 10_000_000, 0, "Optional character offset to continue a long report section (use nextOffset from the previous read)."),
 						"cidr", strProp("Optional IPv4/IPv6 address or CIDR (e.g. 203.0.113.42, 198.51.100.0/24, 2001:db8::/64) when topic='sql_predicates' to generate exact integer/hex SQL WHERE clauses."),
 						"hours", boundedIntProp(1, 720, 24, "Optional lookback window in hours for topic='sql_predicates' (default: 24)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp for topic='sql_predicates'.")
@@ -1137,11 +1140,20 @@ public class CollectorForensicTools {
 			String reportDate = asString(args.get("reportDate"));
 			if (reportDate != null) {
 				String cleanDate = LocalDate.parse(reportDate.trim()).toString();
-				Optional<DailyReport> reportOpt = dailyReportService.getReport(cleanDate);
-				Optional<DailyReportNote> noteOpt = dailyReportService.getNote(cleanDate);
 				out.put("requestedReportDate", cleanDate);
-				out.put("reportDetail", reportOpt.orElse(null));
-				out.put("reportOperatorNote", noteOpt.orElse(null));
+				try {
+					out.put("reportOverview", knowledgeProvider.describeReportToc(cleanDate));
+				} catch (IllegalArgumentException ex) {
+					out.put("reportOverview", null);
+					out.put("reportError", ex.getMessage());
+				}
+				Optional<DailyReportNote> noteOpt = dailyReportService.getNote(cleanDate);
+				if (noteOpt.isPresent() && noteOpt.get().hasContent()) {
+					String noteText = noteOpt.get().noteMarkdown();
+					boolean cut = noteText.length() > 2000;
+					out.put("reportOperatorNote", cut ? noteText.substring(0, 2000) + "…" : noteText);
+					out.put("reportOperatorNoteTruncated", cut);
+				}
 			}
 		}
 
@@ -1207,6 +1219,11 @@ public class CollectorForensicTools {
 				yield Map.of("uri", content.uri(), "mimeType", content.mimeType(), "markdown", content.text());
 			}
 			case "annotations" -> parseJsonResource(CollectorKnowledgeProvider.URI_ANNOTATIONS);
+			case "report_toc" -> knowledgeProvider.describeReportToc(asString(args.get("date")));
+			case "report_section" -> knowledgeProvider.readReportSection(
+					asString(args.get("date")),
+					asString(args.get("section")),
+					boundedInt(args.get("offset"), 0, 0, 10_000_000));
 			case "sql_predicates" -> buildSqlPredicatesHelper(args);
 			default -> throw new IllegalArgumentException(
 					"Unknown topic '" + topic + "'. Valid topics: " + String.join(", ", REFERENCE_TOPICS));
