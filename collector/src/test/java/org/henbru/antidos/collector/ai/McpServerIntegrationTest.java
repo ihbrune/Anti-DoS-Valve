@@ -7,6 +7,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -692,11 +693,91 @@ class McpServerIntegrationTest {
 				.andExpect(header().doesNotExist(McpServerController.HEADER_SESSION_ID))
 				.andExpect(header().string(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28"))
 				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(300000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"))
 				.andExpect(jsonPath("$.result.supportedVersions", hasItem("2026-07-28")))
 				.andExpect(jsonPath("$.result.supportedVersions", hasItem("2025-11-25")))
 				.andExpect(jsonPath("$.result._meta['io.modelcontextprotocol/serverInfo'].name").value("anti-dos-collector"));
 
-		// 2. Stateless tools/call without initialize/session returns structuredContent
+		// 2. Every 2026-07-28 RPC response must include resultType="complete" (and caching metadata where applicable)
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "ping")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"p-1\",\"method\":\"ping\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/list")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"tl-1\",\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(60000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "resources/list")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"rl-1\",\"method\":\"resources/list\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(60000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "resources/templates/list")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"rtl-1\",\"method\":\"resources/templates/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(300000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "resources/read")
+						.header(McpServerController.HEADER_MCP_NAME, "antidos://runtime/environment")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"rr-1\",\"method\":\"resources/read\",\"params\":{\"uri\":\"antidos://runtime/environment\"}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(30000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "resources/read")
+						.header(McpServerController.HEADER_MCP_NAME, "antidos%3A%2F%2Fruntime%2Fenvironment")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"rr-2\",\"method\":\"resources/read\",\"params\":{\"uri\":\"antidos://runtime/environment\"}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "prompts/list")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"pl-1\",\"method\":\"prompts/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.ttlMs").value(300000))
+				.andExpect(jsonPath("$.result.cacheScope").value("private"));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "prompts/get")
+						.header(McpServerController.HEADER_MCP_NAME, "overview_triage")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"pg-1\",\"method\":\"prompts/get\",\"params\":{\"name\":\"overview_triage\",\"arguments\":{}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"));
+
+		// Stateless tools/call without initialize/session returns structuredContent + resultType (both success and isError)
 		mockMvc.perform(post("/mcp")
 						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
 						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
@@ -716,8 +797,38 @@ class McpServerIntegrationTest {
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(header().doesNotExist(McpServerController.HEADER_SESSION_ID))
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
 				.andExpect(jsonPath("$.result.isError").value(false))
 				.andExpect(jsonPath("$.result.structuredContent.windowMetrics").exists());
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
+						.header(McpServerController.HEADER_MCP_NAME, "diagnose_block")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"stateless-err-1\",\"method\":\"tools/call\",\"params\":{\"name\":\"diagnose_block\",\"arguments\":{\"ip\":\"198.51.100.1\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.isError").value(true));
+
+		// Legacy 2025-11-25 omits 2026-07-28 resultType envelope
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2025-11-25")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":\"legacy-rl\",\"method\":\"resources/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.resources").isArray())
+				.andExpect(jsonPath("$.result.resultType").doesNotExist());
+
+		// Loopback CORS preflight OPTIONS works even when tokens are configured
+		properties.getSecurity().setTokens(List.of(
+				new CollectorProperties.TokenEntry("audit-viewer", CollectorTokenRole.VIEWER, VIEWER_TOKEN, true)
+		));
+		mockMvc.perform(options("/mcp")
+						.header(HttpHeaders.ORIGIN, "http://localhost:6274"))
+				.andExpect(status().isNoContent())
+				.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:6274"));
+		properties.getSecurity().setTokens(List.of());
 
 		// 3. HeaderMismatchError (-32020) checks
 		mockMvc.perform(post("/mcp")

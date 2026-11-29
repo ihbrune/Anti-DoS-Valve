@@ -206,6 +206,12 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 			return false;
 		}
 
+		// Allow CORS preflight OPTIONS from loopback origins (e.g. MCP Inspector) even when tokens are configured
+		if ("OPTIONS".equalsIgnoreCase(request.getMethod())
+				&& ((origin != null && isLoopbackOrigin(origin)) || CollectorSecurityService.isLoopbackAddress(clientIp))) {
+			return true;
+		}
+
 		if (principal != null) {
 			return true;
 		}
@@ -227,7 +233,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 		return false;
 	}
 
-	private static boolean isLoopbackOrigin(String origin) {
+	public static boolean isLoopbackOrigin(String origin) {
 		try {
 			URI parsed = URI.create(origin.trim());
 			String host = parsed.getHost();

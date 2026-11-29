@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +33,7 @@ import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.PromptDefiniti
 import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.RenderedPrompt;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.security.CollectorAuthContext;
+import org.henbru.antidos.collector.security.CollectorSecurityInterceptor;
 import org.henbru.antidos.collector.security.CollectorSecurityService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -151,15 +153,15 @@ public class McpServerController {
 		try {
 			rawBody = readLimitedBody(request.getInputStream(), MAX_REQUEST_BODY_BYTES);
 		} catch (PayloadTooLargeException e) {
-			return jsonResponse(HttpStatus.PAYLOAD_TOO_LARGE, null, null,
+			return jsonResponse(request, HttpStatus.PAYLOAD_TOO_LARGE, null, null,
 					jsonRpcError(null, ERR_INVALID_REQUEST, e.getMessage()));
 		} catch (IOException e) {
-			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Failed to read request body."));
 		}
 
 		if (rawBody.length == 0) {
-			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Empty JSON-RPC request body."));
 		}
 
@@ -167,7 +169,7 @@ public class McpServerController {
 		try {
 			root = objectMapper.readTree(rawBody);
 		} catch (Exception e) {
-			return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload."));
 		}
 
@@ -183,7 +185,7 @@ public class McpServerController {
 
 		Object topLevelId = (root.isObject() && root.has("id")) ? extractId(root.get("id")) : null;
 		if (trimmedHeaderVer != null && !SUPPORTED_PROTOCOL_VERSIONS.contains(trimmedHeaderVer)) {
-			return jsonResponse(HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
 					unsupportedProtocolVersionError(topLevelId, trimmedHeaderVer));
 		}
 
@@ -199,16 +201,16 @@ public class McpServerController {
 
 		if (root.isArray()) {
 			if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
-				return jsonResponse(HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
+				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
 						jsonRpcError(null, ERR_INVALID_REQUEST,
 								"JSON-RPC batching is not supported in stateless MCP 2026-07-28."));
 			}
 			if (root.isEmpty()) {
-				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
 			}
 			if (root.size() > MAX_BATCH_SIZE) {
-				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST,
 								"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages."));
 			}
@@ -218,25 +220,25 @@ public class McpServerController {
 				resp.ifPresent(batchResponses::add);
 			}
 			if (batchResponses.isEmpty()) {
-				return acceptedEmptyResponse(headersHolder.sessionId, headersHolder.protocolVersion);
+				return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
 			}
-			return jsonResponse(HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, batchResponses);
+			return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, batchResponses);
 		}
 
 		if (root.isObject()) {
 			Optional<Map<String, Object>> headerError = validateTransportHeaders(
 					root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
 			if (headerError.isPresent()) {
-				return jsonResponse(HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
+				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
 			}
 			Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
 			if (singleResponse.isEmpty()) {
-				return acceptedEmptyResponse(headersHolder.sessionId, headersHolder.protocolVersion);
+				return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
 			}
-			return jsonResponse(HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
+			return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
 		}
 
-		return jsonResponse(HttpStatus.BAD_REQUEST, null, null,
+		return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 				jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
 	}
 
@@ -253,18 +255,22 @@ public class McpServerController {
 
 	@DeleteMapping
 	public ResponseEntity<Void> handleDelete(
+			HttpServletRequest request,
 			@RequestHeader(value = HEADER_SESSION_ID, required = false) String sessionId) {
 		if (sessionId != null && !sessionId.isBlank()) {
 			activeSessions.remove(sessionId.trim());
 		}
-		return ResponseEntity.noContent().build();
+		HttpHeaders headers = new HttpHeaders();
+		applyLoopbackCorsHeaders(request, headers);
+		return new ResponseEntity<>(headers, HttpStatus.NO_CONTENT);
 	}
 
 	@RequestMapping(method = RequestMethod.OPTIONS)
-	public ResponseEntity<Void> handleOptions() {
-		return ResponseEntity.noContent()
-				.allow(HttpMethod.POST, HttpMethod.DELETE, HttpMethod.OPTIONS)
-				.build();
+	public ResponseEntity<Void> handleOptions(HttpServletRequest request) {
+		HttpHeaders headers = new HttpHeaders();
+		headers.setAllow(Set.of(HttpMethod.POST, HttpMethod.DELETE, HttpMethod.OPTIONS));
+		applyLoopbackCorsHeaders(request, headers);
+		return new ResponseEntity<>(headers, HttpStatus.NO_CONTENT);
 	}
 
 	private Optional<Map<String, Object>> processSingleMessage(JsonNode msg, ResponseHeadersHolder headersHolder) {
@@ -314,13 +320,55 @@ public class McpServerController {
 			if (result == null) {
 				return Optional.of(jsonRpcError(idValue, ERR_METHOD_NOT_FOUND, "Unsupported MCP method: " + method));
 			}
-			return Optional.of(jsonRpcSuccess(idValue, result));
+			boolean stateless2026 = PROTOCOL_2026_07_28.equals(headersHolder.protocolVersion);
+			Object finalResult = result instanceof Map<?, ?> resultMap
+					? applyProtocolEnvelope(method, resultMap, stateless2026)
+					: result;
+			return Optional.of(jsonRpcSuccess(idValue, finalResult));
 		} catch (McpRpcException rpcEx) {
 			return Optional.of(jsonRpcError(idValue, rpcEx.code, rpcEx.getMessage()));
 		} catch (Exception ex) {
 			log.warn("Unhandled MCP JSON-RPC error on method '{}': {}", method, ex.getMessage(), ex);
 			return Optional.of(jsonRpcError(idValue, ERR_INTERNAL, "Internal MCP server error."));
 		}
+	}
+
+	private static Map<String, Object> applyProtocolEnvelope(
+			String method,
+			Map<?, ?> rawResult,
+			boolean stateless2026) {
+		if (!stateless2026 || "initialize".equals(method)) {
+			Map<String, Object> copy = new LinkedHashMap<>();
+			for (Map.Entry<?, ?> e : rawResult.entrySet()) {
+				copy.put(String.valueOf(e.getKey()), e.getValue());
+			}
+			return copy;
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("resultType", "complete");
+		for (Map.Entry<?, ?> e : rawResult.entrySet()) {
+			String key = String.valueOf(e.getKey());
+			if (!"resultType".equals(key)) {
+				out.put(key, e.getValue());
+			}
+		}
+		switch (method) {
+			case "tools/list", "resources/list" -> {
+				out.putIfAbsent("ttlMs", 60_000);
+				out.putIfAbsent("cacheScope", "private");
+			}
+			case "resources/templates/list", "prompts/list", "server/discover" -> {
+				out.putIfAbsent("ttlMs", 300_000);
+				out.putIfAbsent("cacheScope", "private");
+			}
+			case "resources/read" -> {
+				out.putIfAbsent("ttlMs", 30_000);
+				out.putIfAbsent("cacheScope", "private");
+			}
+			default -> {
+			}
+		}
+		return out;
 	}
 
 	private Optional<Map<String, Object>> validateTransportHeaders(
@@ -341,6 +389,12 @@ public class McpServerController {
 			JsonNode metaVerNode = paramsNode.path("_meta").path(META_PROTOCOL_VERSION);
 			if (metaVerNode.isTextual() && !metaVerNode.asText().isBlank()) {
 				metaVer = metaVerNode.asText().trim();
+			}
+		}
+		if (metaVer == null) {
+			JsonNode topMetaVer = msg.path("_meta").path(META_PROTOCOL_VERSION);
+			if (topMetaVer.isTextual() && !topMetaVer.asText().isBlank()) {
+				metaVer = topMetaVer.asText().trim();
 			}
 		}
 
@@ -380,7 +434,7 @@ public class McpServerController {
 		}
 
 		if (headerName != null) {
-			if (expectedTargetName == null || !headerName.equals(expectedTargetName)) {
+			if (expectedTargetName == null || !matchesTargetName(headerName, expectedTargetName, method)) {
 				return Optional.of(jsonRpcError(idValue, ERR_HEADER_MISMATCH,
 						"HeaderMismatchError: Mcp-Name header '" + headerName
 								+ "' does not match target name in params."));
@@ -391,6 +445,20 @@ public class McpServerController {
 		}
 
 		return Optional.empty();
+	}
+
+	private static boolean matchesTargetName(String headerName, String expectedTargetName, String method) {
+		if (headerName.equals(expectedTargetName)) {
+			return true;
+		}
+		if ("resources/read".equals(method)) {
+			try {
+				String decoded = URLDecoder.decode(headerName, StandardCharsets.UTF_8);
+				return decoded.equals(expectedTargetName);
+			} catch (IllegalArgumentException ignored) {
+			}
+		}
+		return false;
 	}
 
 	private Map<String, Object> handleServerDiscover(ResponseHeadersHolder headersHolder) {
@@ -737,7 +805,10 @@ public class McpServerController {
 		return idNode.toString();
 	}
 
-	private ResponseEntity<byte[]> acceptedEmptyResponse(String sessionId, String protocolVersion) {
+	private ResponseEntity<byte[]> acceptedEmptyResponse(
+			HttpServletRequest request,
+			String sessionId,
+			String protocolVersion) {
 		HttpHeaders headers = new HttpHeaders();
 		if (sessionId != null) {
 			headers.set(HEADER_SESSION_ID, sessionId);
@@ -745,10 +816,12 @@ public class McpServerController {
 		if (protocolVersion != null) {
 			headers.set(HEADER_PROTOCOL_VERSION, protocolVersion);
 		}
+		applyLoopbackCorsHeaders(request, headers);
 		return new ResponseEntity<>(new byte[0], headers, HttpStatus.ACCEPTED);
 	}
 
 	private ResponseEntity<byte[]> jsonResponse(
+			HttpServletRequest request,
 			HttpStatus status,
 			String sessionId,
 			String protocolVersion,
@@ -768,7 +841,24 @@ public class McpServerController {
 		if (protocolVersion != null) {
 			headers.set(HEADER_PROTOCOL_VERSION, protocolVersion);
 		}
+		applyLoopbackCorsHeaders(request, headers);
 		return new ResponseEntity<>(bytes, headers, status);
+	}
+
+	private static void applyLoopbackCorsHeaders(HttpServletRequest request, HttpHeaders headers) {
+		if (request == null) {
+			return;
+		}
+		String origin = request.getHeader(HttpHeaders.ORIGIN);
+		if (origin != null && !origin.isBlank() && CollectorSecurityInterceptor.isLoopbackOrigin(origin)) {
+			headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin.trim());
+			headers.set(HttpHeaders.VARY, HttpHeaders.ORIGIN);
+			headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "POST, DELETE, OPTIONS");
+			headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
+					"Content-Type, Accept, Authorization, X-AntiDoS-Token, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name");
+			headers.set(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
+					"MCP-Protocol-Version, Mcp-Session-Id");
+		}
 	}
 
 	private String createSession() {
