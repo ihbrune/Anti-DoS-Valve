@@ -999,6 +999,61 @@ class McpServerIntegrationTest {
 	}
 
 	@Test
+	void recordsRequestsRejectedBeforeTheMcpHandlerAndUnsupportedGetProbes() throws Exception {
+		telemetryService.reset();
+		String ping = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}";
+
+		// 1. Tokens configured, client sends no token -> 401 must be visible
+		properties.getSecurity().setTokens(List.of(
+				new CollectorProperties.TokenEntry("audit-viewer", CollectorTokenRole.VIEWER, VIEWER_TOKEN, true)));
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.USER_AGENT, "unsloth-studio/1.0")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isUnauthorized());
+
+		// 2. Wrong token -> 401 recorded as well
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + "00aa".repeat(16))
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isUnauthorized());
+
+		// 3. No tokens configured, but cross-origin browser request -> 403 recorded
+		properties.getSecurity().setTokens(List.of());
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.ORIGIN, "http://workstation.example.com:8888")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isForbidden());
+
+		// 4. MCP disabled -> 403 recorded
+		properties.getMcp().setEnabled(false);
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(ping))
+				.andExpect(status().isForbidden());
+		properties.getMcp().setEnabled(true);
+
+		// 5. GET (legacy SSE probe) -> 405 recorded with an explanatory hint
+		mockMvc.perform(get("/mcp").header(HttpHeaders.USER_AGENT, "unsloth-studio/1.0"))
+				.andExpect(status().isMethodNotAllowed());
+
+		List<McpTelemetryService.McpActivityRecord> activities = telemetryService.snapshot().recentActivities();
+		assertTrue(activities.stream().filter(a -> "UNAUTHORIZED".equals(a.outcome())).count() >= 2,
+				"Both 401 rejections should be recorded: " + activities);
+		assertTrue(activities.stream().anyMatch(a -> "UNAUTHORIZED".equals(a.outcome())
+				&& "unsloth-studio/1.0".equals(a.clientName())
+				&& a.detailMessage() != null && a.detailMessage().contains("Bearer")));
+		assertTrue(activities.stream().filter(a -> "FORBIDDEN".equals(a.outcome())).count() >= 2,
+				"Cross-origin and disabled-MCP 403 rejections should be recorded: " + activities);
+		assertTrue(activities.stream().anyMatch(a -> "NOT_SUPPORTED".equals(a.outcome())
+				&& "http/get".equals(a.method())
+				&& a.detailMessage() != null && a.detailMessage().contains("Streamable HTTP")));
+		assertTrue(telemetryService.snapshot().rejectedOrErrorCalls() >= 4);
+	}
+
+	@Test
 	void restrictsFreeFormSqlToConfiguredRolesWhileKeepingCuratedToolsAvailable() throws Exception {
 		String agentToken = "ee55".repeat(16);
 		String analystToken = "ff66".repeat(16);

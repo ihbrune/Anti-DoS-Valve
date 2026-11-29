@@ -278,7 +278,13 @@ public class McpServerController {
 	 * SSE streams return {@code 405 Method Not Allowed} on {@code GET /mcp}.
 	 */
 	@GetMapping
-	public ResponseEntity<Void> handleGet() {
+	public ResponseEntity<Void> handleGet(HttpServletRequest request) {
+		recordActivity(
+				CollectorAuthContext.getEffectiveActor("loopback"),
+				extractHttpUserAgent(request),
+				"http/get", "-", null, 0L, 0L, false, "NOT_SUPPORTED",
+				"GET /mcp answered with 405: this server offers no server-initiated SSE stream. "
+						+ "Clients must use Streamable HTTP (POST /mcp); legacy HTTP+SSE clients (GET /sse) are not supported.");
 		return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
 				.allow(HttpMethod.POST, HttpMethod.DELETE, HttpMethod.OPTIONS)
 				.build();

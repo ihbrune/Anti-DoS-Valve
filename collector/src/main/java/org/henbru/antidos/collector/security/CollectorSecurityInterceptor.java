@@ -12,6 +12,9 @@ import java.util.Optional;
 import org.henbru.antidos.collector.config.CollectorMode;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CollectorTokenRole;
+import org.henbru.antidos.collector.ai.McpTelemetryService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -33,18 +36,70 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 	private final CollectorProperties properties;
 	private final CollectorSecurityService securityService;
 	private final ObjectMapper objectMapper;
+	private final ObjectProvider<McpTelemetryService> mcpTelemetry;
+
+	@Autowired
+	public CollectorSecurityInterceptor(
+			CollectorProperties properties,
+			CollectorSecurityService securityService,
+			ObjectMapper objectMapper,
+			ObjectProvider<McpTelemetryService> mcpTelemetry) {
+		this.properties = properties;
+		this.securityService = securityService;
+		this.objectMapper = objectMapper;
+		this.mcpTelemetry = mcpTelemetry;
+	}
 
 	public CollectorSecurityInterceptor(
 			CollectorProperties properties,
 			CollectorSecurityService securityService,
 			ObjectMapper objectMapper) {
-		this.properties = properties;
-		this.securityService = securityService;
-		this.objectMapper = objectMapper;
+		this(properties, securityService, objectMapper, null);
 	}
 
 	@Override
 	public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
+		boolean allowed = authorize(request, response);
+		if (!allowed && isMcpPath(request.getRequestURI())) {
+			recordRejectedMcpRequest(request, response);
+		}
+		return allowed;
+	}
+
+	/**
+	 * Requests that are refused here never reach the MCP controller, so without this hook they would be
+	 * invisible: no entry on /system and no MCP_AUDIT log line. An AI client that is rejected (missing or
+	 * wrong token, cross-origin request, MCP disabled, lockout) would then look as if it never called the
+	 * Collector at all.
+	 */
+	private void recordRejectedMcpRequest(HttpServletRequest request, HttpServletResponse response) {
+		McpTelemetryService telemetry = mcpTelemetry != null ? mcpTelemetry.getIfAvailable() : null;
+		if (telemetry == null) {
+			return;
+		}
+		int status = response.getStatus();
+		String outcome = switch (status) {
+			case 401 -> "UNAUTHORIZED";
+			case 403 -> "FORBIDDEN";
+			case 429 -> "LOCKED_OUT";
+			default -> "REJECTED";
+		};
+		String hint = switch (status) {
+			case 401 -> "Missing or invalid token (send 'Authorization: Bearer <token>' or 'X-AntiDoS-Token').";
+			case 403 -> "Refused (MCP disabled, API disabled, or cross-origin request without a token).";
+			case 429 -> "IP temporarily locked out after repeated failed authentication attempts.";
+			default -> "Refused before reaching the MCP handler.";
+		};
+		telemetry.recordTransportRejection(
+				CollectorAuthContext.getEffectiveActor("anonymous"),
+				request.getHeader(HttpHeaders.USER_AGENT),
+				"http/" + request.getMethod().toLowerCase(java.util.Locale.ROOT),
+				"-",
+				outcome,
+				"HTTP " + status + " from " + request.getRemoteAddr() + ": " + hint);
+	}
+
+	private boolean authorize(HttpServletRequest request, HttpServletResponse response) throws Exception {
 		CollectorAuthContext.clear();
 
 		String uri = request.getRequestURI();
