@@ -104,7 +104,7 @@ User-Agent analysis has been expanded from ephemeral 24-hour window queries to a
 
 ### ⚙️ Zero-Dependency Host, JVM & Tomcat System Metrics *(Valve & Collector)*
 - **`AntiDoSSystemMetrics` (Valve):**
-  - Collects host CPU load (`processCpuLoad`, `systemCpuLoad`, `systemLoadAverage`), JVM heap utilization (`heapUsedBytes`, `heapMaxBytes`, `heapUsedPercent`), Garbage Collection counters (`gcCollectionCount`, `gcCollectionTimeMs`), and Tomcat connector worker thread saturation (`tomcatBusyThreads`, `tomcatMaxThreads`) via standard JMX/MXBeans without external libraries.
+  - Collects host CPU load (`processCpuLoad`, `systemCpuLoad`, `systemLoadAverage`), JVM heap utilization (`heapUsedBytes`, `heapMaxBytes`, `heapUsedPercent`), Garbage Collection counters (`gcCollectionCount`, `gcCollectionTimeMs`), and Tomcat connector worker thread saturation (`tomcatBusyThreads`, `tomcatMaxThreads`) without external libraries. JVM metrics use the standard in-process `java.lang.management` API; connector threads are read directly from the Tomcat object graph (Service &rarr; Connectors &rarr; protocol executors) of the service hosting the valve, without querying the JMX MBean server.
   - Rendered as a compact **Host Telemetry** bar in the Valve's HTML status pages and embedded under the `"system"` key in JSON responses.
 - **Collector Heartbeat & Poll Log Persistence (Flyway V37):**
   - The Collector records host telemetry on every poll cycle in `endpoint_heartbeats` and `poll_event_log`, displaying live CPU, Heap, GC, and Tomcat thread utilization badges on the Fleet Overview and Server Details pages.

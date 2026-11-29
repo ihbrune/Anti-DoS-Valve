@@ -821,11 +821,11 @@ public final class AntiDoSOpenApiSpec {
           },
           "tomcatBusyThreads": {
             "type": ["integer", "null"],
-            "description": "Currently active/busy worker threads in Tomcat connectors."
+            "description": "Currently busy worker threads, summed over all connectors of the Tomcat service hosting the valve (null for connectors without a bounded thread pool, e.g. virtual threads)."
           },
           "tomcatMaxThreads": {
             "type": ["integer", "null"],
-            "description": "Maximum configured worker threads in Tomcat connectors."
+            "description": "Maximum worker threads, summed over all connectors of the Tomcat service hosting the valve (null for connectors without a bounded thread pool)."
           }
         }
       },

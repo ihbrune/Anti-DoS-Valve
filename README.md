@@ -10,7 +10,7 @@ The valve is highly configurable and also provides options to permanently block 
 
 A key goal during development was comprehensive unit test coverage to ensure the correct functioning of this code at a central point in the Tomcat server.
 
-A configuration helper including a simulation tool is provided in the project, and the valve's status can be monitored and its configuration adjusted at runtime via JMX and a web-based status page.
+A configuration helper including a simulation tool is provided in the project, and the valve's status can be monitored via a web-based status page with an HTML dashboard and JSON API.
 
 A Dockerfile is included to run Tomcat with the valve using minimal setup.
 
@@ -653,9 +653,9 @@ After initial deployment, the valve should be monitored closely to detect and re
 
 Blocked requests are recorded in the Tomcat log files and can be filtered using the keyword `AntiDoSMonitor`.
 
-Alternatively, the valve can be monitored via JMX (e.g. using `JConsole` or VisualVM). Internal monitor metrics are exposed via JMX, and configuration parameters can even be adjusted at runtime without restarting the server.
+The recommended way to monitor the valve is the [Internal Status Dashboard](#internal-status-dashboard) (since version 1.6.0), which provides an HTML view and a JSON API that is also used by the Anti-DoS Collector.
 
-Since version 1.6.0 the [Internal Status Dashboard](#internal-status-dashboard) adds an additional HTTP endpoint to monitor the valve. This can be used for monitoring the valve in a more convenient way.
+*Note on JMX:* Like every Tomcat valve, the valve is automatically registered as an MBean by Tomcat itself (`Catalina:type=Valve,...`), so its attributes are visible in tools such as `JConsole` or VisualVM. This is standard Tomcat behavior rather than a dedicated feature of the valve. Changing attributes via JMX is not recommended: settings should be maintained in `server.xml`, because runtime changes are not persisted and some of them only take effect after the internal monitor is reloaded.
 
 # Marking Mode
 
@@ -822,7 +822,7 @@ Under massive DDoS attacks with thousands of rejected requests per second, writi
 
 # Internal Status Dashboard
 
-While the valve's runtime state can be monitored via JMX (e.g. using `JConsole` or VisualVM), in modern containerized and cloud environments (Docker, Kubernetes) JMX ports are often not exposed or require cumbersome port-forwarding and certificate management. To simplify operations, troubleshooting, and health checks, version 1.6.0 introduces an optional built-in **HTTP Status Dashboard**.
+JMX ports are often not exposed in modern containerized and cloud environments (Docker, Kubernetes), or they require cumbersome port-forwarding and certificate management. To simplify operations, troubleshooting, and health checks, version 1.6.0 introduces an optional built-in **HTTP Status Dashboard**, which is the recommended way to monitor the valve.
 
 The dashboard provides an instant, unified overview of all AntiDoS valves active within the Tomcat JVM, their effective configurations, and real-time cache utilization metrics.
 

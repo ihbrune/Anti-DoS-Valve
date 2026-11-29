@@ -700,7 +700,7 @@ public class AntiDoSStatusRenderer {
 				.append("</div>\n")
 				.append("</div>\n");
 
-		AntiDoSSystemMetrics sys = AntiDoSSystemMetrics.collect();
+		AntiDoSSystemMetrics sys = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		if (sys.processCpuLoad() != null || sys.heapUsedPercent() != null || sys.tomcatBusyThreads() != null) {
 			sb.append("<div style=\"margin-bottom:16px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:6px; display:flex; gap:16px; flex-wrap:wrap; font-size:12px; align-items:center;\">\n")
 					.append("  <span style=\"font-weight:600; color:var(--text);\">&#9881; Host Telemetry:</span>\n");
@@ -1068,7 +1068,7 @@ public class AntiDoSStatusRenderer {
 				.append("  </div>\n")
 				.append("</div>\n");
 
-		AntiDoSSystemMetrics detailsSys = AntiDoSSystemMetrics.collect();
+		AntiDoSSystemMetrics detailsSys = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		if (detailsSys.processCpuLoad() != null || detailsSys.heapUsedPercent() != null || detailsSys.tomcatBusyThreads() != null) {
 			sb.append("<div style=\"margin-bottom:16px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:6px; display:flex; gap:16px; flex-wrap:wrap; font-size:12px; align-items:center;\">\n")
 					.append("  <span style=\"font-weight:600; color:var(--text);\">&#9881; Host Telemetry:</span>\n");
@@ -1840,7 +1840,7 @@ public class AntiDoSStatusRenderer {
 
 		StringBuilder sb = new StringBuilder(2048);
 		sb.append("{\n  \"serverTime\": \"").append(serverTime).append("\",\n");
-		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect();
+		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		sysMetrics.appendJson(sb);
 		sb.append(",\n  \"totalActiveValves\": ").append(valves.size()).append(",\n");
 		sb.append("  \"valves\": [\n");
@@ -1999,7 +1999,7 @@ public class AntiDoSStatusRenderer {
 
 		StringBuilder sb = new StringBuilder(4096);
 		sb.append("{\n  \"serverTime\": \"").append(serverTime).append("\",\n");
-		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect();
+		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		sysMetrics.appendJson(sb);
 		sb.append(",\n  \"valve\": {\n")
 				.append("    \"monitorName\": \"").append(escapeJson(target.getMonitorName())).append("\",\n")

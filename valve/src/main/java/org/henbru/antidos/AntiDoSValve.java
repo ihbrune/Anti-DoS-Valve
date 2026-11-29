@@ -3541,8 +3541,8 @@ public class AntiDoSValve extends ValveBase {
 
 	/**
 	 * (Re)Creates the internal {@link AntiDoSMonitor} instance. The method was
-	 * originally established for the unit tests. Another application is the
-	 * configuration via JMX. After a configuration change the monitor can be
+	 * originally established for the unit tests. Another application is
+	 * applying configuration changes at runtime, after which the monitor must be
 	 * reloaded.
 	 * 
 	 * @return Returns <code>null</code>, if the monitor instance has been created
@@ -3719,8 +3719,7 @@ public class AntiDoSValve extends ValveBase {
 	}
 
 	/**
-	 * This method implements the actual business logic of the valve. The method is
-	 * public and can be called by JMX. The test runs in this order:
+	 * This method implements the actual business logic of the valve. The method is public. The test runs in this order:
 	 * 
 	 * <ul>
 	 * <li>Is the IP address always blocked? Calls
@@ -3874,7 +3873,7 @@ public class AntiDoSValve extends ValveBase {
 	/**
 	 * This method checks if an IP address is blocked in the internal
 	 * {@link AntiDoSMonitor} instance. At the same time, the call increases the
-	 * counter for this IP address. The method is public and can be called by JMX
+	 * counter for this IP address. The method is public.
 	 * 
 	 * @param ip The IP address
 	 * @see AntiDoSMonitor#registerAndCheckRequest(String)
@@ -3994,7 +3993,7 @@ public class AntiDoSValve extends ValveBase {
 	/**
 	 * This method checks if an IP address is currently blocked in the internal
 	 * {@link AntiDoSMonitor} instance, without incrementing any counters or
-	 * registering a request. The method is public and can be called by JMX.
+	 * registering a request. The method is public.
 	 * 
 	 * @param ip The IP address
 	 * @return <code>true</code> if the IP address is currently blocked, <code>false</code> otherwise
@@ -4025,7 +4024,7 @@ public class AntiDoSValve extends ValveBase {
 	/**
 	 * This method returns the current status of an IP address in the internal
 	 * {@link AntiDoSMonitor} instance. This call does not alter the status of the
-	 * IP address. The method is public and can be called by JMX
+	 * IP address. The method is public.
 	 * 
 	 * @param ip The IP address
 	 * @see AntiDoSMonitor#provideCurrentCounter(String)
@@ -4193,8 +4192,7 @@ public class AntiDoSValve extends ValveBase {
 
 	/**
 	 * This method checks if an IP address is matched by the pattern in
-	 * {@link #getAlwaysForbiddenIPsConfigValue()}. The method is public and can be
-	 * called by JMX
+	 * {@link #getAlwaysForbiddenIPsConfigValue()}. The method is public.
 	 *
 	 * @param ip The IP address
 	 */
@@ -4208,8 +4206,7 @@ public class AntiDoSValve extends ValveBase {
 	/**
 	 * This method checks if an IP address is matched by the pattern in
 	 * {@link #getAlwaysAllowedIPsConfigValue()} or is a private/local IP address
-	 * when {@link #isAlwaysAllowPrivateIPs()} is enabled. The method is public and can be
-	 * called by JMX.
+	 * when {@link #isAlwaysAllowPrivateIPs()} is enabled. The method is public.
 	 *
 	 * @param ip The IP address
 	 */
@@ -4422,7 +4419,7 @@ public class AntiDoSValve extends ValveBase {
 
 	/**
 	 * This method checks if a URL is matched by the pattern in
-	 * {@link #getRelevantPathsConfigValue()}. The method is public and can be called by JMX
+	 * {@link #getRelevantPathsConfigValue()}. The method is public.
 	 *
 	 * @param requestURI The path. Should be the result of
 	 *                   {@link HttpServletRequest#getRequestURI()}
@@ -4436,7 +4433,7 @@ public class AntiDoSValve extends ValveBase {
 
 	/**
 	 * This method checks if a URL is matched by the pattern in
-	 * {@link #getNonRelevantPathsConfigValue()}. The method is public and can be called by JMX
+	 * {@link #getNonRelevantPathsConfigValue()}. The method is public.
 	 *
 	 * @param requestURI The path. Should be the result of
 	 *                   {@link HttpServletRequest#getRequestURI()}
@@ -4450,7 +4447,7 @@ public class AntiDoSValve extends ValveBase {
 
 	/**
 	 * @return Prints the current status of the internal monitoring object, e. g.
-	 *         for JMX monitoring
+	 *         for diagnostics
 	 */
 	public String getMonitorStatus() {
 		AntiDoSMonitor monitor = provideMonitor();
