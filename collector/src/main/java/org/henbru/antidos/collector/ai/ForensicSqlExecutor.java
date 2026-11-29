@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
@@ -27,6 +28,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.security.CollectorAuthContext;
@@ -797,8 +800,134 @@ public class ForensicSqlExecutor {
 				}
 			}
 		} catch (SQLException e) {
-			throw new IllegalArgumentException("SQL query execution failed: " + e.getMessage(), e);
+			throw new IllegalArgumentException(
+					"SQL query execution failed: " + e.getMessage() + buildSchemaHint(cleanSql, e.getMessage()), e);
 		}
+	}
+
+	private static final Pattern MISSING_COLUMN_PATTERN = Pattern.compile(
+			"(?i)(?:no such column:\\s*([\\w.]+)|column \"([^\"]+)\" does not exist)");
+	private static final Pattern MISSING_TABLE_PATTERN = Pattern.compile(
+			"(?i)(?:no such table:\\s*([\\w.]+)|relation \"([^\"]+)\" does not exist)");
+	private static final Pattern REFERENCED_TABLE_PATTERN = Pattern.compile(
+			"(?i)\\b(?:from|join)\\s+\"?([a-z_][\\w]*)\"?");
+
+	/**
+	 * Builds a short, actionable hint for "no such column/table" failures: the real column names of the
+	 * tables used in the query, a snake_case suggestion for camelCase identifiers copied from tool results,
+	 * and similar table names. Returns an empty string when the failure is of another kind or the schema
+	 * cannot be read.
+	 */
+	private String buildSchemaHint(String sql, String errorMessage) {
+		if (errorMessage == null || dataSource == null) {
+			return "";
+		}
+		String missingColumn = firstGroup(MISSING_COLUMN_PATTERN, errorMessage);
+		String missingTable = firstGroup(MISSING_TABLE_PATTERN, errorMessage);
+		if (missingColumn == null && missingTable == null) {
+			return "";
+		}
+		try (Connection conn = dataSource.getConnection()) {
+			DatabaseMetaData md = conn.getMetaData();
+			List<String> tables = listQueryableTables(md);
+			StringBuilder hint = new StringBuilder(" | Hint: ");
+			if (missingTable != null) {
+				String bare = stripQualifier(missingTable).toLowerCase(Locale.ROOT);
+				String squashed = bare.replace("_", "");
+				List<String> similar = tables.stream()
+						.filter(t -> t.contains(bare) || bare.contains(t) || t.replace("_", "").equals(squashed))
+						.limit(3)
+						.toList();
+				hint.append("table '").append(missingTable).append("' does not exist.");
+				if (!similar.isEmpty()) {
+					hint.append(" Did you mean: ").append(String.join(", ", similar)).append('?');
+				}
+				hint.append(" Available tables: ").append(String.join(", ", tables)).append('.');
+				return hint.toString();
+			}
+
+			String bareColumn = stripQualifier(missingColumn);
+			hint.append("column '").append(missingColumn).append("' does not exist.");
+			String snake = toSnakeCase(bareColumn);
+			Matcher m = REFERENCED_TABLE_PATTERN.matcher(sql == null ? "" : sql);
+			List<String> used = new ArrayList<>();
+			while (m.find() && used.size() < 3) {
+				String t = m.group(1).toLowerCase(Locale.ROOT);
+				if (tables.contains(t) && !used.contains(t)) {
+					used.add(t);
+				}
+			}
+			boolean suggested = false;
+			for (String table : used) {
+				List<String> columns = listColumns(md, table);
+				if (!suggested && columns.stream().anyMatch(c -> c.equalsIgnoreCase(snake))
+						&& !snake.equalsIgnoreCase(bareColumn)) {
+					hint.append(" Did you mean '").append(snake).append("'?");
+					suggested = true;
+				}
+				hint.append(" Columns of ").append(table).append(": ").append(String.join(", ", columns)).append('.');
+			}
+			hint.append(" SQL column names are snake_case; camelCase names such as subnetGroup or totalRequests"
+					+ " only appear in tool results.");
+			return hint.toString();
+		} catch (Exception ex) {
+			log.debug("Could not build SQL schema hint: {}", ex.getMessage());
+			return "";
+		}
+	}
+
+	private static String firstGroup(Pattern pattern, String text) {
+		Matcher m = pattern.matcher(text);
+		if (m.find()) {
+			for (int g = 1; g <= m.groupCount(); g++) {
+				if (m.group(g) != null) {
+					return m.group(g);
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String stripQualifier(String identifier) {
+		int dot = identifier.lastIndexOf('.');
+		return dot >= 0 ? identifier.substring(dot + 1) : identifier;
+	}
+
+	private static String toSnakeCase(String identifier) {
+		return identifier.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
+	}
+
+	private static List<String> listQueryableTables(DatabaseMetaData md) throws SQLException {
+		List<String> tables = new ArrayList<>();
+		try (ResultSet rs = md.getTables(null, null, "%", new String[] {"TABLE"})) {
+			while (rs.next()) {
+				String name = rs.getString("TABLE_NAME");
+				if (name == null) {
+					continue;
+				}
+				String lower = name.toLowerCase(Locale.ROOT);
+				if (lower.startsWith("sqlite_") || FORBIDDEN_RELATIONS.contains(name.toUpperCase(Locale.ROOT))
+						|| tables.contains(lower)) {
+					continue;
+				}
+				tables.add(lower);
+			}
+		}
+		java.util.Collections.sort(tables);
+		return tables;
+	}
+
+	private static List<String> listColumns(DatabaseMetaData md, String table) throws SQLException {
+		List<String> columns = new ArrayList<>();
+		try (ResultSet rs = md.getColumns(null, null, table, "%")) {
+			while (rs.next()) {
+				String name = rs.getString("COLUMN_NAME");
+				if (name != null) {
+					columns.add(name);
+				}
+			}
+		}
+		return columns;
 	}
 
 	private static void evictConnectionIfPooled(DataSource ds, Connection conn) {

@@ -88,11 +88,15 @@ public class CollectorForensicTools {
 	private static final List<String> REFERENCE_TOPICS = List.of(
 			"environment", "schema", "runbook_toc", "runbook_section", "annotations", "sql_predicates"
 	);
+	private static final List<String> TIMELINE_INTERVALS = List.of("auto", "hour", "day");
+	private static final List<String> TIMELINE_GROUPINGS = List.of("none", "asn", "subnet", "clientType");
+	private static final int MAX_HOURLY_TIMELINE_HOURS = 72;
 	private static final Set<String> COMPACT_TOOL_NAMES = Set.of(
 			"get_collector_overview",
 			"run_advisor_diagnostics",
 			"diagnose_block",
 			"compare_traffic_windows",
+			"summarize_traffic_timeline",
 			"query_subnet_rollups",
 			"get_forensic_reference",
 			"execute_forensic_sql"
@@ -240,8 +244,8 @@ public class CollectorForensicTools {
 				"query_subnet_rollups",
 				"Query Aggregated Subnet Rollups",
 				compact
-						? "Queries time-windowed /24 and /64 rollups with request/block/auth/returning counts, ASN, and clientType."
-						: "Which /24 or /64 subnets generated traffic, blocks, or authenticated hits in a time window? Use for time-windowed slicing, ASN/clientType filtering, and auth/returning ratios (not for 30-day baselines — use query_subnet_profiles).",
+						? "Queries time-windowed /24 and /64 rollups with request/block/auth/returning counts, ASN, and clientType. Returns single rows, not sums: for per-hour/per-day totals use summarize_traffic_timeline."
+						: "Which /24 or /64 subnets generated traffic, blocks, or authenticated hits in a time window? Use for time-windowed slicing, ASN/clientType filtering, and auth/returning ratios (not for 30-day baselines — use query_subnet_profiles). Returns individual rows (max 200 per page), not sums: for per-hour or per-day totals and Top-N breakdowns use summarize_traffic_timeline instead of paging through rows or writing SQL.",
 				objectSchema(Map.of(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
@@ -359,6 +363,28 @@ public class CollectorForensicTools {
 		));
 
 		tools.add(new ToolSpec(
+				"summarize_traffic_timeline",
+				"Summarize Traffic per Hour or Day",
+				compact
+						? "Per-hour or per-day request/block totals, optionally filtered by ASN, subnet, or client type, plus a Top-N breakdown by ASN, subnet, or client type. Use instead of SQL for time series."
+						: "How much traffic, blocks, and active subnets did the whole fleet, one ASN, one subnet, or one client type produce per hour or per day, and who are the top contributors? Returns ready-made per-hour or per-day totals and an optional Top-N breakdown by ASN, subnet, or client type. Prefer this over writing SQL for 'per day', 'per hour', or 'summary of the last N days' questions.",
+				objectSchema(Map.of(
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720). Example: 144 = 6 days."),
+						"referenceTime", strProp("Optional ISO-8601 window end timestamp (defaults to the snapshot horizon on offline snapshots or the current UTC time)."),
+						"interval", enumProp(TIMELINE_INTERVALS, "auto", "Bucket size: 'hour', 'day' (UTC calendar days), or 'auto' (hour for windows up to 48h, day beyond)."),
+						"groupBy", enumProp(TIMELINE_GROUPINGS, "none", "Optional Top-N breakdown of the whole window: 'asn', 'subnet', or 'clientType' ('none' returns only the timeline)."),
+						"servers", strArrayProp("Optional filter list of server IDs."),
+						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
+						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
+						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list."),
+						"limit", boundedIntProp(1, 50, 10, "Maximum number of groups when groupBy is set (default: 10, max: 50).")
+				), List.of()),
+				false,
+				this::executeSummarizeTrafficTimeline
+		));
+
+		tools.add(new ToolSpec(
 				"query_server_resources",
 				"Query Server Resource & Load Correlation",
 				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts.",
@@ -402,8 +428,8 @@ public class CollectorForensicTools {
 					"execute_forensic_sql",
 					"Execute Read-Only Forensic SQL Query",
 					(compact
-							? "Runs a single read-only SELECT or WITH SQL query in a strict sandbox. "
-							: "Need custom ad-hoc SQL beyond the curated tools? Executes a single read-only SELECT or WITH SQL query in a strict read-only sandbox with timeout, byte budget, and row limit. Inspect schema via get_forensic_reference(topic='schema', table=...) or antidos://schema/catalog first. ")
+							? "Runs a single read-only SELECT or WITH SQL query in a strict sandbox. SQL columns are snake_case (subnet_group, total_requests), unlike the camelCase tool results. "
+							: "Need custom ad-hoc SQL beyond the curated tools? Executes a single read-only SELECT or WITH SQL query in a strict read-only sandbox with timeout, byte budget, and row limit. Try the curated tools first (summarize_traffic_timeline covers per-hour/per-day totals). SQL column names are snake_case (e.g. subnet_group, total_requests, bucket_start), unlike the camelCase field names in tool results (subnetGroup, totalRequests). Inspect schema via get_forensic_reference(topic='schema', table=...) or antidos://schema/catalog first; an error message lists the real columns. ")
 							+ dynamicHint,
 					objectSchema(Map.of(
 							"sql", strProp("Single read-only SELECT or WITH SQL query. Semicolon chaining, dollar-quoting, PRAGMA, DDL, and DML keywords are forbidden."),
@@ -727,6 +753,192 @@ public class CollectorForensicTools {
 		out.put("nextOffset", hasMore ? offset + rollups.size() : null);
 		out.put("rollups", rollups);
 		return out;
+	}
+
+	private Object executeSummarizeTrafficTimeline(Map<String, Object> args) {
+		if (subnetRollupRepository == null) {
+			throw new IllegalStateException("SubnetRollupRepository is not available.");
+		}
+		ResolvedWindow win = resolveWindow(args, 24);
+		List<String> servers = asStringList(args.get("servers"));
+		List<String> valves = asStringList(args.get("valves"));
+		String subnetQuery = asString(args.get("subnetQuery"));
+		Long asn = asLong(args.get("asn"));
+		List<String> clientTypes = asStringList(args.get("clientTypes"));
+		String intervalArg = asStringOrDefault(args.get("interval"), "auto").toLowerCase(Locale.ROOT);
+		String groupByArg = asStringOrDefault(args.get("groupBy"), "none").toLowerCase(Locale.ROOT);
+		int groupLimit = boundedInt(args.get("limit"), 10, 1, 50);
+
+		List<String> notes = new ArrayList<>();
+		boolean daily = switch (intervalArg) {
+			case "day" -> true;
+			case "hour" -> {
+				boolean tooLong = win.hours() > MAX_HOURLY_TIMELINE_HOURS;
+				if (tooLong) {
+					notes.add("interval=hour is limited to windows of up to " + MAX_HOURLY_TIMELINE_HOURS
+							+ " hours; per-day buckets were returned instead.");
+				}
+				yield tooLong;
+			}
+			default -> win.hours() > 48;
+		};
+
+		var buckets = subnetRollupRepository.findAggregatedBuckets(
+				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes);
+
+		List<Map<String, Object>> timeline = new ArrayList<>();
+		if (!daily) {
+			for (var b : buckets) {
+				timeline.add(timelineRow(
+						b.bucketStart().toString(), b.totalRequests(), b.activeRequests(), b.blockedRequests(),
+						b.markedRequests(), "distinctSubnets", b.distinctSubnets(), null));
+			}
+		} else {
+			Map<LocalDate, long[]> perDay = new java.util.TreeMap<>();
+			for (var b : buckets) {
+				LocalDate day = b.bucketStart().atZone(ZoneOffset.UTC).toLocalDate();
+				long[] acc = perDay.computeIfAbsent(day, d -> new long[6]);
+				acc[0] += b.totalRequests();
+				acc[1] += b.activeRequests();
+				acc[2] += b.blockedRequests();
+				acc[3] += b.markedRequests();
+				acc[4] = Math.max(acc[4], b.distinctSubnets());
+				acc[5] += 1;
+			}
+			for (Map.Entry<LocalDate, long[]> e : perDay.entrySet()) {
+				long[] acc = e.getValue();
+				timeline.add(timelineRow(
+						e.getKey().toString(), acc[0], acc[1], acc[2], acc[3],
+						"distinctSubnetsPeakHour", (int) acc[4], (int) acc[5]));
+			}
+			notes.add("Days are UTC calendar days; the first and last day can be partial because the window runs from "
+					+ win.from() + " to " + win.to() + " (see hoursCovered).");
+		}
+
+		long total = 0;
+		long active = 0;
+		long blocked = 0;
+		long marked = 0;
+		String peakBucket = null;
+		long peakTotal = -1;
+		for (var b : buckets) {
+			total += b.totalRequests();
+			active += b.activeRequests();
+			blocked += b.blockedRequests();
+			marked += b.markedRequests();
+		}
+		for (Map<String, Object> row : timeline) {
+			long rowTotal = ((Number) row.get("totalRequests")).longValue();
+			if (rowTotal > peakTotal) {
+				peakTotal = rowTotal;
+				peakBucket = String.valueOf(row.get("bucketStartUtc"));
+			}
+		}
+		long distinctSubnetsTotal = subnetRollupRepository.countDistinctSubnets(
+				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes);
+
+		if (win.hours() > properties.getLowActivityRollupRetentionDays() * 24L) {
+			notes.add("Rollups of benign long-tail subnets (at most " + properties.getLowActivityRollupMaxRequests()
+					+ " requests per bucket and no blocks) are purged after "
+					+ properties.getLowActivityRollupRetentionDays()
+					+ " days, so totals for older periods are lower bounds that omit that long tail.");
+		}
+		if (buckets.isEmpty()) {
+			notes.add("No rollup data matched the filters in this window. Check analysisWindow and the applied filters.");
+		}
+
+		Map<String, Object> filters = new LinkedHashMap<>();
+		if (asn != null) {
+			filters.put("asn", asn);
+		}
+		if (subnetQuery != null && !subnetQuery.isBlank()) {
+			filters.put("subnetQuery", subnetQuery);
+		}
+		if (clientTypes != null && !clientTypes.isEmpty()) {
+			filters.put("clientTypes", clientTypes);
+		}
+		if (servers != null && !servers.isEmpty()) {
+			filters.put("servers", servers);
+		}
+		if (valves != null && !valves.isEmpty()) {
+			filters.put("valves", valves);
+		}
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", String.format(Locale.ROOT,
+				"Traffic timeline (%dh, per %s%s): %d requests, %d blocked, %d marked across %d distinct subnets in %d %s buckets.",
+				win.hours(), daily ? "day" : "hour",
+				filters.isEmpty() ? "" : ", filtered",
+				total, blocked, marked, distinctSubnetsTotal, timeline.size(), daily ? "day" : "hour"));
+		out.put("analysisWindow", win);
+		out.put("interval", daily ? "day" : "hour");
+		if (!filters.isEmpty()) {
+			out.put("appliedFilters", filters);
+		}
+		Map<String, Object> totals = new LinkedHashMap<>();
+		totals.put("totalRequests", total);
+		totals.put("activeRequests", active);
+		totals.put("blockedRequests", blocked);
+		totals.put("markedRequests", marked);
+		totals.put("blockedPercent", percentOf(blocked, total));
+		totals.put("distinctSubnets", distinctSubnetsTotal);
+		out.put("totals", totals);
+		if (peakBucket != null) {
+			out.put("peakBucketUtc", peakBucket);
+		}
+		out.put("timeline", timeline);
+
+		String dimension = switch (groupByArg) {
+			case "asn" -> "ASN";
+			case "subnet" -> "SUBNET";
+			case "clienttype" -> "CLIENT_TYPE";
+			default -> null;
+		};
+		if (dimension != null) {
+			final long windowTotal = total;
+			List<Map<String, Object>> groups = new ArrayList<>();
+			for (var g : subnetRollupRepository.findTopGroups(
+					dimension, servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes, groupLimit)) {
+				Map<String, Object> row = new LinkedHashMap<>();
+				row.put("key", "ASN".equals(dimension) && g.key() != null && g.key().chars().allMatch(Character::isDigit)
+						? "AS" + g.key() : g.key());
+				if (g.label() != null && !g.label().isBlank()) {
+					row.put("asOrg", g.label());
+				}
+				row.put("totalRequests", g.totalRequests());
+				row.put("blockedRequests", g.blockedRequests());
+				row.put("markedRequests", g.markedRequests());
+				row.put("sharePercent", percentOf(g.totalRequests(), windowTotal));
+				row.put("distinctSubnets", g.distinctSubnets());
+				groups.add(row);
+			}
+			out.put("groupBy", groupByArg);
+			out.put("topGroupsLimit", groupLimit);
+			out.put("topGroups", groups);
+		}
+		out.put("notes", notes);
+		return out;
+	}
+
+	private static Map<String, Object> timelineRow(
+			String bucket, long total, long active, long blocked, long marked,
+			String subnetsKey, int subnets, Integer hoursCovered) {
+		Map<String, Object> row = new LinkedHashMap<>();
+		row.put("bucketStartUtc", bucket);
+		row.put("totalRequests", total);
+		row.put("activeRequests", active);
+		row.put("blockedRequests", blocked);
+		row.put("markedRequests", marked);
+		row.put("blockedPercent", percentOf(blocked, total));
+		row.put(subnetsKey, subnets);
+		if (hoursCovered != null) {
+			row.put("hoursCovered", hoursCovered);
+		}
+		return row;
+	}
+
+	private static double percentOf(long part, long whole) {
+		return whole > 0 ? Math.round((part * 1000.0) / whole) / 10.0 : 0.0;
 	}
 
 	private Object executeQuerySubnetProfiles(Map<String, Object> args) {

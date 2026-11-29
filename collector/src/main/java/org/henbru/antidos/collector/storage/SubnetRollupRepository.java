@@ -319,6 +319,123 @@ public class SubnetRollupRepository {
 		), params.toArray());
 	}
 
+	public record RollupBucketAggregate(
+			Instant bucketStart,
+			long totalRequests,
+			long activeRequests,
+			long blockedRequests,
+			long markedRequests,
+			int distinctSubnets
+	) {}
+
+	/**
+	 * Aggregates the filtered rollups per hourly bucket (summing across subnets, servers and valves).
+	 * Each returned row is one stored bucket; callers may roll buckets up to days.
+	 */
+	public List<RollupBucketAggregate> findAggregatedBuckets(
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			String subnetQuery,
+			Long asn,
+			List<String> clientTypes
+	) {
+		StringBuilder sql = new StringBuilder("""
+				SELECT
+				    bucket_start,
+				    SUM(total_requests) AS total_reqs,
+				    SUM(active_requests) AS active_reqs,
+				    SUM(blocked_requests) AS blocked_reqs,
+				    SUM(COALESCE(marked_requests, 0)) AS marked_reqs,
+				    COUNT(DISTINCT subnet_group) AS subnets_cnt
+				FROM client_subnet_rollups
+				WHERE 1=1
+				""");
+		List<Object> params = new ArrayList<>();
+		appendFilterConditions(sql, params, servers, valves, from, to, subnetQuery, asn, null, clientTypes);
+		sql.append(" GROUP BY bucket_start ORDER BY bucket_start ASC");
+
+		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), (rs, rowNum) -> new RollupBucketAggregate(
+				rs.getTimestamp("bucket_start").toInstant(),
+				rs.getLong("total_reqs"),
+				rs.getLong("active_reqs"),
+				rs.getLong("blocked_reqs"),
+				rs.getLong("marked_reqs"),
+				rs.getInt("subnets_cnt")
+		), params.toArray());
+	}
+
+	/** Number of distinct /24 or /64 subnet groups with any rollup in the filtered window. */
+	public long countDistinctSubnets(
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			String subnetQuery,
+			Long asn,
+			List<String> clientTypes
+	) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT COUNT(DISTINCT subnet_group) FROM client_subnet_rollups WHERE 1=1 ");
+		List<Object> params = new ArrayList<>();
+		appendFilterConditions(sql, params, servers, valves, from, to, subnetQuery, asn, null, clientTypes);
+		Long count = jdbcTemplate.queryForObject(Objects.requireNonNull(sql.toString()), Long.class, params.toArray());
+		return count != null ? count : 0L;
+	}
+
+	public record RollupGroupAggregate(
+			String key,
+			String label,
+			long totalRequests,
+			long blockedRequests,
+			long markedRequests,
+			int distinctSubnets
+	) {}
+
+	/**
+	 * Top contributors of the filtered window grouped by {@code ASN}, {@code SUBNET} or {@code CLIENT_TYPE},
+	 * ordered by total requests.
+	 */
+	public List<RollupGroupAggregate> findTopGroups(
+			String dimension,
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			String subnetQuery,
+			Long asn,
+			List<String> clientTypes,
+			int limit
+	) {
+		String groupExpr = switch (dimension == null ? "" : dimension.toUpperCase(java.util.Locale.ROOT)) {
+			case "ASN" -> "asn";
+			case "SUBNET" -> "subnet_group";
+			case "CLIENT_TYPE" -> "client_type";
+			default -> throw new IllegalArgumentException("Unsupported group dimension: " + dimension);
+		};
+		StringBuilder sql = new StringBuilder("SELECT " + groupExpr + " AS grp, MAX(as_org) AS label, "
+				+ "SUM(total_requests) AS total_reqs, SUM(blocked_requests) AS blocked_reqs, "
+				+ "SUM(COALESCE(marked_requests, 0)) AS marked_reqs, COUNT(DISTINCT subnet_group) AS subnets_cnt "
+				+ "FROM client_subnet_rollups WHERE 1=1 ");
+		List<Object> params = new ArrayList<>();
+		appendFilterConditions(sql, params, servers, valves, from, to, subnetQuery, asn, null, clientTypes);
+		sql.append(" GROUP BY ").append(groupExpr).append(" ORDER BY SUM(total_requests) DESC LIMIT ?");
+		params.add(Math.max(1, limit));
+
+		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), (rs, rowNum) -> {
+			String key = rs.getString("grp");
+			return new RollupGroupAggregate(
+					key != null ? key : "unknown",
+					rs.getString("label"),
+					rs.getLong("total_reqs"),
+					rs.getLong("blocked_reqs"),
+					rs.getLong("marked_reqs"),
+					rs.getInt("subnets_cnt")
+			);
+		}, params.toArray());
+	}
+
 	public record RawCompositionRow(
 			ClientType clientType,
 			long totalRequests,

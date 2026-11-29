@@ -928,7 +928,7 @@ When MCP support is enabled (or configured), `/system` displays a full-width **M
   * `MCP Enabled` / `MCP Disabled` (`collector.mcp.enabled`)
   * `Audit Log: ON` / `Audit Log: OFF` (`collector.mcp.audit-log-enabled`) — indicates whether structured single-line RPC events are emitted to the `MCP_AUDIT` logger.
   * `Protocol: 2026-07-28 (Stateless + Legacy)` — indicates support for the stateless `2026-07-28` revision (including `server/discover` and `resultType`/`cacheScope` envelopes) alongside legacy `2025-11-25` through `2024-11-05` MCP revisions.
-  * `Profile: full` / `Profile: compact` (`collector.mcp.tool-profile`) — `compact` limits `tools/list` to a token-lean 7-tool core subset suited for local LLMs with smaller context windows.
+  * `Profile: full` / `Profile: compact` (`collector.mcp.tool-profile`) — `compact` limits `tools/list` to a token-lean 8-tool core subset suited for local LLMs with smaller context windows.
   * `SQL Sandbox: Read-Only` / `SQL Sandbox: Disabled` — shows whether `execute_forensic_sql` is effectively active (automatically disabled in Demo Mode unless explicitly enabled).
   * `SQL Roles: all` / `SQL Roles: ADMIN, OPERATOR, ...` — shows which token roles may use `execute_forensic_sql` (`collector.mcp.sql-allowed-roles`, default: all). The amber variant means the tool is restricted; other roles neither see nor can call it. See the [Setup Guide](SETUP_GUIDE.md) for the residual risks.
   * **Live (5s): OFF / ON:** Toggles automatic 5-second HTMX partial polling (`GET /system/mcp-telemetry?autoRefresh=true`) of the MCP telemetry card without reloading `/system`.

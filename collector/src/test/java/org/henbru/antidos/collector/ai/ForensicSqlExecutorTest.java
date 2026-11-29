@@ -89,6 +89,35 @@ class ForensicSqlExecutorTest {
 	}
 
 	@Test
+	void failedQueriesListRealColumnsAndSuggestSnakeCaseForCamelCaseNames() throws Exception {
+		try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+			st.execute("CREATE TABLE rollup_like (subnet_group TEXT, total_requests INTEGER)");
+		}
+
+		IllegalArgumentException columnError = assertThrows(IllegalArgumentException.class,
+				() -> executor.executeQuery("SELECT subnetGroup, SUM(totalRequests) FROM rollup_like GROUP BY subnetGroup", 5));
+		assertTrue(columnError.getMessage().contains("Did you mean 'subnet_group'?"), columnError.getMessage());
+		assertTrue(columnError.getMessage().contains("Columns of rollup_like: subnet_group, total_requests."),
+				columnError.getMessage());
+		assertTrue(columnError.getMessage().contains("snake_case"), columnError.getMessage());
+
+		IllegalArgumentException plainColumn = assertThrows(IllegalArgumentException.class,
+				() -> executor.executeQuery("SELECT nonexistent FROM test_events", 5));
+		assertTrue(plainColumn.getMessage().contains("Columns of test_events: id, uri, asn."), plainColumn.getMessage());
+		assertFalse(plainColumn.getMessage().contains("Did you mean"), plainColumn.getMessage());
+
+		IllegalArgumentException tableError = assertThrows(IllegalArgumentException.class,
+				() -> executor.executeQuery("SELECT * FROM test_event", 5));
+		assertTrue(tableError.getMessage().contains("Did you mean: test_events?"), tableError.getMessage());
+		assertTrue(tableError.getMessage().contains("Available tables: "), tableError.getMessage());
+
+		// Unrelated failures get no hint
+		IllegalArgumentException syntax = assertThrows(IllegalArgumentException.class,
+				() -> executor.executeQuery("SELECT FROM WHERE", 5));
+		assertFalse(syntax.getMessage().contains("Hint:"), syntax.getMessage());
+	}
+
+	@Test
 	void enforcesRoleRestrictionInsideExecutorAsDefenseInDepth() {
 		properties.getMcp().setSqlAllowedRoles(List.of(
 				org.henbru.antidos.collector.config.CollectorTokenRole.ADMIN));

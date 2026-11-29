@@ -648,7 +648,8 @@ class McpServerIntegrationTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/list\",\"params\":{}}"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.tools.length()").value(7))
+				.andExpect(jsonPath("$.result.tools.length()").value(8))
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("summarize_traffic_timeline")))
 				.andExpect(jsonPath("$.result.tools[*].name", hasItem("compare_traffic_windows")))
 				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("analyze_endpoints"))));
 
@@ -996,6 +997,121 @@ class McpServerIntegrationTest {
 				.andExpect(content().string(containsString("SQL Fallback Share")))
 				.andExpect(content().string(containsString("execute_forensic_sql")))
 				.andExpect(content().string(containsString("DROP TABLE client_events")));
+	}
+
+	@Test
+	void summarizesTrafficPerDayAndHourWithFiltersAndTopGroups() throws Exception {
+		Instant base = Instant.now().atZone(java.time.ZoneOffset.UTC).truncatedTo(ChronoUnit.DAYS).toInstant();
+		Instant dayMinus2 = base.minus(2, ChronoUnit.DAYS);
+		Instant dayMinus1 = base.minus(1, ChronoUnit.DAYS);
+		java.util.function.BiFunction<Instant, Object[], ClientSubnetRollup> rollup = (start, v) -> new ClientSubnetRollup(
+				0L, start, start.plus(1, ChronoUnit.HOURS), 60,
+				"edge-node-01", "Production-Web-Valve", (String) v[0],
+				(Long) v[1], (Long) v[1], (Long) v[2], 0L, 12, 2, 100, 300, 10,
+				(Long) v[3], "Example Network " + v[3], "DE", ClientType.DATACENTER,
+				start, 10L, (Long) v[1], 0L, (Long) v[1], 0L);
+		subnetRollupRepository.batchUpsert(List.of(
+				rollup.apply(dayMinus2.plus(10, ChronoUnit.HOURS), new Object[] {"198.51.100.0/24", 1000L, 100L, 64512L}),
+				rollup.apply(dayMinus2.plus(11, ChronoUnit.HOURS), new Object[] {"203.0.113.0/24", 500L, 0L, 64512L}),
+				rollup.apply(dayMinus1.plus(10, ChronoUnit.HOURS), new Object[] {"198.51.100.0/24", 2000L, 300L, 64512L}),
+				rollup.apply(dayMinus1.plus(10, ChronoUnit.HOURS), new Object[] {"192.0.2.0/24", 700L, 0L, 64513L})
+		));
+		String ref = base.toString();
+
+		// Tool is advertised
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":90,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("summarize_traffic_timeline")));
+
+		// Filtered by ASN, per day, with top subnets
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 91, "method", "tools/call",
+								"params", Map.of("name", "summarize_traffic_timeline", "arguments", Map.of(
+										"asn", 64512, "hours", 144, "referenceTime", ref,
+										"interval", "day", "groupBy", "subnet"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.interval").value("day"))
+				.andExpect(jsonPath("$.result.structuredContent.timeline.length()").value(2))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].bucketStartUtc").value(dayMinus2.toString().substring(0, 10)))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].totalRequests").value(1500))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].blockedRequests").value(100))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].hoursCovered").value(2))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[1].totalRequests").value(2000))
+				.andExpect(jsonPath("$.result.structuredContent.totals.totalRequests").value(3500))
+				.andExpect(jsonPath("$.result.structuredContent.totals.blockedRequests").value(400))
+				.andExpect(jsonPath("$.result.structuredContent.totals.distinctSubnets").value(2))
+				.andExpect(jsonPath("$.result.structuredContent.appliedFilters.asn").value(64512))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].key").value("198.51.100.0/24"))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].totalRequests").value(3000));
+
+		// Whole fleet, top ASNs
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 92, "method", "tools/call",
+								"params", Map.of("name", "summarize_traffic_timeline", "arguments", Map.of(
+										"hours", 144, "referenceTime", ref, "groupBy", "asn"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.totals.totalRequests").value(4200))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].key").value("AS64512"))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].totalRequests").value(3500))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[1].key").value("AS64513"));
+
+		// interval=hour over a long window is coerced to days with an explanatory note
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 93, "method", "tools/call",
+								"params", Map.of("name", "summarize_traffic_timeline", "arguments", Map.of(
+										"hours", 144, "referenceTime", ref, "interval", "hour"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.interval").value("day"))
+				.andExpect(jsonPath("$.result.structuredContent.notes[0]", containsString("limited to windows of up to 72 hours")));
+
+		// Short window with hourly buckets
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 94, "method", "tools/call",
+								"params", Map.of("name", "summarize_traffic_timeline", "arguments", Map.of(
+										"hours", 48, "referenceTime", ref, "asn", 64512))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.interval").value("hour"))
+				.andExpect(jsonPath("$.result.structuredContent.timeline.length()").value(3))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].totalRequests").value(1000))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].distinctSubnets").value(1));
+	}
+
+	@Test
+	void sqlSchemaErrorsListRealColumnsAndSuggestSnakeCaseNames() throws Exception {
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 95, "method", "tools/call",
+								"params", Map.of("name", "execute_forensic_sql", "arguments", Map.of(
+										"sql", "SELECT subnetGroup, SUM(totalRequests) FROM client_subnet_rollups GROUP BY subnetGroup"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Did you mean 'subnet_group'?")))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Columns of client_subnet_rollups:")))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("total_requests")));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 96, "method", "tools/call",
+								"params", Map.of("name", "execute_forensic_sql", "arguments", Map.of(
+										"sql", "SELECT COUNT(*) FROM client_subnet_rollup"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Did you mean: client_subnet_rollups")))
+				.andExpect(jsonPath("$.result.content[0].text", not(containsString("system_settings"))));
 	}
 
 	@Test
