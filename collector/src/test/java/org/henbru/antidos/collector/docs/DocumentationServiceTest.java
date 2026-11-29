@@ -106,8 +106,15 @@ class DocumentationServiceTest {
 		String serverSectionHtml = service.getSectionHtml(DocumentationService.DOC_UI, "server-node-detail-view");
 		assertNotNull(serverSectionHtml);
 		assertTrue(serverSectionHtml.contains("Server Node Detail View"));
+		assertTrue(serverSectionHtml.contains("Load &amp; Resource Correlation") || serverSectionHtml.contains("Load & Resource Correlation"));
 		assertTrue(serverSectionHtml.contains("Discovered Valve Runtime Configurations"));
 		assertTrue(serverSectionHtml.contains("Monitored Valves &amp; Active Tracking Configuration") || serverSectionHtml.contains("Monitored Valves & Active Tracking Configuration"));
+
+		String analyticsSectionHtml = service.getSectionHtml(DocumentationService.DOC_UI, "visual-analytics-cluster-forensics");
+		assertNotNull(analyticsSectionHtml);
+		assertTrue(analyticsSectionHtml.contains("Server Load &amp; Resource Correlation") || analyticsSectionHtml.contains("Server Load & Resource Correlation"));
+		assertTrue(analyticsSectionHtml.contains("Heap Post-GC Floor"));
+		assertTrue(analyticsSectionHtml.contains("GC Pause Overhead"));
 		// Extract section for Subnet Profiles
 		String profileSectionHtml = service.getSectionHtml(DocumentationService.DOC_UI, "subnet-profiles");
 		assertNotNull(profileSectionHtml);

@@ -115,9 +115,11 @@ To provide an uncluttered forensic workflow, controls are logically partitioned 
   Positioned directly above the charts, these controls provide immediate context and switch views seamlessly without requiring a form submission:
   * **Focus Mode Tabs:**
     * `Timeline & Bot-Mix`: Dual view featuring the stacked Traffic & Attack Timeline alongside the Bot-Mix Donut.
-    * `Subnet Scatterplot`: 2D cluster forensic map identifying distributed residential proxy networks.
-    * `Config Advisor`: Automated operational diagnostic engine detecting search engine crawler drops, blocked internal/RFC 1918 subnets, shared NAT risks, and edge offload opportunities.
+    * `Server Load`: Dual-axis load correlation chart overlaying traffic bars with JVM CPU, post-GC heap floor, Tomcat worker threads, and exact GC pause overhead.
+    * `Cluster Scatterplot`: 2D cluster forensic map identifying distributed residential proxy networks.
+    * `Endpoints`: Canonical URL hotspot ranking and drilldown analysis isolating automated internal traffic.
     * `User-Agents`: Telemetry analysis of User-Agent distributions, semantic client families, authentication ratios, incident correlations, and origin ASNs / Subnets.
+    * `Config Advisor`: Automated operational diagnostic engine detecting search engine crawler drops, blocked internal/RFC 1918 subnets, shared NAT risks, edge offload opportunities, and unmitigated server resource pressure.
   * **Time Horizon Selector (`1h`, `6h`, `24h`, `7d`):**
     * `1h`: High-resolution real-time monitoring of active incidents and sudden traffic surges.
     * `6h`: Shift-level analysis covering recent peak or off-peak business cycles.
@@ -272,8 +274,11 @@ The **Config Advisor** is an automated diagnostic engine evaluating historical t
    * Evaluates residential subnets with high returning cookie ratios ($\ge 75\%$) and multiple clients sharing an external IP.
    * Recommends enabling visitor cookie tracking (`visitorCookieEnabled="true"`) to provide headroom for authenticated returning visitors without loosening the per-IP cap for new clients.
 4. **Cloud & Datacenter Attack Offloading (INFO):**
-   * Highlights massive cloud scraper waves (e.g. Microsoft Azure ASN 8075 or Google Cloud ASN 396982) safely mitigated by AntiDoSValve.
-   * Suggests edge firewall offloading (e.g., iptables / AWS WAF / Cloudflare) to conserve Tomcat thread resources during sustained volumetric attacks.
+   * Highlights massive cloud scraper waves (e.g. cloud/hosting ASNs) safely mitigated by AntiDoSValve.
+   * Suggests edge firewall offloading (e.g., iptables / cloud WAF) to conserve Tomcat thread resources during sustained volumetric attacks.
+5. **Unmitigated Resource Pressure (CRITICAL / WARNING):**
+   * Cross-checks `server_resource_rollups` (`Peak CPU >= 80%`, `Busy Threads >= 80% of maxThreads`, or `GC Overhead >= 10%` across $\ge 2$ buckets) against Valve block ratios (`< 5%` blocked requests).
+   * Alerts operators when expensive application endpoints (such as `/api/v1/search` or `/catalog/details`) or sub-threshold distributed scraping waves exhaust Tomcat resources without triggering existing rate limits.
 
 #### Consolidated Directives & One-Click Snippets:
 * The Advisor aggregates all detected internal and crawler subnets into a single, clean regular expression pattern and provides a copy-ready XML snippet for Tomcat's `server.xml`:
@@ -368,18 +373,48 @@ The Endpoint Forensics engine solves this by offering:
 
 ---
 
-### 7b. Server Load & Resource Correlation (`tab=resources` and Node Detail View)
+### 8. Server Load & Resource Correlation (`tab=resources`)
 
-The **Server Load** analytics tab (`/analytics?tab=resources`) and the **Load & Resource Correlation** card inside `/server/{serverId}` overlay incoming/blocked/marked traffic bars with persistent JVM and Tomcat host telemetry (`server_resource_rollups`, default `resource-rollup-window-minutes: 5`):
+Accessible fleet-wide or filtered by server/valve via `/analytics?tab=resources`, and individually per Tomcat node inside the **[Server Node Detail View](#server-node-detail-view)** (`/server/{serverId}`).
 
-* **CPU & Tomcat Worker Threads:** Shows bucket averages and peaks (`Process CPU %`, `Busy Threads / Max Threads %`) to reveal thread-pool exhaustion from expensive application endpoints.
-* **Heap Post-GC Floor vs. Peak:** Separating `min_heap_used_pct` (the lower post-GC envelope approximating retained Old-Gen/session occupancy) from `max_heap_used_pct` cuts through young-generation sawtooth aliasing and highlights session leaks (`Heap Floor Drift`).
-* **Exact GC Pause Overhead & Latency:** Computed from cumulative `gcCollectionTimeMs` deltas divided by elapsed wall time between consecutive polls (`gc_time_delta_ms / gc_elapsed_ms`), paired with endpoint poll latency (`min / avg / max ms`).
-* **Programmatic Access:** Available via REST at `/api/v1/analytics/resources` and via the `query_server_resources` MCP tool.
+#### Why Traffic Volume Alone Is Not Enough
+Incoming request counts measure traffic pressure at the perimeter, but they hide **asymmetric request cost**: 10,000 requests to static or cached routes leave Tomcat nearly idle, whereas 200 requests targeting an expensive database-backed search endpoint (e.g. `/api/v1/search` or `/catalog/details`) can saturate connector threads, spike CPU, and trigger heavy Garbage Collection—often while staying **below** coarse global rate-limit thresholds. Overlaying server resource curves directly onto request bars exposes both **unmitigated backend strain** and the **protective relief** achieved once the Valve starts deflecting abusive traffic with HTTP 429.
+
+#### Summary KPI Strip & Drift Indicators
+Positioned above the chart, the 5-tile KPI strip summarizes the active window:
+* **Process CPU (Avg / Peak):** Sample-weighted JVM process CPU average alongside the hottest peak bucket (`0–100%`).
+* **Heap (Post-GC Floor / Peak):** Displays the lowest post-GC heap envelope (`Min %`) next to the highest pre-GC peak (`Max %`). When the post-GC floor rises by $\ge 10.0\%$ between the first and final third of the window, a **`Heap Floor Drift +X%`** warning badge highlights potential `HttpSession` accumulation or memory leaks.
+* **Busy Threads (Avg / Peak):** Tomcat connector worker thread utilization (`currentThreadsBusy / maxThreads`), often the earliest leading indicator of backend or database pool stalls.
+* **GC Overhead (Avg / Peak):** Exact percentage of wall-clock time spent in Garbage Collection pauses (`gc_time_delta_ms / gc_elapsed_ms`).
+* **Poll Latency (Avg / Peak):** End-to-end `/antidos-status` HTTP handshake duration (`ms`).
+
+#### Dual-Axis Chart Anatomy & Adaptive Bucket Resolution
+* **Left Y-Axis (`Requests / Bucket`):** Stacked traffic bars showing **Allowed Requests** (Sky Blue), **Blocked Attacks (429)** (Crimson Red), and **Marked / Simulation** (Purple).
+* **Right Y-Axis (`Resource Utilization %` / `Latency ms`):** Overlaid time-series curves from `server_resource_rollups` (persisted at `collector.resource-rollup-window-minutes`, default `5` minutes).
+* **Adaptive Resolution:** Time buckets automatically scale with the selected horizon—`5m` buckets for `1h`/`6h`, `15m` buckets for `24h`, and `60m` buckets for `7d` (multi-node selections aggregate fleet averages for `Avg`/`Floor` and hottest-node `MAX` for `Peak` lines).
+
+#### Interactive Metric Focus Pills (4 Modes)
+1. **`Overview`:** Executive correlation view combining `Process CPU Peak %`, `Busy Threads Peak %`, `Heap Post-GC Floor (Min %)`, `Heap Peak (Max %)`, and `GC Overhead %` on a unified `0–100%` scale.
+2. **`CPU & Threads`:** Compares `Avg` (dashed) vs. `Peak` (solid) curves for both JVM CPU and Tomcat connector threads:
+   * A wide gap between `Avg` and `Peak` reveals short, intense micro-bursts within a bucket.
+   * High `Busy Threads %` paired with low `Process CPU %` points to thread blocking on slow database queries or downstream I/O rather than raw CPU computation.
+3. **`Heap Floor vs Peak` *(Solving the JVM Sawtooth Problem)*:**
+   * A healthy JVM under load exhibits a young-generation **sawtooth** (heap climbs rapidly, then GC reclaims short-lived objects). Single-point polling at 15–30 second intervals catches random peaks and valleys of that sawtooth.
+   * Tracking **`Heap Post-GC Floor (Min %)`** isolates the lower envelope immediately following collections—approximating true retained **Old-Gen / `HttpSession` occupancy**—while **`Heap Peak (Max %)`** tracks allocation burst ceilings.
+4. **`GC & Latency`:** Plots exact **`GC Pause Overhead %`** alongside **`Poll Latency Avg / Peak (ms)`**. Because the Collector computes deltas from the JVM's monotonic `gcCollectionTimeMs` counter between consecutive polls (with automatic reset guards on Tomcat restarts and $>10\text{m}$ offline gaps), GC overhead captures every millisecond of pause time occurring between polls without sampling blind spots.
+
+#### Forensic Signature Patterns (Reading the Correlation)
+* **Verified Mitigation Relief:** Tall red `Blocked (429)` bars accompanied by flat `CPU`, `Busy Threads`, and `GC Overhead` lines confirm that the Valve is rejecting abusive traffic early in the Catalina pipeline with near-zero allocation overhead.
+* **Expensive Sub-Limit Scraping:** Moderate blue `Allowed` bars with near-zero blocks alongside climbing `Busy Threads %` or `CPU %` indicate heavy endpoints being scraped below current limits—pivot to `/analytics?tab=endpoints` and consider a dedicated path-scoped Valve.
+* **Cookieless Bot Session Exhaustion:** A steadily climbing `Heap Post-GC Floor (Min %)` (`Heap Floor Drift` badge) during an unblocked traffic wave indicates scrapers ignoring session cookies and forcing the application to allocate fresh `HttpSession` objects per request.
+
+#### Offline `VIEWER` Snapshots & Programmatic Access
+* When inspecting historical database snapshots in `VIEWER` mode, the chart automatically anchors its lookback horizon to the snapshot's latest timestamp and seamlessly falls back to `poll_event_log` metrics on pre-V44 databases.
+* Programmatic access is available via REST at `/api/v1/analytics/resources` and via the `query_server_resources` MCP forensic tool.
 
 ---
 
-### 8. Practical Investigation Workflows
+### 9. Practical Investigation Workflows
 
 #### Workflow A: Unmasking a Stealth Residential Scraping Wave
 1. Navigate to `/analytics` and select the **24 Hours** or **7 Days** time horizon.
@@ -396,6 +431,11 @@ The **Server Load** analytics tab (`/analytics?tab=resources`) and the **Load & 
 4. If blocks appear, check the **Donut Chart** block rate for `SEARCH_ENGINE`.
 5. Drill down into `/events?clientType=SEARCH_ENGINE` to verify whether legitimate Googlebot or Bingbot IPs are triggering rate limits, and adjust Valve `clientThreshold` or whitelist settings accordingly.
 
+#### Workflow C: Diagnosing High Server Load Without Rate-Limit Blocks
+1. Open the **Server Load** tab (`/analytics?tab=resources`) or the target node's **Load & Resource Correlation** card (`/server/{serverId}`).
+2. Switch to **`CPU & Threads`** and **`Heap Floor vs Peak`** to identify whether the strain comes from worker-thread saturation, CPU spikes, or rising post-GC heap floor (`Heap Floor Drift`).
+3. Cross-check the time window in the **`Endpoints`** tab (`/analytics?tab=endpoints`) and **`Config Advisor`** (`Unmitigated Resource Pressure` findings) to pinpoint which unblocked route is consuming backend capacity, then tighten path-specific Valve rate limits or `activeSampleThreshold`.
+
 ---
 
 ## Server Node Detail View
@@ -409,7 +449,13 @@ Accessible by clicking any server card header in the fleet dashboard or visiting
 * **Polling Diagnostics:** Last successful synchronization timestamp and HTTP response latency.
 * **Host & Runtime Resource Telemetry:** Real-time JVM Process CPU load, System CPU / OS load average, JVM heap memory usage (`used / max` and percentage), active Tomcat connector worker threads (`busy / max`), and cumulative Garbage Collection pause times.
 
-### 2. Monitored Valves & Active Tracking Configuration
+### 2. Load & Resource Correlation
+Located directly below the node header, this interactive dual-axis chart correlates this specific server's traffic bars (`Allowed`, `Blocked (429)`, `Marked`) with its historical JVM CPU, `Heap Post-GC Floor (Min %)` vs. `Heap Peak (Max %)`, `Tomcat Busy Threads`, `GC Overhead %`, and `Poll Latency`:
+* **HTMX Timeframe Switcher (`1h`, `6h` default, `24h`, `7d`):** Dynamically reloads `/fragments/server-resources` without a full-page refresh.
+* **Metric Focus Pills:** Switch client-side between `Overview`, `CPU & Threads`, `Heap Floor vs Peak`, and `GC & Latency` (see [Server Load & Resource Correlation](#8-server-load--resource-correlation-tabresources) for detailed metric semantics and forensic patterns).
+* **Synchronized Valve Filtering:** Clicking **Filter Slots →** on a specific Valve narrows the traffic bars in this chart to that Valve (indicated by a `Traffic Filter: <ValveName>` badge) while keeping host-level JVM resource curves overlaid for comparison.
+
+### 3. Monitored Valves & Active Tracking Configuration
 Summarizes all Valve instances configured on the node and how the Collector ingests client-level telemetry:
 * **Valve Name & Status Badges:** Displays the valve name alongside runtime enforcement indicators:
   * `BLOCKING (429)` (Red): Actively rejects abusive clients with the configured HTTP status code.
@@ -425,7 +471,7 @@ Summarizes all Valve instances configured on the node and how the Collector inge
 * **Configuration Source:** Displays where polling rules were resolved (`Endpoint Override`, `Global Valve Rule`, `Global Default`, or `System Default`).
 * **Filter Slots Action:** One-click filtering to isolate the timeline, incident tables, and discovered runtime configurations to a single Valve in multi-valve pipelines.
 
-### 3. Discovered Valve Runtime Configurations
+### 4. Discovered Valve Runtime Configurations
 Automatically discovered and synchronized from the live Valve JSON API (`?format=json`) into the Collector database without requiring manual configuration. An in-memory hash check guarantees zero redundant database writes during steady-state polling.
 
 * **Pipeline Order & Mode Badges:** Displays pipeline placement (`#1 IN PIPELINE`), operational mode (`BLOCKING` or `MARKING`), simulation flags, server-wide blocking flags, `COLLECTOR: AUTO / ALWAYS ON / DISABLED` mode badge, `COOKIE: ACTIVE (<name>) / OFF` reputation tracking badge, and `AUTH: COOKIE (<name>) / OFF` authentication session tracking badge (e.g., `AUTH: COOKIE (AUTH_COOKIE)`).
@@ -455,10 +501,10 @@ Automatically discovered and synchronized from the live Valve JSON API (`?format
 * **Synchronized Filtering:** When a specific Valve is selected via the "Filter Slots" option in the Monitored Valves table, the runtime configuration section automatically synchronizes to display only that specific Valve's runtime details (with a clear header indicator like `(Filtered: VALVE-NAME)` and an option to reset back to all valves).
 * **Direct JSON Export:** Click the `{ } JSON` badge in the section title to retrieve discovered runtime configurations directly via the REST API (`/api/v1/valves?serverId={id}`).
 
-### 4. Slot History & Timeline
+### 5. Slot History & Timeline
 Historical sliding-window slot snapshots collected from this node. Displays slot sequence numbers, absolute time windows, total requests evaluated, active clients tracked, blocked clients detected, and finalization status.
 
-### 5. Node-Specific Blocked Incidents
+### 6. Node-Specific Blocked Incidents
 Chronological log of all rate-limiting incidents detected specifically on this server node. Features full threat intelligence enrichment (client classification badges, country flags, ASN names), request count breakdown (current slot vs. retained history), and one-click navigation to explore incidents across the fleet.
 
 ---
