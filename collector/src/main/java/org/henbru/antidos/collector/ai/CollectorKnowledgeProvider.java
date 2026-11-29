@@ -149,6 +149,7 @@ public class CollectorKnowledgeProvider {
 	private final NetworkAnnotationService networkAnnotationService;
 	private final ObjectMapper objectMapper;
 	private volatile CachedTableCounts cachedTableCounts;
+	private volatile Boolean cachedSqliteEpochStorage;
 
 	@Autowired
 	public CollectorKnowledgeProvider(
@@ -424,13 +425,15 @@ public class CollectorKnowledgeProvider {
 		if (postgres) {
 			sqlGuidance.put("liveLast24hFilter", "bucket_start >= NOW() - INTERVAL '24 hours'");
 			sqlGuidance.put("snapshotRelative24hFilter",
-					"bucket_start >= TIMESTAMPTZ '" + refMinus24h + "' AND bucket_start <= TIMESTAMPTZ '" + ref + "'");
+					formatSqlTimeWindowPredicate("bucket_start", refMinus24h, ref));
 		} else {
-			sqlGuidance.put("liveLast24hFilter", "bucket_start >= datetime('now', '-24 hours')");
+			boolean epochMs = isSqliteEpochMillisStorage();
+			sqlGuidance.put("sqliteTimestampStorage", epochMs ? "EPOCH_MILLIS" : "ISO_TEXT");
+			sqlGuidance.put("liveLast24hFilter", epochMs
+					? "bucket_start >= (unixepoch('now') - 86400) * 1000"
+					: "bucket_start >= datetime('now', '-24 hours')");
 			sqlGuidance.put("snapshotRelative24hFilter",
-					"bucket_start >= '" + SQLITE_TS_FMT.format(refMinus24h) + "' AND bucket_start <= '" + SQLITE_TS_FMT.format(ref) + "'");
-			sqlGuidance.put("sqliteEpochNote",
-					"Note: SQLite JDBC stores Instant/Timestamp columns either as ISO text ('YYYY-MM-DD HH:MM:SS...') or epoch milliseconds depending on driver binding; prefer curated tools or inspect MIN(slot_time)/MAX(slot_time) format before writing raw string comparisons.");
+					formatSqlTimeWindowPredicate("bucket_start", refMinus24h, ref));
 		}
 
 		List<Map<String, Object>> valvesSummary = new ArrayList<>();
@@ -582,8 +585,48 @@ public class CollectorKnowledgeProvider {
 		return toJson(payload);
 	}
 
+	public boolean isSqliteEpochMillisStorage() {
+		if (!"SQLITE".equals(sqlExecutor.getDialect())) {
+			return false;
+		}
+		Boolean cached = this.cachedSqliteEpochStorage;
+		if (cached != null) {
+			return cached;
+		}
+		String typeStr = queryColumnStorageType("SELECT typeof(bucket_start) FROM client_subnet_rollups LIMIT 1");
+		if (typeStr == null) {
+			typeStr = queryColumnStorageType("SELECT typeof(slot_time) FROM client_events LIMIT 1");
+		}
+		if (typeStr != null) {
+			boolean isEpoch = !"text".equalsIgnoreCase(typeStr.trim());
+			this.cachedSqliteEpochStorage = isEpoch;
+			return isEpoch;
+		}
+		return true;
+	}
+
+	public String formatSqlTimeWindowPredicate(String column, Instant from, Instant to) {
+		if ("POSTGRESQL".equals(sqlExecutor.getDialect())) {
+			return column + " >= TIMESTAMPTZ '" + from + "' AND " + column + " <= TIMESTAMPTZ '" + to + "'";
+		}
+		if (isSqliteEpochMillisStorage()) {
+			return column + " >= " + from.toEpochMilli() + " AND " + column + " <= " + to.toEpochMilli();
+		}
+		return column + " >= '" + SQLITE_TS_FMT.format(from) + "' AND " + column + " <= '" + SQLITE_TS_FMT.format(to) + "'";
+	}
+
+	private String queryColumnStorageType(String sql) {
+		try {
+			List<String> types = jdbcTemplate.query(sql, (rs, rowNum) -> rs.getString(1));
+			return types.isEmpty() ? null : types.getFirst();
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
 	void invalidateCacheForTest() {
 		this.cachedTableCounts = null;
+		this.cachedSqliteEpochStorage = null;
 	}
 
 	private static String describeTableRole(String table) {

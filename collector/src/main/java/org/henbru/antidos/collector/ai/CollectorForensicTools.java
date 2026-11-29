@@ -35,6 +35,7 @@ import org.henbru.antidos.collector.model.ClientSubnetRollup;
 import org.henbru.antidos.collector.model.DailyReport;
 import org.henbru.antidos.collector.model.DailyReportNote;
 import org.henbru.antidos.collector.model.EndpointHeartbeat;
+import org.henbru.antidos.collector.model.IpNetworkInfo;
 import org.henbru.antidos.collector.model.MitigationRule;
 import org.henbru.antidos.collector.model.MitigationUaRule;
 import org.henbru.antidos.collector.model.MonitoredValve;
@@ -46,6 +47,7 @@ import org.henbru.antidos.collector.report.DailyReportService;
 import org.henbru.antidos.collector.storage.HeartbeatRepository;
 import org.henbru.antidos.collector.storage.MonitoredValveRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
+import org.henbru.antidos.collector.util.IpNetworkUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -83,12 +85,13 @@ public class CollectorForensicTools {
 			"LEGITIMATE", "INTERNAL", "SUSPICIOUS", "MALICIOUS", "INFO"
 	);
 	private static final List<String> REFERENCE_TOPICS = List.of(
-			"environment", "schema", "runbook_toc", "runbook_section", "annotations"
+			"environment", "schema", "runbook_toc", "runbook_section", "annotations", "sql_predicates"
 	);
 	private static final Set<String> COMPACT_TOOL_NAMES = Set.of(
 			"get_collector_overview",
 			"run_advisor_diagnostics",
 			"diagnose_block",
+			"compare_traffic_windows",
 			"query_subnet_rollups",
 			"get_forensic_reference",
 			"execute_forensic_sql"
@@ -107,7 +110,9 @@ public class CollectorForensicTools {
 			Instant from,
 			Instant to,
 			int hours,
-			boolean anchoredToSnapshotHorizon
+			boolean anchoredToSnapshotHorizon,
+			String sqlSlotTimeFilter,
+			String sqlBucketStartFilter
 	) {}
 
 	private final CollectorProperties properties;
@@ -327,15 +332,36 @@ public class CollectorForensicTools {
 		));
 
 		tools.add(new ToolSpec(
+				"compare_traffic_windows",
+				"Compare Recent vs. Baseline Traffic Windows",
+				compact
+						? "Compares a recent incident window (e.g. 1h) against the preceding baseline (e.g. 24h) to surface surging or new ASNs, subnets, and endpoints."
+						: "What changed recently compared to the baseline? Compares a recent incident window (default: 1h) against the immediately preceding baseline window (default: 24h), normalized to hourly rates (req/h, blocked/h), highlighting new or surging ASNs, /24//64 subnets, and target endpoints.",
+				objectSchema(Map.of(
+						"recentHours", boundedIntProp(1, 168, 1, "Duration of the recent incident window in hours (default: 1, max: 168)."),
+						"baselineHours", boundedIntProp(1, 720, 24, "Duration of the preceding baseline window in hours (default: 24, max: 720)."),
+						"referenceTime", strProp("Optional ISO-8601 end timestamp of the recent window (defaults to snapshot horizon on offline snapshots or current UTC time)."),
+						"servers", strArrayProp("Optional filter list of server IDs."),
+						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"limit", boundedIntProp(1, 30, 10, "Maximum top surging items per category (default: 10, max: 30).")
+				), List.of()),
+				false,
+				this::executeCompareWindows
+		));
+
+		tools.add(new ToolSpec(
 				"get_forensic_reference",
 				"Schema, Runtime Horizon & Forensics Runbook",
 				compact
-						? "Reads runtime environment, DB schema (optionally for one table), runbook TOC/sections, or annotations without MCP resources."
-						: "Need DB table columns, SQLite/PostgreSQL dialect guidance, or forensics runbook queries when MCP resources are unavailable? Retrieves runtime environment, table schema (single table or full catalog), runbook TOC/sections, or operator annotations.",
+						? "Reads runtime environment, DB schema (or single table), SQL CIDR/time WHERE predicates, runbook TOC/sections, or annotations."
+						: "Need DB table columns, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, or forensics runbook queries? Retrieves runtime environment, table schema (single table or full catalog), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, or operator annotations.",
 				objectSchema(Map.of(
 						"topic", enumProp(REFERENCE_TOPICS, null, "Reference topic to retrieve."),
 						"table", strProp("Optional table name when topic='schema' (e.g. client_subnet_rollups) for focused single-table column metadata."),
-						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc').")
+						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc')."),
+						"cidr", strProp("Optional IPv4/IPv6 address or CIDR (e.g. 203.0.113.42, 198.51.100.0/24, 2001:db8::/64) when topic='sql_predicates' to generate exact integer/hex SQL WHERE clauses."),
+						"hours", boundedIntProp(1, 720, 24, "Optional lookback window in hours for topic='sql_predicates' (default: 24)."),
+						"referenceTime", strProp("Optional ISO-8601 window end timestamp for topic='sql_predicates'.")
 				), List.of("topic")),
 				false,
 				this::executeForensicReference
@@ -424,7 +450,14 @@ public class CollectorForensicTools {
 			anchored = horizon.historicalSnapshot();
 		}
 		Instant from = to.minus(hours, ChronoUnit.HOURS);
-		return new ResolvedWindow(from, to, hours, anchored);
+		return new ResolvedWindow(
+				from,
+				to,
+				hours,
+				anchored,
+				knowledgeProvider.formatSqlTimeWindowPredicate("slot_time", from, to),
+				knowledgeProvider.formatSqlTimeWindowPredicate("bucket_start", from, to)
+		);
 	}
 
 	private Object executeOverview(Map<String, Object> args) {
@@ -862,9 +895,352 @@ public class CollectorForensicTools {
 				yield Map.of("uri", content.uri(), "mimeType", content.mimeType(), "markdown", content.text());
 			}
 			case "annotations" -> parseJsonResource(CollectorKnowledgeProvider.URI_ANNOTATIONS);
+			case "sql_predicates" -> buildSqlPredicatesHelper(args);
 			default -> throw new IllegalArgumentException(
 					"Unknown topic '" + topic + "'. Valid topics: " + String.join(", ", REFERENCE_TOPICS));
 		};
+	}
+
+	private Map<String, Object> buildSqlPredicatesHelper(Map<String, Object> args) {
+		ResolvedWindow win = resolveWindow(args, 24);
+		String cidr = asString(args.get("cidr"));
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("dialect", sqlExecutor.getDialect());
+		out.put("analysisWindow", win);
+
+		if (cidr != null) {
+			IpNetworkInfo info = IpNetworkUtil.parse(cidr);
+			if (info.v4Start() == null && info.v6Start() == null) {
+				throw new IllegalArgumentException("Invalid IPv4/IPv6 address or CIDR: " + cidr);
+			}
+			String clientEventsIpWhere = info.ipVersion() == 4
+					? "ip_version = 4 AND ip_v4_start <= " + info.v4End() + " AND ip_v4_end >= " + info.v4Start()
+					: "ip_version = 6 AND ip_v6_start <= '" + info.v6End() + "' AND ip_v6_end >= '" + info.v6Start() + "'";
+
+			boolean exactSubnetBucket = (info.ipVersion() == 4 && info.cidrPrefix() >= 24)
+					|| (info.ipVersion() == 6 && info.cidrPrefix() >= 64);
+			String subnetRollupsIpWhere = exactSubnetBucket
+					? "subnet_group = '" + info.subnetGroup() + "'"
+					: null;
+
+			out.put("parsedTarget", Map.of(
+					"input", cidr,
+					"ipVersion", info.ipVersion(),
+					"cidrPrefix", info.cidrPrefix(),
+					"subnetGroup", info.subnetGroup()
+			));
+			out.put("clientEventsIpWhere", clientEventsIpWhere);
+			out.put("subnetRollupsIpWhere", subnetRollupsIpWhere);
+			if (subnetRollupsIpWhere == null) {
+				out.put("subnetRollupsNote",
+						"Target prefix is broader than /24 (IPv4) or /64 (IPv6); use clientEventsIpWhere on client_events or call diagnose_block(ipAddress=...) instead of LIKE on subnet_group.");
+			}
+			out.put("exampleClientEventsQuery",
+					"SELECT status, COUNT(*) AS events, SUM(request_count) AS requests, SUM(authenticated_count) AS auth_reqs "
+							+ "FROM client_events WHERE " + clientEventsIpWhere + " AND " + win.sqlSlotTimeFilter()
+							+ " GROUP BY status");
+			if (subnetRollupsIpWhere != null) {
+				out.put("exampleSubnetRollupsQuery",
+						"SELECT bucket_start, server_id, valve_name, subnet_group, total_requests, blocked_requests, authenticated_requests, returning_requests "
+								+ "FROM client_subnet_rollups WHERE " + subnetRollupsIpWhere + " AND " + win.sqlBucketStartFilter()
+								+ " ORDER BY bucket_start DESC LIMIT 50");
+			}
+		}
+		return out;
+	}
+
+	private Object executeCompareWindows(Map<String, Object> args) {
+		int recentHours = boundedInt(args.get("recentHours"), 1, 1, 168);
+		int baselineHours = boundedInt(args.get("baselineHours"), 24, 1, 720);
+		int limit = boundedInt(args.get("limit"), 10, 1, 30);
+		List<String> servers = asStringList(args.get("servers"));
+		List<String> valves = asStringList(args.get("valves"));
+
+		Map<String, Object> recentWinArgs = new LinkedHashMap<>();
+		recentWinArgs.put("hours", recentHours);
+		if (args.get("referenceTime") != null) {
+			recentWinArgs.put("referenceTime", args.get("referenceTime"));
+		}
+		ResolvedWindow recentWin = resolveWindow(recentWinArgs, 1);
+		Instant baselineTo = recentWin.from();
+		Instant baselineFrom = baselineTo.minus(baselineHours, ChronoUnit.HOURS);
+
+		Timestamp recentFromTs = Timestamp.from(recentWin.from());
+		Timestamp recentToTs = Timestamp.from(recentWin.to());
+		Timestamp baseFromTs = Timestamp.from(baselineFrom);
+
+		WindowSummary recentTotals = queryWindowRollupSummary(recentFromTs, recentToTs, true, servers, valves);
+		WindowSummary baseTotals = queryWindowRollupSummary(baseFromTs, recentFromTs, false, servers, valves);
+
+		double recentReqPerHour = round1(recentTotals.totalRequests / (double) recentHours);
+		double baseReqPerHour = round1(baseTotals.totalRequests / (double) baselineHours);
+		double recentBlkPerHour = round1(recentTotals.blockedRequests / (double) recentHours);
+		double baseBlkPerHour = round1(baseTotals.blockedRequests / (double) baselineHours);
+		Double overallSurge = baseReqPerHour > 0 ? round1(recentReqPerHour / baseReqPerHour) : null;
+
+		Map<Long, AsnBucket> recentAsns = queryAsnBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<Long, AsnBucket> baseAsns = queryAsnBuckets(baseFromTs, recentFromTs, false, servers, valves);
+		List<Map<String, Object>> topSurgingAsns = buildWindowMovers(
+				recentAsns, baseAsns, recentHours, baselineHours, limit,
+				(asn, r, b, rRate, bRate, delta, surge, changeType) -> {
+					Map<String, Object> m = new LinkedHashMap<>();
+					m.put("asn", asn);
+					m.put("asOrg", r.asOrg);
+					m.put("recentRequests", r.totalRequests);
+					m.put("baselineRequests", b != null ? b.totalRequests : 0L);
+					m.put("recentReqPerHour", rRate);
+					m.put("baselineReqPerHour", bRate);
+					m.put("deltaReqPerHour", delta);
+					m.put("surgeMultiplier", surge);
+					m.put("recentBlocked", r.blockedRequests);
+					m.put("recentAuthRequests", r.authRequests);
+					m.put("distinctSubnets", r.distinctSubnets);
+					m.put("changeType", changeType);
+					return m;
+				});
+
+		Map<String, SubnetBucket> recentSubnets = querySubnetBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<String, SubnetBucket> baseSubnets = querySubnetBuckets(baseFromTs, recentFromTs, false, servers, valves);
+		List<Map<String, Object>> topSurgingSubnets = buildWindowMovers(
+				recentSubnets, baseSubnets, recentHours, baselineHours, limit,
+				(subnet, r, b, rRate, bRate, delta, surge, changeType) -> {
+					Map<String, Object> m = new LinkedHashMap<>();
+					m.put("subnetGroup", subnet);
+					m.put("asn", r.asn);
+					m.put("asOrg", r.asOrg);
+					m.put("clientType", r.clientType);
+					m.put("recentRequests", r.totalRequests);
+					m.put("baselineRequests", b != null ? b.totalRequests : 0L);
+					m.put("recentReqPerHour", rRate);
+					m.put("baselineReqPerHour", bRate);
+					m.put("deltaReqPerHour", delta);
+					m.put("surgeMultiplier", surge);
+					m.put("recentBlocked", r.blockedRequests);
+					m.put("recentAuthRequests", r.authRequests);
+					m.put("changeType", changeType);
+					return m;
+				});
+
+		Map<String, EndpointBucket> recentEndpoints = queryEndpointBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<String, EndpointBucket> baseEndpoints = queryEndpointBuckets(baseFromTs, recentFromTs, false, servers, valves);
+		List<Map<String, Object>> topSurgingEndpoints = buildWindowMovers(
+				recentEndpoints, baseEndpoints, recentHours, baselineHours, limit,
+				(key, r, b, rRate, bRate, delta, surge, changeType) -> {
+					Map<String, Object> m = new LinkedHashMap<>();
+					m.put("method", r.method);
+					m.put("endpoint", r.cleanEndpoint);
+					m.put("recentRequests", r.totalRequests);
+					m.put("baselineRequests", b != null ? b.totalRequests : 0L);
+					m.put("recentReqPerHour", rRate);
+					m.put("baselineReqPerHour", bRate);
+					m.put("deltaReqPerHour", delta);
+					m.put("surgeMultiplier", surge);
+					m.put("recentBlocked", r.blockedRequests);
+					m.put("changeType", changeType);
+					return m;
+				});
+
+		String summaryText = String.format(
+				"Window comparison (%dh recent vs. preceding %dh baseline): %.1f req/h vs. %.1f req/h (%s) | Top surging subnets: %d, ASNs: %d, endpoints: %d.",
+				recentHours,
+				baselineHours,
+				recentReqPerHour,
+				baseReqPerHour,
+				overallSurge != null ? overallSurge + "x" : "no baseline traffic",
+				topSurgingSubnets.size(),
+				topSurgingAsns.size(),
+				topSurgingEndpoints.size()
+		);
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", summaryText);
+		out.put("recentWindow", recentWin);
+		out.put("baselineWindow", Map.of(
+				"from", baselineFrom,
+				"to", baselineTo,
+				"hours", baselineHours
+		));
+		out.put("rateComparison", Map.of(
+				"recentTotalRequests", recentTotals.totalRequests,
+				"baselineTotalRequests", baseTotals.totalRequests,
+				"recentReqPerHour", recentReqPerHour,
+				"baselineReqPerHour", baseReqPerHour,
+				"overallSurgeMultiplier", overallSurge != null ? overallSurge : 0.0,
+				"recentBlockedPerHour", recentBlkPerHour,
+				"baselineBlockedPerHour", baseBlkPerHour,
+				"recentActiveSubnets", recentTotals.distinctSubnets,
+				"baselineActiveSubnets", baseTotals.distinctSubnets
+		));
+		out.put("topSurgingAsns", topSurgingAsns);
+		out.put("topSurgingSubnets", topSurgingSubnets);
+		out.put("topSurgingEndpoints", topSurgingEndpoints);
+		return out;
+	}
+
+	private interface RateCarrier {
+		long totalRequests();
+	}
+
+	@FunctionalInterface
+	private interface MoverMapper<K, V> {
+		Map<String, Object> map(K key, V recent, V baseline, double rRate, double bRate,
+				double delta, Double surge, String changeType);
+	}
+
+	private <K, V extends RateCarrier> List<Map<String, Object>> buildWindowMovers(
+			Map<K, V> recentMap,
+			Map<K, V> baseMap,
+			int recentHours,
+			int baselineHours,
+			int limit,
+			MoverMapper<K, V> mapper) {
+		record Scored<K, V>(K key, V recent, V base, double rRate, double bRate, double delta, Double surge, String type) {}
+		List<Scored<K, V>> list = new ArrayList<>();
+		for (Map.Entry<K, V> e : recentMap.entrySet()) {
+			V r = e.getValue();
+			if (r.totalRequests() <= 0) {
+				continue;
+			}
+			V b = baseMap.get(e.getKey());
+			double rRate = round1(r.totalRequests() / (double) recentHours);
+			double bRate = b != null ? round1(b.totalRequests() / (double) baselineHours) : 0.0;
+			double delta = round1(rRate - bRate);
+			if (delta <= 0) {
+				continue;
+			}
+			Double surge = bRate > 0 ? round1(rRate / bRate) : null;
+			String type = (b == null || b.totalRequests() == 0)
+					? "NEW_IN_RECENT"
+					: (surge != null && surge >= 2.0 ? "SURGING" : "ELEVATED");
+			list.add(new Scored<>(e.getKey(), r, b, rRate, bRate, delta, surge, type));
+		}
+		list.sort((a, b) -> Double.compare(b.delta(), a.delta()));
+		return list.stream()
+				.limit(limit)
+				.map(s -> mapper.map(s.key(), s.recent(), s.base(), s.rRate(), s.bRate(), s.delta(), s.surge(), s.type()))
+				.toList();
+	}
+
+	private record WindowSummary(long totalRequests, long blockedRequests, long distinctSubnets) {}
+
+	private record AsnBucket(String asOrg, long totalRequests, long blockedRequests, long authRequests, long distinctSubnets)
+			implements RateCarrier {}
+
+	private record SubnetBucket(Long asn, String asOrg, String clientType, long totalRequests, long blockedRequests, long authRequests)
+			implements RateCarrier {}
+
+	private record EndpointBucket(String method, String cleanEndpoint, long totalRequests, long blockedRequests)
+			implements RateCarrier {}
+
+	private WindowSummary queryWindowRollupSummary(
+			Timestamp from, Timestamp to, boolean inclusiveEnd, List<String> servers, List<String> valves) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT COALESCE(SUM(total_requests), 0), COALESCE(SUM(blocked_requests), 0), COUNT(DISTINCT subnet_group) "
+						+ "FROM client_subnet_rollups WHERE bucket_start >= ? AND bucket_start "
+						+ (inclusiveEnd ? "<= ?" : "< ?"));
+		List<Object> params = new ArrayList<>();
+		params.add(from);
+		params.add(to);
+		appendInFilter(sql, params, "server_id", servers);
+		appendInFilter(sql, params, "valve_name", valves);
+		try {
+			return jdbcTemplate.queryForObject(sql.toString(), (rs, rowNum) ->
+					new WindowSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3)), params.toArray());
+		} catch (Exception e) {
+			return new WindowSummary(0L, 0L, 0L);
+		}
+	}
+
+	private Map<Long, AsnBucket> queryAsnBuckets(
+			Timestamp from, Timestamp to, boolean inclusiveEnd, List<String> servers, List<String> valves) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT asn, MAX(as_org), COALESCE(SUM(total_requests), 0), COALESCE(SUM(blocked_requests), 0), "
+						+ "COALESCE(SUM(authenticated_requests), 0), COUNT(DISTINCT subnet_group) "
+						+ "FROM client_subnet_rollups WHERE asn IS NOT NULL AND bucket_start >= ? AND bucket_start "
+						+ (inclusiveEnd ? "<= ?" : "< ?"));
+		List<Object> params = new ArrayList<>();
+		params.add(from);
+		params.add(to);
+		appendInFilter(sql, params, "server_id", servers);
+		appendInFilter(sql, params, "valve_name", valves);
+		sql.append(" GROUP BY asn");
+		Map<Long, AsnBucket> map = new LinkedHashMap<>();
+		try {
+			jdbcTemplate.query(sql.toString(), rs -> {
+				long asn = rs.getLong(1);
+				map.put(asn, new AsnBucket(rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6)));
+			}, params.toArray());
+		} catch (Exception ignored) {
+		}
+		return map;
+	}
+
+	private Map<String, SubnetBucket> querySubnetBuckets(
+			Timestamp from, Timestamp to, boolean inclusiveEnd, List<String> servers, List<String> valves) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT subnet_group, MAX(asn), MAX(as_org), MAX(client_type), COALESCE(SUM(total_requests), 0), "
+						+ "COALESCE(SUM(blocked_requests), 0), COALESCE(SUM(authenticated_requests), 0) "
+						+ "FROM client_subnet_rollups WHERE bucket_start >= ? AND bucket_start "
+						+ (inclusiveEnd ? "<= ?" : "< ?"));
+		List<Object> params = new ArrayList<>();
+		params.add(from);
+		params.add(to);
+		appendInFilter(sql, params, "server_id", servers);
+		appendInFilter(sql, params, "valve_name", valves);
+		sql.append(" GROUP BY subnet_group");
+		Map<String, SubnetBucket> map = new LinkedHashMap<>();
+		try {
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String subnet = rs.getString(1);
+				Long asn = rs.getObject(2) != null ? rs.getLong(2) : null;
+				map.put(subnet, new SubnetBucket(asn, rs.getString(3), rs.getString(4), rs.getLong(5), rs.getLong(6), rs.getLong(7)));
+			}, params.toArray());
+		} catch (Exception ignored) {
+		}
+		return map;
+	}
+
+	private Map<String, EndpointBucket> queryEndpointBuckets(
+			Timestamp from, Timestamp to, boolean inclusiveEnd, List<String> servers, List<String> valves) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT sample_method, clean_endpoint, COALESCE(SUM(total_requests), 0), COALESCE(SUM(blocked_requests), 0) "
+						+ "FROM endpoint_rollups WHERE bucket_start >= ? AND bucket_start "
+						+ (inclusiveEnd ? "<= ?" : "< ?"));
+		List<Object> params = new ArrayList<>();
+		params.add(from);
+		params.add(to);
+		appendInFilter(sql, params, "server_id", servers);
+		appendInFilter(sql, params, "valve_name", valves);
+		sql.append(" GROUP BY sample_method, clean_endpoint");
+		Map<String, EndpointBucket> map = new LinkedHashMap<>();
+		try {
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String m = rs.getString(1);
+				String ep = rs.getString(2);
+				map.put(m + " " + ep, new EndpointBucket(m, ep, rs.getLong(3), rs.getLong(4)));
+			}, params.toArray());
+		} catch (Exception ignored) {
+		}
+		return map;
+	}
+
+	private static void appendInFilter(StringBuilder sql, List<Object> params, String column, List<String> values) {
+		if (values == null || values.isEmpty()) {
+			return;
+		}
+		sql.append(" AND ").append(column).append(" IN (");
+		for (int i = 0; i < values.size(); i++) {
+			if (i > 0) {
+				sql.append(',');
+			}
+			sql.append('?');
+			params.add(values.get(i));
+		}
+		sql.append(')');
+	}
+
+	private static double round1(double val) {
+		return Math.round(val * 10.0) / 10.0;
 	}
 
 	private Object parseJsonResource(String uri) {

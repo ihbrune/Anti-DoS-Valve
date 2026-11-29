@@ -48,8 +48,12 @@ class ForensicSqlPostgresTest {
 
 		CollectorProperties props = new CollectorProperties();
 		props.setMode(CollectorMode.FULL);
+		props.getMcp().getDatasource().setIsolatedPoolEnabled(false);
+		props.getMcp().getDatasource().setUsername("antidos_readonly");
 		ForensicSqlExecutor exec = new ForensicSqlExecutor(spyDataSource, props);
 		try {
+			assertTrue(exec.getPoolDiagnostics().dedicatedCredentialsConfigured());
+			assertFalse(exec.getPoolDiagnostics().isolatedPoolActive());
 			ForensicSqlExecutor.SqlQueryResult res = exec.executeQuery("SELECT 1 AS ok", 10);
 			assertEquals("POSTGRESQL", res.dialect());
 			assertEquals(1, res.rowCount());

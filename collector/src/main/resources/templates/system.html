@@ -433,6 +433,130 @@
             </div>
         </div>
 
+        <!-- Full-Width Card: Model Context Protocol (MCP) & AI Forensics Telemetry -->
+        <div th:if="${mcpConfig != null}" class="sys-card" style="margin-bottom: 28px;">
+            <div class="sys-card-header">
+                <div class="sys-card-title">
+                    <span>&#x1F916;</span> Model Context Protocol (MCP) &amp; AI Forensics Telemetry
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span th:if="${mcpConfig.enabled}" class="badge badge-success">MCP Enabled</span>
+                    <span th:unless="${mcpConfig.enabled}" class="badge badge-secondary">MCP Disabled</span>
+                    <span class="badge badge-info">Protocol: 2026-07-28 (Stateless + Legacy)</span>
+                    <span class="badge badge-purple" th:text="'Profile: ' + ${mcpConfig.toolProfile}">Profile: full</span>
+                    <span th:if="${mcpSqlEffective}" class="badge badge-success">SQL Sandbox: Read-Only</span>
+                    <span th:unless="${mcpSqlEffective}" class="badge badge-secondary">SQL Sandbox: Disabled</span>
+                </div>
+            </div>
+
+            <div th:if="${mcpTelemetry != null}" class="sys-prop-grid" style="margin-bottom: 16px;">
+                <div class="sys-stat-chip">
+                    <span class="sys-prop-key" style="font-size: 11.5px;">Total Tool Calls</span>
+                    <span class="sys-prop-val"
+                        style="font-size: 13px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                        th:text="${mcpTelemetry.totalToolCalls} + ' (' + ${mcpTelemetry.curatedToolCalls} + ' curated / ' + ${mcpTelemetry.sqlToolCalls} + ' SQL)'">
+                        0 (0 curated / 0 SQL)
+                    </span>
+                </div>
+                <div class="sys-stat-chip">
+                    <span class="sys-prop-key" style="font-size: 11.5px;">SQL Fallback Share</span>
+                    <span class="sys-prop-val" style="font-size: 13px; font-weight: 700; text-align: left;"
+                        th:classappend="${mcpTelemetry.highSqlFallbackWarning ? 'text-warning' : 'text-success'}"
+                        th:text="${mcpTelemetry.sqlFallbackPercent} + '%'">0.0%</span>
+                </div>
+                <div class="sys-stat-chip">
+                    <span class="sys-prop-key" style="font-size: 11.5px;">Errors / Timeouts / Busy</span>
+                    <span class="sys-prop-val"
+                        style="font-size: 13px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                        th:text="${mcpTelemetry.rejectedOrErrorCalls} + ' / ' + ${mcpTelemetry.timedOutCalls} + ' / ' + ${mcpTelemetry.busyRejections}">
+                        0 / 0 / 0
+                    </span>
+                </div>
+                <div class="sys-stat-chip">
+                    <span class="sys-prop-key" style="font-size: 11.5px;">Forensic DB Pool</span>
+                    <span class="sys-prop-val"
+                        style="font-size: 12px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                        th:text="${mcpPool != null ? (mcpPool.poolMode + ' (' + mcpPool.activeConnections + '/' + mcpPool.maxPoolSize + ')') : 'N/A'}">
+                        PRIMARY_SHARED
+                    </span>
+                </div>
+            </div>
+
+            <div th:if="${mcpTelemetry != null and mcpTelemetry.highSqlFallbackWarning}"
+                style="margin-bottom: 14px; padding: 10px 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-sm); font-size: 12.5px; color: var(--text-primary);">
+                <strong>High SQL Fallback Ratio:</strong>
+                AI clients are frequently falling back to custom SQL (<span th:text="${mcpTelemetry.sqlFallbackPercent}">0</span>%).
+                Inspect the recent queries below to see whether an additional curated forensic tool or filter would help.
+            </div>
+
+            <div th:if="${mcpTelemetry != null}" style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">
+                MCP Tool Invocation Statistics:
+            </div>
+            <div th:if="${mcpTelemetry != null}" class="table-container" style="margin-bottom: 16px;">
+                <table class="table" style="font-size: 12px; width: 100%;">
+                    <thead>
+                        <tr>
+                            <th>Tool Name</th>
+                            <th>Calls</th>
+                            <th>Errors</th>
+                            <th>Timeouts</th>
+                            <th>Avg / Max Latency</th>
+                            <th>Last Used (UTC)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr th:each="stat : ${mcpTelemetry.toolStats}">
+                            <td style="font-family: ui-monospace, monospace; font-weight: 600;" th:text="${stat.toolName}">get_collector_overview</td>
+                            <td th:text="${stat.calls}">1</td>
+                            <td th:text="${stat.errors}">0</td>
+                            <td th:text="${stat.timeouts}">0</td>
+                            <td th:text="${stat.avgDurationMs} + ' ms / ' + ${stat.maxDurationMs} + ' ms'">1.0 ms / 1 ms</td>
+                            <td style="color: var(--text-secondary);"
+                                th:text="${stat.lastCalledAt != null ? #temporals.format(stat.lastCalledAt, 'yyyy-MM-dd HH:mm:ss') : 'N/A'}">N/A</td>
+                        </tr>
+                        <tr th:if="${mcpTelemetry.toolStats == null or mcpTelemetry.toolStats.isEmpty()}">
+                            <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 12px;">
+                                No MCP tool invocations recorded since Collector startup.
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div th:if="${mcpTelemetry != null and !mcpTelemetry.recentSqlQueries.isEmpty()}">
+                <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">
+                    Recent Forensic SQL Executions (Last 25):
+                </div>
+                <div class="table-container">
+                    <table class="table" style="font-size: 11.5px; width: 100%;">
+                        <thead>
+                            <tr>
+                                <th style="width: 145px;">Time (UTC)</th>
+                                <th style="width: 90px;">Outcome</th>
+                                <th style="width: 60px;">Rows</th>
+                                <th style="width: 80px;">Latency</th>
+                                <th>SQL Preview</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="q : ${mcpTelemetry.recentSqlQueries}">
+                                <td style="color: var(--text-secondary);"
+                                    th:text="${#temporals.format(q.timestamp, 'yyyy-MM-dd HH:mm:ss')}">2026-11-28 15:00:00</td>
+                                <td>
+                                    <span class="badge"
+                                        th:classappend="${q.outcome == 'OK' ? 'badge-success' : (q.outcome == 'TIMEOUT' ? 'badge-warning' : 'badge-danger')}"
+                                        style="font-size: 10px; padding: 2px 6px;" th:text="${q.outcome}">OK</span>
+                                </td>
+                                <td th:text="${q.rowCount}">1</td>
+                                <td th:text="${q.durationMs} + ' ms'">2 ms</td>
+                                <td style="font-family: ui-monospace, monospace; word-break: break-all;" th:text="${q.sqlPreview}">SELECT ...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+
         <!-- Layout Grid Row 3: Threat Intelligence & Runtime Environment -->
         <div class="sys-layout-grid">
             <!-- Card 5: Threat Intelligence & Enrichment Providers -->

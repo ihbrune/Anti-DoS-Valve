@@ -854,6 +854,7 @@ public class CollectorProperties {
 		private int sqlMaxResultBytes = 1_048_576;
 		private int maxConcurrentRequests = 2;
 		private String toolProfile = "full";
+		private McpDatasourceConfig datasource = new McpDatasourceConfig();
 
 		public boolean isEnabled() {
 			return enabled;
@@ -929,6 +930,68 @@ public class CollectorProperties {
 			} else {
 				this.toolProfile = "full";
 			}
+		}
+
+		public McpDatasourceConfig getDatasource() {
+			if (datasource == null) {
+				datasource = new McpDatasourceConfig();
+			}
+			return datasource;
+		}
+
+		public void setDatasource(McpDatasourceConfig datasource) {
+			this.datasource = datasource != null ? datasource : new McpDatasourceConfig();
+		}
+	}
+
+	/**
+	 * Optional isolated read-only datasource pool configuration dedicated to MCP forensic SQL queries.
+	 */
+	public static class McpDatasourceConfig {
+		private boolean isolatedPoolEnabled = true;
+		private String url;
+		private String username;
+		private String password;
+		private int maxPoolSize = 2;
+
+		public boolean isIsolatedPoolEnabled() {
+			return isolatedPoolEnabled;
+		}
+
+		public void setIsolatedPoolEnabled(boolean isolatedPoolEnabled) {
+			this.isolatedPoolEnabled = isolatedPoolEnabled;
+		}
+
+		public String getUrl() {
+			return url;
+		}
+
+		public void setUrl(String url) {
+			this.url = url;
+		}
+
+		public String getUsername() {
+			return username;
+		}
+
+		public void setUsername(String username) {
+			this.username = username;
+		}
+
+		public String getPassword() {
+			return password;
+		}
+
+		public void setPassword(String password) {
+			this.password = password;
+		}
+
+		public int getMaxPoolSize() {
+			return maxPoolSize;
+		}
+
+		public void setMaxPoolSize(int maxPoolSize) {
+			this.maxPoolSize = Math.max(1, Math.min(8, maxPoolSize));
 		}
 	}
 }

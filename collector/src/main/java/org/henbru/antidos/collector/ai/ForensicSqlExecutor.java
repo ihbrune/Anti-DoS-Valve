@@ -1,7 +1,10 @@
 package org.henbru.antidos.collector.ai;
 
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 import jakarta.annotation.PreDestroy;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.Connection;
@@ -26,8 +29,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import javax.sql.DataSource;
 import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.security.CollectorAuthContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteConnection;
+import org.sqlite.SQLiteDataSource;
 import org.sqlite.SQLiteLimits;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -80,23 +89,167 @@ public class ForensicSqlExecutor {
 			List<Map<String, Object>> rows
 	) {}
 
+	public record PoolDiagnostics(
+			boolean isolatedPoolEnabled,
+			boolean isolatedPoolActive,
+			boolean dedicatedCredentialsConfigured,
+			String poolMode,
+			int activeConnections,
+			int idleConnections,
+			int maxPoolSize
+	) {}
+
+	private static final Logger log = LoggerFactory.getLogger(ForensicSqlExecutor.class);
+
 	private final DataSource dataSource;
 	private final CollectorProperties properties;
+	private final McpTelemetryService telemetryService;
+	private final Object poolLock = new Object();
 	private final ScheduledExecutorService watchdog = Executors.newSingleThreadScheduledExecutor(r -> {
 		Thread t = new Thread(r, "mcp-sql-watchdog");
 		t.setDaemon(true);
 		return t;
 	});
 	private volatile String cachedDialect;
+	private volatile HikariDataSource isolatedPool;
+	private volatile boolean isolatedPoolFailed = false;
 
 	public ForensicSqlExecutor(DataSource dataSource, CollectorProperties properties) {
+		this(dataSource, properties, null);
+	}
+
+	@Autowired
+	public ForensicSqlExecutor(
+			DataSource dataSource,
+			CollectorProperties properties,
+			@Autowired(required = false) McpTelemetryService telemetryService) {
 		this.dataSource = dataSource;
 		this.properties = properties;
+		this.telemetryService = telemetryService;
 	}
 
 	@PreDestroy
 	void shutdownWatchdog() {
 		watchdog.shutdownNow();
+		closeIsolatedPool();
+	}
+
+	public PoolDiagnostics getPoolDiagnostics() {
+		CollectorProperties.McpDatasourceConfig dsCfg = properties.getMcp().getDatasource();
+		boolean hasCreds = dsCfg.getUsername() != null && !dsCfg.getUsername().isBlank();
+		HikariDataSource pool = this.isolatedPool;
+		if (pool != null && !pool.isClosed()) {
+			int active = 0;
+			int idle = 0;
+			HikariPoolMXBean mx = pool.getHikariPoolMXBean();
+			if (mx != null) {
+				active = mx.getActiveConnections();
+				idle = mx.getIdleConnections();
+			}
+			String mode = "SQLITE".equals(getDialect())
+					? "SQLITE_OPEN_READONLY"
+					: (hasCreds ? "POSTGRES_DEDICATED_RO_ROLE" : "POSTGRES_READONLY_POOL");
+			return new PoolDiagnostics(
+					dsCfg.isIsolatedPoolEnabled(), true, hasCreds, mode,
+					active, idle, pool.getMaximumPoolSize());
+		}
+		int primaryMax = (dataSource instanceof HikariDataSource h) ? h.getMaximumPoolSize() : 0;
+		return new PoolDiagnostics(
+				dsCfg.isIsolatedPoolEnabled(), false, hasCreds,
+				"PRIMARY_SHARED", 0, 0, primaryMax);
+	}
+
+	private void closeIsolatedPool() {
+		synchronized (poolLock) {
+			if (isolatedPool != null) {
+				try {
+					isolatedPool.close();
+				} catch (Exception ignored) {
+				}
+				isolatedPool = null;
+			}
+		}
+	}
+
+	private DataSource resolveExecutionDataSource() {
+		CollectorProperties.McpDatasourceConfig dsCfg = properties.getMcp().getDatasource();
+		if (!dsCfg.isIsolatedPoolEnabled()) {
+			closeIsolatedPool();
+			return this.dataSource;
+		}
+		if (isolatedPoolFailed || !(this.dataSource instanceof HikariDataSource primaryHikari)) {
+			return this.dataSource;
+		}
+		HikariDataSource existing = this.isolatedPool;
+		if (existing != null && !existing.isClosed()) {
+			return existing;
+		}
+		synchronized (poolLock) {
+			if (this.isolatedPool != null && !this.isolatedPool.isClosed()) {
+				return this.isolatedPool;
+			}
+			try {
+				String rawUrl = (dsCfg.getUrl() != null && !dsCfg.getUrl().isBlank())
+						? dsCfg.getUrl().trim()
+						: primaryHikari.getJdbcUrl();
+				if (rawUrl == null || rawUrl.isBlank()) {
+					return this.dataSource;
+				}
+				if (rawUrl.toLowerCase(Locale.ROOT).startsWith("jdbc:sqlite:")) {
+					String pathPart = rawUrl.substring("jdbc:sqlite:".length());
+					int qIdx = pathPart.indexOf('?');
+					if (qIdx >= 0) {
+						pathPart = pathPart.substring(0, qIdx);
+					}
+					if (pathPart.isBlank() || ":memory:".equals(pathPart) || rawUrl.contains("mode=memory")) {
+						return this.dataSource;
+					}
+					File dbFile = new File(pathPart);
+					if (!dbFile.isFile()) {
+						return this.dataSource;
+					}
+					SQLiteConfig sqCfg = new SQLiteConfig();
+					sqCfg.setReadOnly(true);
+					sqCfg.setBusyTimeout(60_000);
+					SQLiteDataSource sqDs = new SQLiteDataSource(sqCfg);
+					sqDs.setUrl("jdbc:sqlite:" + dbFile.getAbsolutePath());
+
+					HikariConfig hc = new HikariConfig();
+					hc.setPoolName("mcp-forensic-ro-pool");
+					hc.setDataSource(sqDs);
+					hc.setMaximumPoolSize(dsCfg.getMaxPoolSize());
+					hc.setMinimumIdle(0);
+					hc.setIdleTimeout(60_000L);
+					hc.setReadOnly(true);
+					this.isolatedPool = new HikariDataSource(hc);
+					return this.isolatedPool;
+				} else {
+					boolean hasCustomUser = dsCfg.getUsername() != null && !dsCfg.getUsername().isBlank();
+					HikariConfig hc = new HikariConfig();
+					hc.setPoolName("mcp-forensic-ro-pool");
+					hc.setJdbcUrl(rawUrl);
+					hc.setUsername(hasCustomUser ? dsCfg.getUsername().trim() : primaryHikari.getUsername());
+					hc.setPassword(hasCustomUser ? dsCfg.getPassword() : primaryHikari.getPassword());
+					if (primaryHikari.getDriverClassName() != null) {
+						hc.setDriverClassName(primaryHikari.getDriverClassName());
+					}
+					hc.setMaximumPoolSize(dsCfg.getMaxPoolSize());
+					hc.setMinimumIdle(0);
+					hc.setIdleTimeout(60_000L);
+					hc.setReadOnly(true);
+					hc.setAutoCommit(false);
+					if ("POSTGRESQL".equals(getDialect())) {
+						hc.setConnectionInitSql("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;");
+					}
+					this.isolatedPool = new HikariDataSource(hc);
+					return this.isolatedPool;
+				}
+			} catch (Exception e) {
+				log.warn("Failed to initialize isolated MCP read-only datasource pool; falling back to primary datasource: {}", e.getMessage());
+				this.isolatedPoolFailed = true;
+				return this.dataSource;
+			}
+		}
 	}
 
 	public String getDialect() {
@@ -387,8 +540,24 @@ public class ForensicSqlExecutor {
 					: "Forensic SQL tool is disabled via configuration (collector.mcp.sql-tool-enabled=false).";
 			throw new IllegalStateException(reason);
 		}
-		String cleanSql = validateReadOnlyQuery(sql);
-		return executeValidatedQuery(cleanSql, requestedLimit);
+		long startNanos = System.nanoTime();
+		String actor = CollectorAuthContext.getEffectiveActor("loopback");
+		try {
+			String cleanSql = validateReadOnlyQuery(sql);
+			SqlQueryResult res = executeValidatedQuery(cleanSql, requestedLimit);
+			if (telemetryService != null) {
+				telemetryService.recordSqlQuery(sql, actor, res.executionTimeMs(), res.rowCount(), res.truncated(), "OK");
+			}
+			return res;
+		} catch (RuntimeException ex) {
+			if (telemetryService != null) {
+				long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+				String msg = ex.getMessage() != null ? ex.getMessage().toLowerCase(Locale.ROOT) : "";
+				String outcome = msg.contains("timed out") ? "TIMEOUT" : "REJECTED";
+				telemetryService.recordSqlQuery(sql, actor, elapsedMs, 0, false, outcome);
+			}
+			throw ex;
+		}
 	}
 
 	/**
@@ -411,7 +580,8 @@ public class ForensicSqlExecutor {
 		long startNanos = System.nanoTime();
 		long deadlineNanos = startNanos + TimeUnit.SECONDS.toNanos(timeoutSeconds);
 
-		try (Connection conn = dataSource.getConnection()) {
+		DataSource execDs = resolveExecutionDataSource();
+		try (Connection conn = execDs.getConnection()) {
 			boolean toggledSqliteQueryOnly = false;
 			boolean changedSqliteLimit = false;
 			int prevSqliteLimitLength = -1;
@@ -583,7 +753,7 @@ public class ForensicSqlExecutor {
 					}
 				}
 				if (dirtyConnection) {
-					evictConnectionIfPooled(conn);
+					evictConnectionIfPooled(execDs, conn);
 				}
 			}
 		} catch (SQLException e) {
@@ -591,8 +761,8 @@ public class ForensicSqlExecutor {
 		}
 	}
 
-	private void evictConnectionIfPooled(Connection conn) {
-		if (dataSource instanceof HikariDataSource hikari) {
+	private static void evictConnectionIfPooled(DataSource ds, Connection conn) {
+		if (ds instanceof HikariDataSource hikari) {
 			try {
 				hikari.evictConnection(conn);
 			} catch (Exception ignored) {

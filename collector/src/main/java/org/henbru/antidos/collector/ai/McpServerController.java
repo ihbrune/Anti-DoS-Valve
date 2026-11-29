@@ -33,6 +33,7 @@ import org.henbru.antidos.collector.ai.CollectorKnowledgeProvider.RenderedPrompt
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.security.CollectorAuthContext;
 import org.henbru.antidos.collector.security.CollectorSecurityService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
@@ -50,8 +51,10 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Zero-dependency Model Context Protocol (MCP) Streamable HTTP controller ({@code /mcp}).
- * Implements JSON-RPC 2.0 discovery and execution for Tools, Resources, Resource Templates,
- * and Prompts across protocol versions {@code 2025-06-18}, {@code 2025-03-26}, and {@code 2024-11-05}.
+ * Supports both the stateless {@code 2026-07-28} protocol core ({@code server/discover},
+ * {@code Mcp-Method}/{@code Mcp-Name} header consistency validation, {@code structuredContent})
+ * and legacy session-based protocol revisions ({@code 2025-11-25}, {@code 2025-06-18},
+ * {@code 2025-03-26}, and {@code 2024-11-05}).
  */
 @RestController
 @RequestMapping("/mcp")
@@ -60,9 +63,18 @@ public class McpServerController {
 
 	public static final String HEADER_SESSION_ID = "Mcp-Session-Id";
 	public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
-	public static final String DEFAULT_PROTOCOL_VERSION = "2025-06-18";
+	public static final String HEADER_MCP_METHOD = "Mcp-Method";
+	public static final String HEADER_MCP_NAME = "Mcp-Name";
 
-	private static final Set<String> SUPPORTED_PROTOCOL_VERSIONS = Set.of(
+	public static final String PROTOCOL_2026_07_28 = "2026-07-28";
+	public static final String DEFAULT_PROTOCOL_VERSION = PROTOCOL_2026_07_28;
+
+	private static final String META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion";
+	private static final String META_SERVER_INFO = "io.modelcontextprotocol/serverInfo";
+
+	private static final List<String> SUPPORTED_PROTOCOL_VERSIONS = List.of(
+			PROTOCOL_2026_07_28,
+			"2025-11-25",
 			"2025-06-18",
 			"2025-03-26",
 			"2024-11-05"
@@ -73,6 +85,8 @@ public class McpServerController {
 	private static final int ERR_METHOD_NOT_FOUND = -32601;
 	private static final int ERR_INVALID_PARAMS = -32602;
 	private static final int ERR_INTERNAL = -32603;
+	private static final int ERR_HEADER_MISMATCH = -32020;
+	private static final int ERR_UNSUPPORTED_PROTOCOL_VERSION = -32022;
 
 	private static final Logger log = LoggerFactory.getLogger(McpServerController.class);
 
@@ -85,8 +99,8 @@ public class McpServerController {
 	private static final String SERVER_INSTRUCTIONS = """
 			Anti-DoS Collector Forensic MCP Server:
 			1. Start by calling `get_collector_overview` or `get_forensic_reference(topic="environment")` (or reading `antidos://runtime/environment`) to inspect the active SQL dialect (SQLITE vs POSTGRESQL), operational mode (VIEWER/OPERATOR/FULL), monitored Valves, and dataset timestamp horizon. When inspecting an offline historical snapshot, anchor time windows to `recommendedReferenceTime` rather than wall-clock `now`.
-			2. Prefer curated forensic tools (`run_advisor_diagnostics`, `diagnose_block`, `query_subnet_rollups`, `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`) for fast, domain-accurate answers.
-			3. Before running custom SQL via `execute_forensic_sql`, inspect `get_forensic_reference(topic="schema", table=...)` or `antidos://schema/catalog` and `antidos://docs/forensics/toc`. Never full-scan `client_events` without narrow time bounds, never use SQL `LIKE` on IP columns, and always check `authenticated_requests` and `returning_requests` before concluding traffic is malicious.
+			2. Prefer curated forensic tools (`run_advisor_diagnostics`, `diagnose_block`, `compare_traffic_windows`, `query_subnet_rollups`, `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`) for fast, domain-accurate answers.
+			3. Before running custom SQL via `execute_forensic_sql`, inspect `get_forensic_reference(topic="schema", table=...)` or `get_forensic_reference(topic="sql_predicates", cidr=...)` (or `antidos://schema/catalog` and `antidos://docs/forensics/toc`). Never full-scan `client_events` without narrow time bounds, never use SQL `LIKE` on IP columns, and always check `authenticated_requests` and `returning_requests` before concluding traffic is malicious.
 			""".trim();
 
 	private final CollectorProperties properties;
@@ -94,6 +108,7 @@ public class McpServerController {
 	private final CollectorKnowledgeProvider knowledgeProvider;
 	private final CollectorForensicTools forensicTools;
 	private final ObjectMapper objectMapper;
+	private final McpTelemetryService telemetryService;
 	private final ConcurrentHashMap<String, Instant> activeSessions = new ConcurrentHashMap<>();
 	private final ReentrantLock concurrencyLock = new ReentrantLock();
 	private final Condition slotAvailable = concurrencyLock.newCondition();
@@ -105,17 +120,32 @@ public class McpServerController {
 			CollectorKnowledgeProvider knowledgeProvider,
 			CollectorForensicTools forensicTools,
 			ObjectMapper objectMapper) {
+		this(properties, securityService, knowledgeProvider, forensicTools, objectMapper, null);
+	}
+
+	@Autowired
+	public McpServerController(
+			CollectorProperties properties,
+			CollectorSecurityService securityService,
+			CollectorKnowledgeProvider knowledgeProvider,
+			CollectorForensicTools forensicTools,
+			ObjectMapper objectMapper,
+			@Autowired(required = false) McpTelemetryService telemetryService) {
 		this.properties = properties;
 		this.securityService = securityService;
 		this.knowledgeProvider = knowledgeProvider;
 		this.forensicTools = forensicTools;
 		this.objectMapper = objectMapper;
+		this.telemetryService = telemetryService;
 	}
 
 	@PostMapping
 	public ResponseEntity<byte[]> handlePost(
 			HttpServletRequest request,
-			@RequestHeader(value = HEADER_SESSION_ID, required = false) String incomingSessionId) {
+			@RequestHeader(value = HEADER_SESSION_ID, required = false) String incomingSessionId,
+			@RequestHeader(value = HEADER_PROTOCOL_VERSION, required = false) String headerProtocolVersion,
+			@RequestHeader(value = HEADER_MCP_METHOD, required = false) String headerMcpMethod,
+			@RequestHeader(value = HEADER_MCP_NAME, required = false) String headerMcpName) {
 
 		byte[] rawBody;
 		try {
@@ -141,14 +171,38 @@ public class McpServerController {
 					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload."));
 		}
 
+		String trimmedHeaderVer = (headerProtocolVersion != null && !headerProtocolVersion.isBlank())
+				? headerProtocolVersion.trim()
+				: null;
+		String trimmedHeaderMethod = (headerMcpMethod != null && !headerMcpMethod.isBlank())
+				? headerMcpMethod.trim()
+				: null;
+		String trimmedHeaderName = (headerMcpName != null && !headerMcpName.isBlank())
+				? headerMcpName.trim()
+				: null;
+
+		Object topLevelId = (root.isObject() && root.has("id")) ? extractId(root.get("id")) : null;
+		if (trimmedHeaderVer != null && !SUPPORTED_PROTOCOL_VERSIONS.contains(trimmedHeaderVer)) {
+			return jsonResponse(HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
+					unsupportedProtocolVersionError(topLevelId, trimmedHeaderVer));
+		}
+
 		if (incomingSessionId != null && !incomingSessionId.isBlank()) {
 			touchSession(incomingSessionId.trim());
 		}
 
 		ResponseHeadersHolder headersHolder = new ResponseHeadersHolder(
 				incomingSessionId != null && !incomingSessionId.isBlank() ? incomingSessionId.trim() : null);
+		if (trimmedHeaderVer != null) {
+			headersHolder.protocolVersion = trimmedHeaderVer;
+		}
 
 		if (root.isArray()) {
+			if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
+				return jsonResponse(HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
+						jsonRpcError(null, ERR_INVALID_REQUEST,
+								"JSON-RPC batching is not supported in stateless MCP 2026-07-28."));
+			}
 			if (root.isEmpty()) {
 				return jsonResponse(HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
@@ -170,6 +224,11 @@ public class McpServerController {
 		}
 
 		if (root.isObject()) {
+			Optional<Map<String, Object>> headerError = validateTransportHeaders(
+					root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
+			if (headerError.isPresent()) {
+				return jsonResponse(HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
+			}
 			Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
 			if (singleResponse.isEmpty()) {
 				return acceptedEmptyResponse(headersHolder.sessionId, headersHolder.protocolVersion);
@@ -229,12 +288,17 @@ public class McpServerController {
 		String method = methodNode.asText().trim();
 		JsonNode paramsNode = msg.get("params");
 
+		if (telemetryService != null) {
+			telemetryService.recordRpcRequest(method, headersHolder.protocolVersion);
+		}
+
 		if (!hasId) {
 			return Optional.empty();
 		}
 
 		try {
 			Object result = switch (method) {
+				case "server/discover" -> handleServerDiscover(headersHolder);
 				case "initialize" -> handleInitialize(paramsNode, headersHolder);
 				case "ping" -> Map.of();
 				case "tools/list" -> handleToolsList();
@@ -259,32 +323,132 @@ public class McpServerController {
 		}
 	}
 
+	private Optional<Map<String, Object>> validateTransportHeaders(
+			JsonNode msg,
+			Object idValue,
+			String headerVer,
+			String headerMethod,
+			String headerName,
+			ResponseHeadersHolder headersHolder) {
+
+		String method = msg.has("method") && msg.get("method").isTextual()
+				? msg.get("method").asText().trim()
+				: null;
+		JsonNode paramsNode = msg.get("params");
+
+		String metaVer = null;
+		if (paramsNode != null && paramsNode.isObject()) {
+			JsonNode metaVerNode = paramsNode.path("_meta").path(META_PROTOCOL_VERSION);
+			if (metaVerNode.isTextual() && !metaVerNode.asText().isBlank()) {
+				metaVer = metaVerNode.asText().trim();
+			}
+		}
+
+		if (headerVer != null && metaVer != null && !headerVer.equals(metaVer)) {
+			return Optional.of(jsonRpcError(idValue, ERR_HEADER_MISMATCH,
+					"HeaderMismatchError: MCP-Protocol-Version header '" + headerVer
+							+ "' does not match params._meta protocolVersion '" + metaVer + "'."));
+		}
+
+		String effectiveVer = headerVer != null ? headerVer : metaVer;
+		if (effectiveVer != null && !"initialize".equals(method) && !SUPPORTED_PROTOCOL_VERSIONS.contains(effectiveVer)) {
+			headersHolder.protocolVersion = PROTOCOL_2026_07_28;
+			return Optional.of(unsupportedProtocolVersionError(idValue, effectiveVer));
+		}
+		if (effectiveVer != null && SUPPORTED_PROTOCOL_VERSIONS.contains(effectiveVer)) {
+			headersHolder.protocolVersion = effectiveVer;
+		}
+		if (PROTOCOL_2026_07_28.equals(effectiveVer) || "server/discover".equals(method)) {
+			headersHolder.sessionId = null;
+		}
+
+		if (headerMethod != null && method != null && !headerMethod.equals(method)) {
+			return Optional.of(jsonRpcError(idValue, ERR_HEADER_MISMATCH,
+					"HeaderMismatchError: Mcp-Method header '" + headerMethod
+							+ "' does not match JSON-RPC method '" + method + "'."));
+		}
+
+		String expectedTargetName = null;
+		if (paramsNode != null && paramsNode.isObject()) {
+			if ("tools/call".equals(method) || "prompts/get".equals(method)) {
+				JsonNode n = paramsNode.get("name");
+				expectedTargetName = (n != null && n.isTextual()) ? n.asText().trim() : null;
+			} else if ("resources/read".equals(method)) {
+				JsonNode u = paramsNode.get("uri");
+				expectedTargetName = (u != null && u.isTextual()) ? u.asText().trim() : null;
+			}
+		}
+
+		if (headerName != null) {
+			if (expectedTargetName == null || !headerName.equals(expectedTargetName)) {
+				return Optional.of(jsonRpcError(idValue, ERR_HEADER_MISMATCH,
+						"HeaderMismatchError: Mcp-Name header '" + headerName
+								+ "' does not match target name in params."));
+			}
+		} else if (headerMethod != null && "tools/call".equals(method)) {
+			return Optional.of(jsonRpcError(idValue, ERR_HEADER_MISMATCH,
+					"HeaderMismatchError: Mcp-Name header is required when Mcp-Method is 'tools/call'."));
+		}
+
+		return Optional.empty();
+	}
+
+	private Map<String, Object> handleServerDiscover(ResponseHeadersHolder headersHolder) {
+		if (headersHolder.protocolVersion == null
+				|| !SUPPORTED_PROTOCOL_VERSIONS.contains(headersHolder.protocolVersion)) {
+			headersHolder.protocolVersion = PROTOCOL_2026_07_28;
+		}
+		headersHolder.sessionId = null;
+
+		Map<String, Object> serverInfo = Map.of(
+				"name", "anti-dos-collector",
+				"version", "2.1.0"
+		);
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("resultType", "complete");
+		result.put("protocolVersion", headersHolder.protocolVersion);
+		result.put("supportedVersions", SUPPORTED_PROTOCOL_VERSIONS);
+		result.put("capabilities", buildServerCapabilities());
+		result.put("serverInfo", serverInfo);
+		result.put("_meta", Map.of(META_SERVER_INFO, serverInfo));
+		result.put("instructions", SERVER_INSTRUCTIONS);
+		result.put("ttlMs", 300_000);
+		result.put("cacheScope", "private");
+		return result;
+	}
+
 	private Map<String, Object> handleInitialize(JsonNode params, ResponseHeadersHolder headersHolder) {
 		String requestedVersion = params != null && params.hasNonNull("protocolVersion")
 				? params.get("protocolVersion").asText().trim()
-				: DEFAULT_PROTOCOL_VERSION;
+				: "2025-11-25";
 		String negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.contains(requestedVersion)
 				? requestedVersion
-				: DEFAULT_PROTOCOL_VERSION;
+				: "2025-11-25";
 
-		String newSessionId = createSession();
-		headersHolder.sessionId = newSessionId;
+		if (PROTOCOL_2026_07_28.equals(negotiatedVersion)) {
+			headersHolder.sessionId = null;
+		} else {
+			headersHolder.sessionId = createSession();
+		}
 		headersHolder.protocolVersion = negotiatedVersion;
-
-		Map<String, Object> capabilities = new LinkedHashMap<>();
-		capabilities.put("tools", Map.of("listChanged", false));
-		capabilities.put("resources", Map.of("subscribe", false, "listChanged", false));
-		capabilities.put("prompts", Map.of("listChanged", false));
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("protocolVersion", negotiatedVersion);
-		result.put("capabilities", capabilities);
+		result.put("capabilities", buildServerCapabilities());
 		result.put("serverInfo", Map.of(
 				"name", "anti-dos-collector",
 				"version", "2.1.0"
 		));
 		result.put("instructions", SERVER_INSTRUCTIONS);
 		return result;
+	}
+
+	private static Map<String, Object> buildServerCapabilities() {
+		Map<String, Object> capabilities = new LinkedHashMap<>();
+		capabilities.put("tools", Map.of("listChanged", false));
+		capabilities.put("resources", Map.of("subscribe", false, "listChanged", false));
+		capabilities.put("prompts", Map.of("listChanged", false));
+		return capabilities;
 	}
 
 	private Map<String, Object> handleToolsList() {
@@ -342,10 +506,17 @@ public class McpServerController {
 		try {
 			forensicTools.validateToolArguments(spec, args);
 		} catch (IllegalArgumentException ex) {
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(toolName, 0L, true, false);
+			}
 			return toolTextResult("Error: " + ex.getMessage(), true);
 		}
 
 		if (!tryAcquireConcurrencySlot()) {
+			if (telemetryService != null) {
+				telemetryService.recordBusyRejection();
+				telemetryService.recordToolExecution(toolName, 0L, true, false);
+			}
 			return toolTextResult(
 					"Server busy: maximum concurrent MCP requests ("
 							+ properties.getMcp().getMaxConcurrentRequests()
@@ -353,17 +524,37 @@ public class McpServerController {
 					true);
 		}
 
+		long startNanos = System.nanoTime();
 		try {
 			Object output = spec.handler().apply(args);
 			String jsonText = objectMapper.writeValueAsString(output);
-			return toolTextResult(jsonText, false);
+			Object structured = objectMapper.readValue(jsonText, Object.class);
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(
+						toolName, (System.nanoTime() - startNanos) / 1_000_000L, false, false);
+			}
+			return toolSuccessResult(jsonText, structured);
 		} catch (IllegalArgumentException | IllegalStateException ex) {
-			return toolTextResult("Error: " + sanitizeErrorMessage(ex.getMessage()), true);
+			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+			String msg = sanitizeErrorMessage(ex.getMessage());
+			boolean timedOut = msg.toLowerCase(java.util.Locale.ROOT).contains("timed out");
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(toolName, elapsedMs, true, timedOut);
+			}
+			return toolTextResult("Error: " + msg, true);
 		} catch (DataAccessException ex) {
+			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(toolName, elapsedMs, true, false);
+			}
 			Throwable cause = ex.getMostSpecificCause();
 			String detail = cause != null ? cause.getMessage() : ex.getMessage();
 			return toolTextResult("Database query error: " + sanitizeErrorMessage(detail), true);
 		} catch (Exception ex) {
+			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(toolName, elapsedMs, true, false);
+			}
 			log.warn("Unexpected MCP tool execution error on '{}': {}", toolName, ex.getMessage(), ex);
 			return toolTextResult("Unexpected tool execution error.", true);
 		} finally {
@@ -470,6 +661,19 @@ public class McpServerController {
 		}
 	}
 
+	private static Map<String, Object> toolSuccessResult(String text, Object structuredContent) {
+		Map<String, Object> result = new LinkedHashMap<>();
+		result.put("content", List.of(Map.of(
+				"type", "text",
+				"text", text
+		)));
+		if (structuredContent != null) {
+			result.put("structuredContent", structuredContent);
+		}
+		result.put("isError", false);
+		return result;
+	}
+
 	private static Map<String, Object> toolTextResult(String text, boolean isError) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("content", List.of(Map.of(
@@ -478,6 +682,23 @@ public class McpServerController {
 		)));
 		result.put("isError", isError);
 		return result;
+	}
+
+	private static Map<String, Object> unsupportedProtocolVersionError(Object id, String requestedVersion) {
+		Map<String, Object> err = new LinkedHashMap<>();
+		err.put("code", ERR_UNSUPPORTED_PROTOCOL_VERSION);
+		err.put("message", "UnsupportedProtocolVersionError: Unsupported MCP protocol version '"
+				+ requestedVersion + "'. Supported versions: " + String.join(", ", SUPPORTED_PROTOCOL_VERSIONS));
+		err.put("data", Map.of(
+				"requested", requestedVersion,
+				"supported", SUPPORTED_PROTOCOL_VERSIONS,
+				"supportedVersions", SUPPORTED_PROTOCOL_VERSIONS
+		));
+		Map<String, Object> resp = new LinkedHashMap<>();
+		resp.put("jsonrpc", "2.0");
+		resp.put("id", id);
+		resp.put("error", err);
+		return resp;
 	}
 
 	private static Map<String, Object> jsonRpcSuccess(Object id, Object result) {

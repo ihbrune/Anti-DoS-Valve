@@ -100,6 +100,9 @@ class McpServerIntegrationTest {
 	@Autowired
 	private CollectorForensicTools forensicTools;
 
+	@Autowired
+	private McpTelemetryService telemetryService;
+
 	@BeforeEach
 	void resetState() {
 		properties.setMode(CollectorMode.FULL);
@@ -114,6 +117,7 @@ class McpServerIntegrationTest {
 		properties.getMcp().setMaxConcurrentRequests(2);
 		securityService.clearAllFailures();
 		knowledgeProvider.invalidateCacheForTest();
+		telemetryService.reset();
 
 		jdbcTemplate.update("DELETE FROM client_events");
 		jdbcTemplate.update("DELETE FROM client_subnet_rollups");
@@ -640,7 +644,8 @@ class McpServerIntegrationTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/list\",\"params\":{}}"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.tools.length()").value(6))
+				.andExpect(jsonPath("$.result.tools.length()").value(7))
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("compare_traffic_windows")))
 				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("analyze_endpoints"))));
 
 		mockMvc.perform(post("/mcp")
@@ -662,5 +667,220 @@ class McpServerIntegrationTest {
 		assertFalse(guideText.contains("iCloud"));
 		assertFalse(guideText.contains("FUER-EXTERNE"));
 		assertFalse(guideText.contains("ContentSecurityPolicyLoggingReporter"));
+	}
+
+	@Test
+	void supportsMcp20260728StatelessDiscoverStructuredContentAndHeaderValidation() throws Exception {
+		// 1. server/discover is stateless (no Mcp-Session-Id) and advertises 2026-07-28 + 2025-11-25
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "server/discover")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "jsonrpc": "2.0",
+								  "id": "disc-1",
+								  "method": "server/discover",
+								  "params": {
+								    "_meta": {
+								      "io.modelcontextprotocol/protocolVersion": "2026-07-28"
+								    }
+								  }
+								}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(header().doesNotExist(McpServerController.HEADER_SESSION_ID))
+				.andExpect(header().string(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28"))
+				.andExpect(jsonPath("$.result.resultType").value("complete"))
+				.andExpect(jsonPath("$.result.supportedVersions", hasItem("2026-07-28")))
+				.andExpect(jsonPath("$.result.supportedVersions", hasItem("2025-11-25")))
+				.andExpect(jsonPath("$.result._meta['io.modelcontextprotocol/serverInfo'].name").value("anti-dos-collector"));
+
+		// 2. Stateless tools/call without initialize/session returns structuredContent
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
+						.header(McpServerController.HEADER_MCP_NAME, "get_collector_overview")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "jsonrpc": "2.0",
+								  "id": "stateless-call-1",
+								  "method": "tools/call",
+								  "params": {
+								    "name": "get_collector_overview",
+								    "arguments": {"hours": 24},
+								    "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}
+								  }
+								}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(header().doesNotExist(McpServerController.HEADER_SESSION_ID))
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics").exists());
+
+		// 3. HeaderMismatchError (-32020) checks
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/list")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value(-32020));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
+						.header(McpServerController.HEADER_MCP_NAME, "wrong_tool")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{}}}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value(-32020));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{}}}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value(-32020));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2026-07-28")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"ping\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"2025-11-25\"}}}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value(-32020));
+
+		// 4. UnsupportedProtocolVersionError (-32022)
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_PROTOCOL_VERSION, "2099-01-01")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"}"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.code").value(-32022))
+				.andExpect(jsonPath("$.error.data.supported", hasItem("2026-07-28")));
+	}
+
+	@Test
+	void supportsCidrAndTimeSqlPredicatesAndCompareTrafficWindows() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		Instant fiveHoursAgo = now.minus(5, ChronoUnit.HOURS);
+		Instant twentyMinAgo = now.minus(20, ChronoUnit.MINUTES);
+
+		subnetRollupRepository.batchUpsert(List.of(
+				new ClientSubnetRollup(
+						0L, fiveHoursAgo.minus(1, ChronoUnit.HOURS), fiveHoursAgo, 60,
+						"edge-node-01", "Public-Web-Valve", "198.51.100.0/24",
+						200L, 200L, 0L, 0L, 5, 2, 20, 60, 4,
+						64512L, "Baseline Example Net", "DE", ClientType.RESIDENTIAL,
+						fiveHoursAgo, 100L, 200L, 80L, 200L, 0L
+				),
+				new ClientSubnetRollup(
+						0L, twentyMinAgo.minus(10, ChronoUnit.MINUTES), twentyMinAgo, 60,
+						"edge-node-01", "Public-Web-Valve", "203.0.113.0/24",
+						2400L, 2100L, 300L, 0L, 30, 1, 50, 150, 6,
+						64515L, "Surge Example Hosting", "DE", ClientType.DATACENTER,
+						twentyMinAgo, 0L, 2400L, 0L, 2400L, 0L
+				)
+		));
+		knowledgeProvider.invalidateCacheForTest();
+
+		// 1. IPv4 CIDR + time predicate generator produces copyable SQLite epoch-ms & uint32 query
+		MvcResult predRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "jsonrpc": "2.0",
+								  "id": 50,
+								  "method": "tools/call",
+								  "params": {
+								    "name": "get_forensic_reference",
+								    "arguments": {
+								      "topic": "sql_predicates",
+								      "cidr": "203.0.113.0/24",
+								      "hours": 2
+								    }
+								  }
+								}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.clientEventsIpWhere", containsString("3405803776")))
+				.andExpect(jsonPath("$.result.structuredContent.clientEventsIpWhere", containsString("3405804031")))
+				.andExpect(jsonPath("$.result.structuredContent.subnetRollupsIpWhere").value("subnet_group = '203.0.113.0/24'"))
+				.andReturn();
+
+		String generatedSql = objectMapper.readTree(predRes.getResponse().getContentAsString())
+				.path("result").path("structuredContent").path("exampleSubnetRollupsQuery").asText();
+		assertFalse(generatedSql.isBlank());
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0",
+								"id", 51,
+								"method", "tools/call",
+								"params", Map.of(
+										"name", "execute_forensic_sql",
+										"arguments", Map.of("sql", generatedSql)
+								)
+						))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.rowCount").value(1))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("203.0.113.0/24")));
+
+		// 2. IPv6 CIDR predicate generation
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":52,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"sql_predicates","cidr":"2001:db8:abcd:12::/64"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.clientEventsIpWhere", containsString("20010db8abcd0012")));
+
+		// 3. compare_traffic_windows highlights 203.0.113.0/24 as NEW_IN_RECENT surge
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":53,"method":"tools/call","params":{"name":"compare_traffic_windows","arguments":{"recentHours":1,"baselineHours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.topSurgingSubnets[0].subnetGroup").value("203.0.113.0/24"))
+				.andExpect(jsonPath("$.result.structuredContent.topSurgingSubnets[0].changeType").value("NEW_IN_RECENT"));
+	}
+
+	@Test
+	void recordsMcpTelemetryAndRendersOnSystemStatusPage() throws Exception {
+		telemetryService.reset();
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":60,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{\"hours\":24}}}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":61,\"method\":\"tools/call\",\"params\":{\"name\":\"execute_forensic_sql\",\"arguments\":{\"sql\":\"SELECT COUNT(*) AS cnt FROM client_subnet_rollups\"}}}"))
+				.andExpect(status().isOk());
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":62,\"method\":\"tools/call\",\"params\":{\"name\":\"execute_forensic_sql\",\"arguments\":{\"sql\":\"DROP TABLE client_events\"}}}"))
+				.andExpect(status().isOk());
+
+		McpTelemetryService.McpTelemetrySnapshot snap = telemetryService.snapshot();
+		assertEquals(3L, snap.totalToolCalls());
+		assertEquals(1L, snap.curatedToolCalls());
+		assertEquals(2L, snap.sqlToolCalls());
+		assertEquals(1L, snap.rejectedOrErrorCalls());
+		assertEquals(2, snap.recentSqlQueries().size());
+
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(content().string(containsString("Model Context Protocol (MCP)")))
+				.andExpect(content().string(containsString("SQL Fallback Share")))
+				.andExpect(content().string(containsString("execute_forensic_sql")))
+				.andExpect(content().string(containsString("DROP TABLE client_events")));
 	}
 }

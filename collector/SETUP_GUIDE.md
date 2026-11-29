@@ -949,7 +949,7 @@ When authenticated as `AI_AGENT`:
 
 ## Model Context Protocol (MCP) Forensic Interface (`/mcp`)
 
-The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)** Streamable HTTP endpoint at `/mcp` (supporting protocol revisions `2024-11-05`, `2025-03-26`, and `2025-06-18`) so external AI assistants, IDE agents, and local LLM toolchains can inspect fleet telemetry, run expert diagnostics, and query the embedded forensics runbook directly.
+The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)** Streamable HTTP endpoint at `/mcp` supporting both the stateless **`2026-07-28`** protocol core (`server/discover`, `Mcp-Method`/`Mcp-Name` transport header verification, `structuredContent`) and legacy session-based revisions (`2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`) so external AI assistants, IDE agents, and local LLM toolchains can inspect fleet telemetry, run expert diagnostics, and query the embedded forensics runbook directly.
 
 ### 1. Local Offline Analysis (`VIEWER` Mode) vs. Networked Access
 * **Local `VIEWER` Snapshot Analysis (Zero-Config Loopback):**
@@ -975,8 +975,13 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 | `mcp.sql-max-result-bytes` | `COLLECTOR_MCP_SQL_MAX_RESULT_BYTES` | `1048576` | Result byte budget and SQLite `SQLITE_LIMIT_LENGTH` cap (`65536..16777216`). |
 | `mcp.max-concurrent-requests` | `COLLECTOR_MCP_MAX_CONCURRENT_REQUESTS` | `2` | Maximum concurrent MCP tool/resource executions (`1..16`). |
 | `mcp.tool-profile` | `COLLECTOR_MCP_TOOL_PROFILE` | `full` | Tool advertisement profile (`full` or `compact` for small-context local LLMs). |
+| `mcp.datasource.isolated-pool-enabled` | `COLLECTOR_MCP_DATASOURCE_ISOLATED_POOL_ENABLED` | `true` | Uses a dedicated read-only pool (`SQLite OPEN_READONLY` or PostgreSQL `READ ONLY` session) isolated from Collector ingestion. |
+| `mcp.datasource.url` | `COLLECTOR_MCP_DATASOURCE_URL` | *(primary URL)* | Optional dedicated JDBC URL (for example a PostgreSQL read-replica) for MCP forensic SQL queries. |
+| `mcp.datasource.username` | `COLLECTOR_MCP_DATASOURCE_USERNAME` | *(primary user)* | Optional dedicated read-only PostgreSQL role (e.g. `antidos_readonly` with `SELECT`-only grants, reusable for `VIEWER` instances). |
+| `mcp.datasource.password` | `COLLECTOR_MCP_DATASOURCE_PASSWORD` | *(primary pass)* | Password for the optional dedicated MCP read-only database user. |
+| `mcp.datasource.max-pool-size` | `COLLECTOR_MCP_DATASOURCE_MAX_POOL_SIZE` | `2` | Maximum connections in the isolated MCP forensic SQL pool (`1..8`). |
 
-### 3. Exposed MCP Capabilities (Phase 1: Read-Only Forensics)
+### 3. Exposed MCP Capabilities & Observability
 * **Resources & Templates (`resources/list`, `resources/templates/list`, `resources/read`):**
   * `antidos://runtime/environment`: Active Collector mode, SQL dialect (`SQLITE` / `POSTGRESQL`), dialect-specific time-filter examples, dataset timestamp horizon (`recommendedReferenceTime` for offline snapshots), monitored Valve configurations, and retention settings.
   * `antidos://schema/catalog`: Relational table reference, IPv4 integer / IPv6 upper-64-bit hex storage rules, and live row counts per Collector table.
@@ -985,8 +990,10 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 * **Investigation Prompts (`prompts/list`, `prompts/get`):**
   * `overview_triage`, `investigate_false_positives`, `hunt_stealth_botnets`, and `diagnose_client_issue` (for example, diagnosing `203.0.113.42` on `/portal/course/catalog` or `/api/v1/search`).
 * **Curated Read-Only Tools (`tools/list`, `tools/call`):**
-  * `get_collector_overview`, `run_advisor_diagnostics`, `diagnose_block` (exposing the 6-stage `BlockDiagnosisService` for IP/CIDR `198.51.100.0/24` / `203.0.113.42`, User-Agent, and application paths), `query_subnet_rollups` (filterable by ASN e.g. `64512`), `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`, and `get_forensic_reference` (tool-based schema/runbook lookup for clients without MCP resource support).
+  * `get_collector_overview`, `run_advisor_diagnostics`, `diagnose_block` (exposing the 6-stage `BlockDiagnosisService` for IP/CIDR `198.51.100.0/24` / `203.0.113.42`, User-Agent, and application paths), `compare_traffic_windows` (compares recent incident hourly rates against the preceding baseline window), `query_subnet_rollups` (filterable by ASN e.g. `64512`), `query_subnet_profiles`, `analyze_endpoints`, `analyze_user_agents`, `list_network_notes_and_reports`, `preflight_mitigation_check`, and `get_forensic_reference` (supports `environment`, `schema`, `runbook_toc`, `runbook_section`, `annotations`, and `sql_predicates` to generate copyable integer/hex IP and dialect-aware timestamp `WHERE` clauses for `cidr`).
   * **Snapshot Time-Anchoring:** When `referenceTime` is omitted on a copied historical snapshot whose latest telemetry is older than 2 hours, all time-windowed forensic tools automatically anchor their lookback window to the snapshot's latest timestamp instead of wall-clock `now`.
+* **System Status Telemetry (`/system`):**
+  * Displays per-tool invocation counts, average/max latencies, SQL fallback percentage (highlighting when agents rely heavily on ad-hoc SQL), isolated pool status, and the last 25 forensic SQL executions.
 * **Guarded Read-Only SQL Sandbox (`execute_forensic_sql`):**
   * Accepts only a single `SELECT`, `WITH`, or `EXPLAIN` (`SELECT`/`WITH`, without `ANALYZE`) statement, rejects semicolon chaining, dollar-quoting, escape-strings, bracketed identifiers, side-effect functions (`setval`, `pg_advisory_lock`, `set_config`, `zeroblob`, etc.), and mutating/administrative keywords (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, `CREATE`, `ATTACH`, `VACUUM`, `PRAGMA`, `INTO`, etc.), and executes on a read-only database session (`PRAGMA query_only = ON` + `SQLITE_LIMIT_LENGTH` on SQLite, `setAutoCommit(false)` + `SET TRANSACTION READ ONLY` + `rollback()` on PostgreSQL) with active watchdog cancellation, byte budget, and row/cell bounds.
 

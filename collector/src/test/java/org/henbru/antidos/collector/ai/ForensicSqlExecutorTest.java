@@ -238,6 +238,7 @@ class ForensicSqlExecutorTest {
 			CollectorProperties p = new CollectorProperties();
 			p.setMode(CollectorMode.FULL);
 			p.getMcp().setSqlQueryTimeoutSeconds(1);
+			p.getMcp().getDatasource().setIsolatedPoolEnabled(false);
 			ForensicSqlExecutor pooledExec = new ForensicSqlExecutor(hikari, p);
 			try {
 				ForensicSqlExecutor.SqlQueryResult ok = pooledExec.executeQuery("SELECT COUNT(*) AS cnt FROM test_events", 5);
@@ -253,6 +254,38 @@ class ForensicSqlExecutorTest {
 				}
 			} finally {
 				pooledExec.shutdownWatchdog();
+			}
+		}
+	}
+
+	@Test
+	void usesIsolatedSqliteOpenReadOnlyPoolWhenBackedByHikariDataSource() throws Exception {
+		HikariConfig cfg = new HikariConfig();
+		cfg.setJdbcUrl("jdbc:sqlite:" + tempDir.resolve("hikari-isolated-test.db").toAbsolutePath());
+		cfg.setMaximumPoolSize(2);
+		try (HikariDataSource hikari = new HikariDataSource(cfg)) {
+			try (Connection c = hikari.getConnection(); Statement st = c.createStatement()) {
+				st.execute("CREATE TABLE test_events (id INTEGER PRIMARY KEY, uri TEXT, asn INTEGER)");
+				st.execute("INSERT INTO test_events (id, uri, asn) VALUES (1, '/isolated', 64512)");
+			}
+
+			CollectorProperties p = new CollectorProperties();
+			p.setMode(CollectorMode.FULL);
+			ForensicSqlExecutor isolatedExec = new ForensicSqlExecutor(hikari, p);
+			try {
+				ForensicSqlExecutor.SqlQueryResult ok = isolatedExec.executeQuery("SELECT COUNT(*) AS cnt FROM test_events", 5);
+				assertEquals(1, ((Number) ok.rows().get(0).get("cnt")).intValue());
+
+				ForensicSqlExecutor.PoolDiagnostics diag = isolatedExec.getPoolDiagnostics();
+				assertTrue(diag.isolatedPoolEnabled());
+				assertTrue(diag.isolatedPoolActive());
+				assertEquals("SQLITE_OPEN_READONLY", diag.poolMode());
+				assertEquals(2, diag.maxPoolSize());
+
+				assertThrows(IllegalArgumentException.class,
+						() -> isolatedExec.executeValidatedQuery("DELETE FROM test_events", 5));
+			} finally {
+				isolatedExec.shutdownWatchdog();
 			}
 		}
 	}

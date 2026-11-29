@@ -1,11 +1,14 @@
 package org.henbru.antidos.collector.web;
 
 import org.henbru.antidos.collector.aggregation.RollupAggregationService;
+import org.henbru.antidos.collector.ai.ForensicSqlExecutor;
+import org.henbru.antidos.collector.ai.McpTelemetryService;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.enrichment.EntityResolver;
 import org.henbru.antidos.collector.poller.CollectorScheduler;
 import org.henbru.antidos.collector.system.SystemStatusDto;
 import org.henbru.antidos.collector.system.SystemStatusService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
@@ -30,20 +33,27 @@ public class SystemController {
 	private final EntityResolver entityResolver;
 	private final org.henbru.antidos.collector.system.DatabaseMaintenanceService databaseMaintenanceService;
 	private final CollectorProperties properties;
+	private final McpTelemetryService mcpTelemetryService;
+	private final ForensicSqlExecutor forensicSqlExecutor;
 
+	@Autowired
 	public SystemController(
 			SystemStatusService systemStatusService,
 			CollectorScheduler collectorScheduler,
 			RollupAggregationService rollupAggregationService,
 			EntityResolver entityResolver,
-			@org.springframework.beans.factory.annotation.Autowired(required = false) org.henbru.antidos.collector.system.DatabaseMaintenanceService databaseMaintenanceService,
-			CollectorProperties properties) {
+			@Autowired(required = false) org.henbru.antidos.collector.system.DatabaseMaintenanceService databaseMaintenanceService,
+			CollectorProperties properties,
+			@Autowired(required = false) McpTelemetryService mcpTelemetryService,
+			@Autowired(required = false) ForensicSqlExecutor forensicSqlExecutor) {
 		this.systemStatusService = systemStatusService;
 		this.collectorScheduler = collectorScheduler;
 		this.rollupAggregationService = rollupAggregationService;
 		this.entityResolver = entityResolver;
 		this.databaseMaintenanceService = databaseMaintenanceService;
 		this.properties = properties;
+		this.mcpTelemetryService = mcpTelemetryService;
+		this.forensicSqlExecutor = forensicSqlExecutor;
 	}
 
 	@ModelAttribute("demoMode")
@@ -154,5 +164,9 @@ public class SystemController {
 	private void populateModel(Model model) {
 		SystemStatusDto status = systemStatusService.getSystemStatus();
 		model.addAttribute("status", status);
+		model.addAttribute("mcpConfig", properties.getMcp());
+		model.addAttribute("mcpSqlEffective", properties.isMcpSqlToolEffectivelyEnabled());
+		model.addAttribute("mcpTelemetry", mcpTelemetryService != null ? mcpTelemetryService.snapshot() : null);
+		model.addAttribute("mcpPool", forensicSqlExecutor != null ? forensicSqlExecutor.getPoolDiagnostics() : null);
 	}
 }
