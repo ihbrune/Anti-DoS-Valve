@@ -11,6 +11,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -23,6 +26,8 @@ import org.springframework.stereotype.Repository;
  */
 @Repository
 public class ServerResourceRollupRepository {
+
+	private static final Logger log = LoggerFactory.getLogger(ServerResourceRollupRepository.class);
 
 	private final JdbcTemplate jdbcTemplate;
 
@@ -329,7 +334,15 @@ public class ServerResourceRollupRepository {
 			params.addAll(servers);
 		}
 		sql.append("ORDER BY bucket_start ASC, server_id ASC");
-		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), ROW_MAPPER, params.toArray());
+		try {
+			return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), ROW_MAPPER, params.toArray());
+		} catch (DataAccessException e) {
+			if (isMissingTableError(e)) {
+				log.debug("Table server_resource_rollups not present (pre-V44 snapshot): {}", e.getMessage());
+				return List.of();
+			}
+			throw e;
+		}
 	}
 
 	public Optional<Instant> findLatestBucketStart(List<String> servers) {
@@ -340,24 +353,64 @@ public class ServerResourceRollupRepository {
 			sql.append("AND server_id IN (").append(placeholders).append(") ");
 			params.addAll(servers);
 		}
-		Timestamp ts = jdbcTemplate.query(Objects.requireNonNull(sql.toString()),
-				rs -> rs.next() ? rs.getTimestamp(1) : null, params.toArray());
-		return ts != null ? Optional.of(ts.toInstant()) : Optional.empty();
+		try {
+			Timestamp ts = jdbcTemplate.query(Objects.requireNonNull(sql.toString()),
+					rs -> rs.next() ? rs.getTimestamp(1) : null, params.toArray());
+			return ts != null ? Optional.of(ts.toInstant()) : Optional.empty();
+		} catch (DataAccessException e) {
+			if (isMissingTableError(e)) {
+				log.debug("Table server_resource_rollups not present (pre-V44 snapshot): {}", e.getMessage());
+				return Optional.empty();
+			}
+			throw e;
+		}
 	}
 
 	public int deleteOlderThan(Instant cutoff) {
 		if (cutoff == null) {
 			return 0;
 		}
-		return StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.deleteOlderThan",
-				() -> jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE bucket_start < ?", Timestamp.from(cutoff)));
+		try {
+			return StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.deleteOlderThan",
+					() -> jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE bucket_start < ?", Timestamp.from(cutoff)));
+		} catch (DataAccessException e) {
+			if (isMissingTableError(e)) {
+				log.debug("Table server_resource_rollups not present (pre-V44 snapshot): {}", e.getMessage());
+				return 0;
+			}
+			throw e;
+		}
 	}
 
 	public int deleteByServerId(String serverId) {
 		if (serverId == null || serverId.isBlank()) {
 			return 0;
 		}
-		return StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.deleteByServerId",
-				() -> jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", serverId));
+		try {
+			return StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.deleteByServerId",
+					() -> jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", serverId));
+		} catch (DataAccessException e) {
+			if (isMissingTableError(e)) {
+				log.debug("Table server_resource_rollups not present (pre-V44 snapshot): {}", e.getMessage());
+				return 0;
+			}
+			throw e;
+		}
+	}
+
+	private static boolean isMissingTableError(Throwable t) {
+		Throwable cur = t;
+		while (cur != null) {
+			String msg = cur.getMessage();
+			if (msg != null) {
+				String lower = msg.toLowerCase(java.util.Locale.ROOT);
+				if (lower.contains("no such table")
+						|| (lower.contains("server_resource_rollups") && lower.contains("does not exist"))) {
+					return true;
+				}
+			}
+			cur = cur.getCause();
+		}
+		return false;
 	}
 }

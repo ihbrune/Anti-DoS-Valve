@@ -282,7 +282,7 @@ public class AnalyticsService {
 		boolean isAdvisor = needAll || "advisor".equalsIgnoreCase(tab);
 		boolean isUserAgents = needAll || "useragents".equalsIgnoreCase(tab);
 		boolean isEndpoints = needAll || "endpoints".equalsIgnoreCase(tab);
-		boolean isResources = needAll || "charts".equalsIgnoreCase(tab) || "resources".equalsIgnoreCase(tab);
+		boolean isResources = needAll || "resources".equalsIgnoreCase(tab);
 
 		// 1. Timeline Points (always required for KPI cards and timeline chart)
 		List<TimelinePoint> timeline = subnetRollupRepository.findTimeline(servers, valves, from, to);
@@ -472,7 +472,7 @@ public class AnalyticsService {
 
 		// 7. Server Resource Correlation (CPU, Heap Floor/Peak, Busy Threads, GC Overhead vs Traffic)
 		org.henbru.antidos.collector.model.ServerResourceCorrelationDto resourceCorrelation = (isResources && serverResourceService != null)
-				? serverResourceService.getCorrelation(safeHours, from, to, servers, valves, null) : null;
+				? serverResourceService.getCorrelation(safeHours, fromTime, toTime, servers, valves, null) : null;
 
 		return new AnalyticsDashboardDto(
 				from,

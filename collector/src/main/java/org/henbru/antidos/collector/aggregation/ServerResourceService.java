@@ -291,9 +291,9 @@ public class ServerResourceService {
 		if (to == null) {
 			to = Instant.now();
 			if (fromTime == null && properties != null && properties.isViewerMode()) {
-				Optional<Instant> latest = repository.findLatestBucketStart(servers);
-				if (latest.isPresent() && latest.get().isBefore(to.minus(1, ChronoUnit.HOURS))) {
-					to = latest.get().plus(baseBucketMin, ChronoUnit.MINUTES);
+				Instant latestDatasetTs = resolveViewerSnapshotHorizon(servers);
+				if (latestDatasetTs != null && latestDatasetTs.isBefore(to.minus(1, ChronoUnit.HOURS))) {
+					to = latestDatasetTs.plus(baseBucketMin, ChronoUnit.MINUTES);
 				}
 			}
 		}
@@ -309,6 +309,9 @@ public class ServerResourceService {
 					.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
 					.computeIfAbsent(r.serverId(), k -> new ServerBucketAcc())
 					.add(r);
+		}
+		if (rollups.isEmpty() && jdbcTemplate != null) {
+			loadFallbackFromPollEventLog(alignedFrom, alignedTo, stepMinutes, servers, resourceByBucketAndServer);
 		}
 
 		Map<Instant, TrafficBucketAcc> trafficByBucket = loadTrafficBuckets(alignedFrom, alignedTo, stepMinutes, servers, valves);
@@ -666,6 +669,102 @@ public class ServerResourceService {
 		}
 
 		return map;
+	}
+
+	private Instant resolveViewerSnapshotHorizon(List<String> servers) {
+		Instant maxTs = repository.findLatestBucketStart(servers).orElse(null);
+		maxTs = maxInstant(maxTs, queryMaxTimestamp("SELECT MAX(poll_time) FROM poll_event_log WHERE 1=1 ", servers));
+		maxTs = maxInstant(maxTs, queryMaxTimestamp("SELECT MAX(start_time) FROM slot_snapshots WHERE 1=1 ", servers));
+		return maxTs;
+	}
+
+	private Instant queryMaxTimestamp(String baseSql, List<String> servers) {
+		if (jdbcTemplate == null) {
+			return null;
+		}
+		try {
+			StringBuilder sql = new StringBuilder(baseSql);
+			List<Object> params = new ArrayList<>();
+			appendInFilter(sql, params, "server_id", servers);
+			Timestamp ts = jdbcTemplate.query(sql.toString(),
+					rs -> rs.next() ? rs.getTimestamp(1) : null, params.toArray());
+			return ts != null ? ts.toInstant() : null;
+		} catch (Exception ignored) {
+			return null;
+		}
+	}
+
+	private void loadFallbackFromPollEventLog(
+			Instant from,
+			Instant to,
+			int stepMinutes,
+			List<String> servers,
+			Map<Instant, Map<String, ServerBucketAcc>> resourceByBucketAndServer
+	) {
+		try {
+			StringBuilder sql = new StringBuilder(
+					"SELECT server_id, poll_time, response_time_ms, cpu_process, heap_used_percent, busy_threads, max_threads "
+					+ "FROM poll_event_log WHERE status != 'ERROR' AND poll_time >= ? AND poll_time < ? ");
+			List<Object> params = new ArrayList<>();
+			params.add(Timestamp.from(from));
+			params.add(Timestamp.from(to));
+			appendInFilter(sql, params, "server_id", servers);
+			sql.append("ORDER BY poll_time ASC");
+
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String serverId = rs.getString("server_id");
+				Timestamp pollTs = rs.getTimestamp("poll_time");
+				if (serverId == null || pollTs == null) {
+					return;
+				}
+				Instant pollTime = pollTs.toInstant();
+				Instant aligned = alignToBucket(pollTime, stepMinutes);
+
+				Double rawCpu = rs.getObject("cpu_process") instanceof Number n ? n.doubleValue() : null;
+				Double cpuPct = (rawCpu != null && !rawCpu.isNaN() && rawCpu >= 0.0) ? clampPct(rawCpu * 100.0) : null;
+				int cpuSamples = cpuPct != null ? 1 : 0;
+
+				Double rawHeap = rs.getObject("heap_used_percent") instanceof Number n ? n.doubleValue() : null;
+				Double heapPct = (rawHeap != null && !rawHeap.isNaN() && rawHeap >= 0.0) ? clampPct(rawHeap) : null;
+				int heapSamples = heapPct != null ? 1 : 0;
+
+				Integer busyThreads = rs.getObject("busy_threads") instanceof Number n ? n.intValue() : null;
+				Integer maxThreads = rs.getObject("max_threads") instanceof Number n ? n.intValue() : null;
+				int threadSamples = (busyThreads != null && busyThreads >= 0) ? 1 : 0;
+
+				Long latency = rs.getObject("response_time_ms") instanceof Number n && n.longValue() >= 0 ? n.longValue() : null;
+				int latencySamples = latency != null ? 1 : 0;
+
+				if (cpuSamples == 0 && heapSamples == 0 && threadSamples == 0 && latencySamples == 0) {
+					return;
+				}
+
+				ServerResourceRollup synthetic = new ServerResourceRollup(
+						null, aligned, stepMinutes, serverId, 1,
+						cpuSamples, cpuPct, cpuPct != null ? cpuPct : 0.0, cpuPct,
+						0, null, 0.0, null,
+						0, null, 0.0, null,
+						heapSamples, heapPct, heapPct != null ? heapPct : 0.0, heapPct,
+						null, null, null,
+						threadSamples, busyThreads, threadSamples > 0 ? busyThreads : 0L, busyThreads, maxThreads,
+						0L, 0L, 0L,
+						latencySamples, latency, latency != null ? latency : 0L, latency,
+						pollTime
+				);
+				resourceByBucketAndServer
+						.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
+						.computeIfAbsent(serverId, k -> new ServerBucketAcc())
+						.add(synthetic);
+			}, params.toArray());
+		} catch (Exception ignored) {
+			// Gracefully skip on pre-V37 snapshots lacking system metric columns in poll_event_log
+		}
+	}
+
+	private static Instant maxInstant(Instant a, Instant b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return a.isAfter(b) ? a : b;
 	}
 
 	private static void appendInFilter(StringBuilder sql, List<Object> params, String col, List<String> values) {

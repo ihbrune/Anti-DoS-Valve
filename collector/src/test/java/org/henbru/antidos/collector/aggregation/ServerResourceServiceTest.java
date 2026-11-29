@@ -49,6 +49,15 @@ class ServerResourceServiceTest {
 	private AdvisorService advisorService;
 
 	@Autowired
+	private AnalyticsService analyticsService;
+
+	@Autowired
+	private org.henbru.antidos.collector.config.CollectorProperties properties;
+
+	@Autowired
+	private org.henbru.antidos.collector.storage.PollEventLogRepository pollEventLogRepository;
+
+	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
 	@AfterEach
@@ -56,6 +65,7 @@ class ServerResourceServiceTest {
 		jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM slot_snapshots WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM client_events WHERE server_id = ?", TEST_SERVER);
+		jdbcTemplate.update("DELETE FROM poll_event_log WHERE server_id = ?", TEST_SERVER);
 	}
 
 	@Test
@@ -151,6 +161,49 @@ class ServerResourceServiceTest {
 				.toList();
 		assertFalse(pressureFindings.isEmpty(), "Expected RESOURCE_PRESSURE finding for strained unmitigated node");
 		assertTrue(pressureFindings.getFirst().title().contains(TEST_SERVER));
+	}
+
+	@Test
+	void testPreV44SnapshotViewerModeWithoutResourceRollupsTable() {
+		Instant yesterday = Instant.now().minus(18, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS);
+		pollEventLogRepository.insert(new org.henbru.antidos.collector.model.PollEventLog(
+				null, TEST_SERVER, "http://localhost:8080/antidos-status",
+				yesterday, "SUCCESS", 200, 35L, 1, 1, 10, 0, 0,
+				"Polled OK", null, 512L, 5, 0.42, 55.0, 36, 200));
+		slotSnapshotRepository.batchUpsert(List.of(
+				new SlotSnapshot(null, TEST_SERVER, "API-VALVE", 2001L, yesterday, yesterday.plusSeconds(60),
+						800L, 120, 0, 0, true, yesterday)
+		));
+
+		org.henbru.antidos.collector.config.CollectorMode prevMode = properties.getMode();
+		boolean renamed = false;
+		try {
+			jdbcTemplate.execute("ALTER TABLE server_resource_rollups RENAME TO server_resource_rollups_bak");
+			renamed = true;
+			properties.setMode(org.henbru.antidos.collector.config.CollectorMode.VIEWER);
+
+			// Index page uses tab="charts" -> must succeed without touching missing table
+			org.henbru.antidos.collector.model.AnalyticsDashboardDto chartsDto =
+					analyticsService.getDashboardAnalytics("charts", 24, List.of(TEST_SERVER), null);
+			assertNotNull(chartsDto);
+
+			// Server Load tab & /server/{id} must fall back seamlessly to poll_event_log & anchor horizon
+			org.henbru.antidos.collector.model.AnalyticsDashboardDto resDto =
+					analyticsService.getDashboardAnalytics("resources", 6, List.of(TEST_SERVER), null);
+			assertNotNull(resDto);
+			ServerResourceCorrelationDto corr = resDto.resourceCorrelation();
+			assertNotNull(corr);
+			assertTrue(corr.hasResourceTelemetry(), "Expected poll_event_log fallback telemetry");
+			assertEquals(42.0, corr.avgProcessCpuPct(), 0.01);
+			assertEquals(55.0, corr.minHeapFloorPct(), 0.01);
+			assertEquals(36, corr.peakBusyThreads());
+			assertEquals(800L, corr.totalRequests());
+		} finally {
+			properties.setMode(prevMode);
+			if (renamed) {
+				jdbcTemplate.execute("ALTER TABLE server_resource_rollups_bak RENAME TO server_resource_rollups");
+			}
+		}
 	}
 
 	private static ServerResourceRollup makeRollup(
