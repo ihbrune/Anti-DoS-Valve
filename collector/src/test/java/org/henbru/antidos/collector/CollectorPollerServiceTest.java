@@ -1296,6 +1296,25 @@ class CollectorPollerServiceTest {
 				List.of("GLOBAL-CAP-NODE"), List.of("GLOBAL_CAP_VALVE"), null, null, null, "CLIENT", 10);
 		assertTrue(offenders.stream().noneMatch(o -> o.clientKey().startsWith("GLOBAL:")));
 	}
+
+	@Test
+	void testPollEndpointAdvancesSystemWindowCursor() throws Exception {
+		EndpointConfig endpoint = new EndpointConfig("CURSOR-NODE", "http://cursor-host:8080/antidos-status", null, false, true);
+		long w1End = 1_795_949_000_000L;
+		var win1 = new org.henbru.antidos.collector.model.SystemWindowDto(
+				w1End - 29_000L, w1End, 1000L, 30, false,
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(0.1, 0.2, 0.4),
+				null, null, null, null, null, null, null, 2L, 30L);
+		var overview1 = new ValveOverviewDto("2026-11-29T10:00:00Z", List.of(), null, 5L, 1024L, null, win1);
+		var overview2 = new ValveOverviewDto("2026-11-29T10:00:30Z", List.of(), null, 5L, 1024L, null, null);
+
+		when(statusClient.fetchOverview(eq(endpoint), any())).thenReturn(overview1).thenReturn(overview2);
+
+		pollerService.pollEndpoint(endpoint);
+		pollerService.pollEndpoint(endpoint);
+
+		verify(statusClient, times(1)).fetchOverview(eq(endpoint), eq(w1End));
+	}
 }
 
 

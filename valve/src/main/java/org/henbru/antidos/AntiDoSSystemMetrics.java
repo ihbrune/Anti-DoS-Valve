@@ -5,7 +5,10 @@ import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.management.OperatingSystemMXBean;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 
 import org.apache.catalina.Container;
@@ -62,6 +65,10 @@ public record AntiDoSSystemMetrics(
 	 * @param container the Valve's container (Engine, Host, or Context), or {@code null}
 	 */
 	public static AntiDoSSystemMetrics collect(Container container) {
+		AntiDoSSystemMetrics sampled = AntiDoSSystemSampler.latestSampleIfActive(container);
+		if (sampled != null) {
+			return sampled;
+		}
 		long now = System.currentTimeMillis();
 		CachedSnapshot snap = cachedSnapshot;
 		AntiDoSSystemMetrics jvm;
@@ -82,7 +89,7 @@ public record AntiDoSSystemMetrics(
 		return collectJvm();
 	}
 
-	private AntiDoSSystemMetrics withThreads(Integer busy, Integer max) {
+	AntiDoSSystemMetrics withThreads(Integer busy, Integer max) {
 		return new AntiDoSSystemMetrics(processCpuLoad, systemCpuLoad, systemLoadAverage, heapUsedBytes,
 				heapMaxBytes, heapUsedPercent, gcCollectionCount, gcCollectionTimeMs, busy, max);
 	}
@@ -105,9 +112,13 @@ public record AntiDoSSystemMetrics(
 			int busySum = 0;
 			int maxSum = 0;
 			boolean found = false;
+			Set<Executor> seen = connectors.length > 1 ? Collections.newSetFromMap(new IdentityHashMap<>(connectors.length)) : null;
 			for (Connector connector : connectors) {
 				ProtocolHandler handler = connector != null ? connector.getProtocolHandler() : null;
 				Executor executor = handler != null ? handler.getExecutor() : null;
+				if (executor == null || (seen != null && !seen.add(executor))) {
+					continue;
+				}
 				int[] usage = readExecutor(executor);
 				if (usage != null) {
 					busySum += usage[0];
@@ -121,7 +132,7 @@ public record AntiDoSSystemMetrics(
 		}
 	}
 
-	private static Service findService(Container container) {
+	static Service findService(Container container) {
 		Container current = container;
 		while (current != null && !(current instanceof Engine)) {
 			current = current.getParent();

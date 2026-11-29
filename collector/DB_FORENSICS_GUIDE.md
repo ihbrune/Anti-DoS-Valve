@@ -523,7 +523,7 @@ sqlite3 -header -column antidos-collector.db \
 
 ### 6.4 Host & JVM Load Correlation Forensics (`server_resource_rollups`)
 
-Even with 15–30 second polling intervals, `server_resource_rollups` separates young-generation sawtooth peaks from true Old-Gen/session retention via `min_heap_used_pct` (post-GC floor) and tracks exact cumulative GC pause overhead (`gc_time_delta_ms / gc_elapsed_ms`):
+When connected to Valves with `collectorIntegration` active (`auto` or `true`), `server_resource_rollups` ingests 1-second ring-buffer `systemWindow` summaries (`sample_count`, `min_*`, `sum_*`, `max_*`, and exact GC deltas) via incremental `since` cursors. Even on older Valves with 15–30 second single-point polling intervals, `server_resource_rollups` separates young-generation sawtooth peaks from true Old-Gen/session retention via `min_heap_used_pct` (post-GC floor) and tracks exact cumulative GC pause overhead (`gc_time_delta_ms / gc_elapsed_ms`):
 
 ```sql
 -- Identify servers experiencing high thread/CPU/GC strain alongside traffic volume

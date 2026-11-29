@@ -13,22 +13,27 @@ public record ValveOverviewDto(
 		String error,
 		Long serverGenerationMs,
 		Long payloadBytes,
-		SystemMetricsDto system
+		SystemMetricsDto system,
+		SystemWindowDto systemWindow
 ) {
+	public ValveOverviewDto(String serverTime, List<ValveSummaryDto> valves, String error, Long serverGenerationMs, Long payloadBytes, SystemMetricsDto system) {
+		this(serverTime, valves, error, serverGenerationMs, payloadBytes, system, null);
+	}
+
 	public ValveOverviewDto(String serverTime, List<ValveSummaryDto> valves, String error, Long serverGenerationMs, Long payloadBytes) {
-		this(serverTime, valves, error, serverGenerationMs, payloadBytes, null);
+		this(serverTime, valves, error, serverGenerationMs, payloadBytes, null, null);
 	}
 
 	public ValveOverviewDto(String serverTime, List<ValveSummaryDto> valves, String error) {
-		this(serverTime, valves, error, null, null, null);
+		this(serverTime, valves, error, null, null, null, null);
 	}
 
 	public ValveOverviewDto(String serverTime, List<ValveSummaryDto> valves, String error, Long serverGenerationMs) {
-		this(serverTime, valves, error, serverGenerationMs, null, null);
+		this(serverTime, valves, error, serverGenerationMs, null, null, null);
 	}
 
 	public ValveOverviewDto withPayloadBytes(long bytes) {
-		return new ValveOverviewDto(serverTime, valves, error, serverGenerationMs, bytes, system);
+		return new ValveOverviewDto(serverTime, valves, error, serverGenerationMs, bytes, system, systemWindow);
 	}
 
 	public long payloadBytesOrDefault() {

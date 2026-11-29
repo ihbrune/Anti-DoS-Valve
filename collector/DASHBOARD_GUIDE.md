@@ -390,7 +390,7 @@ Positioned above the chart, the 5-tile KPI strip summarizes the active window:
 
 #### Dual-Axis Chart Anatomy & Adaptive Bucket Resolution
 * **Left Y-Axis (`Requests / Bucket`):** Stacked traffic bars showing **Allowed Requests** (Sky Blue), **Blocked Attacks (429)** (Crimson Red), and **Marked / Simulation** (Purple).
-* **Right Y-Axis (`Resource Utilization %` / `Latency ms`):** Overlaid time-series curves from `server_resource_rollups` (persisted at `collector.resource-rollup-window-minutes`, default `5` minutes).
+* **Right Y-Axis (`Resource Utilization %` / `Latency ms`):** Overlaid time-series curves from `server_resource_rollups` (persisted at `collector.resource-rollup-window-minutes`, default `5` minutes). When connected to Valves with active `collectorIntegration`, the Collector automatically consumes 1-second ring-buffer summaries (`systemWindow` via incremental `since` cursors) so every micro-burst between 30-second polls is captured in `Min` / `Avg` / `Max` without extra network load, seamlessly falling back to single-point `system` metrics on older Valves.
 * **Adaptive Resolution:** Time buckets automatically scale with the selected horizon—`5m` buckets for `1h`/`6h`, `15m` buckets for `24h`, and `60m` buckets for `7d` (multi-node selections aggregate fleet averages for `Avg`/`Floor` and hottest-node `MAX` for `Peak` lines).
 
 #### Interactive Metric Focus Pills (4 Modes)

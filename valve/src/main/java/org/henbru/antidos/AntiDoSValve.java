@@ -2748,6 +2748,7 @@ public class AntiDoSValve extends ValveBase {
 		String sinceBlockedOrder = request.getParameter("sinceBlockedOrder");
 		String sinceActiveOrder = request.getParameter("sinceActiveOrder");
 		String activeMinCount = request.getParameter("activeMinCount");
+		String since = request.getParameter("since");
 		String includeDynamicBlocks = request.getParameter("includeDynamicBlocks");
 		Boolean incDynBlocks = (includeDynamicBlocks != null && !includeDynamicBlocks.trim().isEmpty())
 				? Boolean.valueOf(includeDynamicBlocks.trim()) : null;
@@ -2800,7 +2801,7 @@ public class AntiDoSValve extends ValveBase {
 					}
 				}
 				statusRenderer.renderStatusJson(response, filterValve, view, slot, limit, blockedLimit, activeLimit,
-						sinceBlockedOrder, sinceActiveOrder, activeMinCount, incDynBlocks);
+						sinceBlockedOrder, sinceActiveOrder, activeMinCount, incDynBlocks, since);
 			} else {
 				statusRenderer.renderStatusHtml(response, filterValve, view, token, slot, limit, blockedLimit, activeLimit);
 			}
@@ -3423,6 +3424,7 @@ public class AntiDoSValve extends ValveBase {
 			this.registrationIndex = registrationSequence.incrementAndGet();
 		}
 		activeValves.add(this);
+		AntiDoSSystemSampler.registerValve(this);
 
 		if (statusUri != null) {
 			if (statusPassword != null && !statusPassword.trim().isEmpty()) {
@@ -3442,6 +3444,7 @@ public class AntiDoSValve extends ValveBase {
 	protected synchronized void stopInternal() throws LifecycleException {
 		this.stopped = true;
 		activeValves.remove(this);
+		AntiDoSSystemSampler.unregisterValve(this);
 		super.stopInternal();
 		AntiDoSMonitor monitor = monitors.get(monitorName);
 		if (monitor != null) {

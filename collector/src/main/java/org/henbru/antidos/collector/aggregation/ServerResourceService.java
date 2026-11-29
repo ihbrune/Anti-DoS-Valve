@@ -17,6 +17,7 @@ import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
 import org.henbru.antidos.collector.model.ServerResourceCorrelationDto;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
 import org.henbru.antidos.collector.model.SystemMetricsDto;
+import org.henbru.antidos.collector.model.SystemWindowDto;
 import org.henbru.antidos.collector.model.TimelinePoint;
 import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
@@ -155,10 +156,24 @@ public class ServerResourceService {
 	 * converting CPU ratios to percentages and computing exact cumulative GC deltas.
 	 */
 	public void recordEndpointPoll(String serverId, Instant pollTime, long responseTimeMs, SystemMetricsDto sys) {
+		recordEndpointPoll(serverId, pollTime, responseTimeMs, sys, null);
+	}
+
+	/**
+	 * Records an endpoint poll observation, preferring the 1-second ring-buffer
+	 * {@link SystemWindowDto} summary when available and falling back to single-point
+	 * {@link SystemMetricsDto} otherwise.
+	 */
+	public void recordEndpointPoll(String serverId, Instant pollTime, long responseTimeMs,
+			SystemMetricsDto sys, SystemWindowDto window) {
 		if (serverId == null || serverId.isBlank() || pollTime == null) {
 			return;
 		}
 		int bucketMinutes = properties != null ? Math.max(1, properties.getResourceRollupWindowMinutes()) : 5;
+		if (window != null && window.sampleCount() != null && window.sampleCount() > 0) {
+			recordWindowPoll(serverId, pollTime, responseTimeMs, sys, window, bucketMinutes);
+			return;
+		}
 		Instant bucketStart = alignToBucket(pollTime, bucketMinutes);
 
 		Double procCpuPct = null;
@@ -245,6 +260,106 @@ public class ServerResourceService {
 				pollTime
 		);
 		repository.recordSample(rollup);
+	}
+
+	private void recordWindowPoll(String serverId, Instant pollTime, long responseTimeMs,
+			SystemMetricsDto sys, SystemWindowDto window, int bucketMinutes) {
+		Instant effectiveTime = window.windowEnd() != null ? Instant.ofEpochMilli(window.windowEnd()) : pollTime;
+		Instant bucketStart = alignToBucket(effectiveTime, bucketMinutes);
+		int n = window.sampleCount();
+
+		Double minCpu = null, maxCpu = null;
+		int cpuSamples = 0;
+		double sumCpu = 0.0;
+		if (isValidStat(window.processCpuLoad())) {
+			minCpu = clampPct(window.processCpuLoad().min() * 100.0);
+			maxCpu = clampPct(window.processCpuLoad().max() * 100.0);
+			sumCpu = clampPct(window.processCpuLoad().avg() * 100.0) * n;
+			cpuSamples = n;
+		}
+
+		Double minSysCpu = null, maxSysCpu = null;
+		int sysCpuSamples = 0;
+		double sumSysCpu = 0.0;
+		if (isValidStat(window.systemCpuLoad())) {
+			minSysCpu = clampPct(window.systemCpuLoad().min() * 100.0);
+			maxSysCpu = clampPct(window.systemCpuLoad().max() * 100.0);
+			sumSysCpu = clampPct(window.systemCpuLoad().avg() * 100.0) * n;
+			sysCpuSamples = n;
+		}
+
+		Double minLoad = null, maxLoad = null;
+		int loadSamples = 0;
+		double sumLoad = 0.0;
+		if (isValidStat(window.systemLoadAverage())) {
+			minLoad = round2(window.systemLoadAverage().min());
+			maxLoad = round2(window.systemLoadAverage().max());
+			sumLoad = window.systemLoadAverage().avg() * n;
+			loadSamples = n;
+		}
+
+		Double minHeapPct = null, maxHeapPct = null;
+		int heapSamples = 0;
+		double sumHeap = 0.0;
+		if (isValidStat(window.heapUsedPercent())) {
+			minHeapPct = clampPct(window.heapUsedPercent().min());
+			maxHeapPct = clampPct(window.heapUsedPercent().max());
+			sumHeap = clampPct(window.heapUsedPercent().avg()) * n;
+			heapSamples = n;
+		}
+		Long minHeapBytes = window.heapUsedBytes() != null ? window.heapUsedBytes().min() : null;
+		Long maxHeapBytes = window.heapUsedBytes() != null ? window.heapUsedBytes().max() : null;
+		Long heapMax = (window.heapMaxBytes() != null && window.heapMaxBytes() > 0) ? window.heapMaxBytes() : null;
+
+		Integer minThreads = null, maxThreadsSeen = null;
+		int threadSamples = 0;
+		long sumThreads = 0L;
+		if (window.tomcatBusyThreads() != null && window.tomcatBusyThreads().min() != null
+				&& window.tomcatBusyThreads().avg() != null && window.tomcatBusyThreads().max() != null) {
+			minThreads = window.tomcatBusyThreads().min();
+			maxThreadsSeen = window.tomcatBusyThreads().max();
+			sumThreads = Math.round(window.tomcatBusyThreads().avg() * n);
+			threadSamples = n;
+		}
+		Integer maxThreads = (window.tomcatMaxThreads() != null && window.tomcatMaxThreads() > 0)
+				? window.tomcatMaxThreads() : null;
+
+		long gcCountDelta = window.gcCollectionCountDelta() != null ? Math.max(0L, window.gcCollectionCountDelta()) : 0L;
+		long gcTimeDelta = window.gcCollectionTimeMsDelta() != null ? Math.max(0L, window.gcCollectionTimeMsDelta()) : 0L;
+		long intervalMs = (window.sampleIntervalMs() != null && window.sampleIntervalMs() > 0)
+				? window.sampleIntervalMs() : 1000L;
+		long gcElapsedMs = n * intervalMs;
+		if (sys != null) {
+			computeAndUpdateGcDelta(serverId, effectiveTime, sys);
+		}
+
+		Long latency = responseTimeMs >= 0 ? responseTimeMs : null;
+		int latencySamples = latency != null ? 1 : 0;
+		long sumLatency = latency != null ? latency : 0L;
+
+		ServerResourceRollup rollup = new ServerResourceRollup(
+				null,
+				bucketStart,
+				bucketMinutes,
+				serverId,
+				n,
+				cpuSamples, minCpu, sumCpu, maxCpu,
+				sysCpuSamples, minSysCpu, sumSysCpu, maxSysCpu,
+				loadSamples, minLoad, sumLoad, maxLoad,
+				heapSamples, minHeapPct, sumHeap, maxHeapPct,
+				minHeapBytes, maxHeapBytes, heapMax,
+				threadSamples, minThreads, sumThreads, maxThreadsSeen, maxThreads,
+				gcCountDelta, gcTimeDelta, gcElapsedMs,
+				latencySamples, latency, sumLatency, latency,
+				effectiveTime
+		);
+		repository.recordSample(rollup);
+	}
+
+	private static boolean isValidStat(SystemWindowDto.DoubleWindowStat stat) {
+		return stat != null && stat.min() != null && stat.avg() != null && stat.max() != null
+				&& !stat.min().isNaN() && !stat.avg().isNaN() && !stat.max().isNaN()
+				&& stat.min() >= 0.0;
 	}
 
 	private long[] computeAndUpdateGcDelta(String serverId, Instant pollTime, SystemMetricsDto sys) {

@@ -125,4 +125,56 @@ public class AntiDoSSystemMetricsTest {
 		assertNull(usage.busyThreads());
 		assertNull(usage.maxThreads());
 	}
+
+	@Test
+	void testSharedExecutorAcrossConnectorsIsCountedOnce() throws InterruptedException {
+		StandardService service = new StandardService();
+		StandardEngine engine = new StandardEngine();
+		service.setContainer(engine);
+
+		ThreadPoolExecutor sharedPool = new ThreadPoolExecutor(2, 40, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+		Connector httpConnector = new Connector("HTTP/1.1");
+		httpConnector.getProtocolHandler().setExecutor(sharedPool);
+		Connector httpsConnector = new Connector("HTTP/1.1");
+		httpsConnector.getProtocolHandler().setExecutor(sharedPool);
+		service.addConnector(httpConnector);
+		service.addConnector(httpsConnector);
+
+		// Add a third connector with its own distinct pool to verify separate pools are still summed
+		ThreadPoolExecutor separatePool = new ThreadPoolExecutor(1, 10, 60L, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+		Connector extraConnector = new Connector("HTTP/1.1");
+		extraConnector.getProtocolHandler().setExecutor(separatePool);
+		service.addConnector(extraConnector);
+
+		CountDownLatch running = new CountDownLatch(2);
+		CountDownLatch release = new CountDownLatch(1);
+		try {
+			sharedPool.execute(() -> {
+				running.countDown();
+				try {
+					release.await(5, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			separatePool.execute(() -> {
+				running.countDown();
+				try {
+					release.await(5, TimeUnit.SECONDS);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			});
+			assertTrue(running.await(5, TimeUnit.SECONDS));
+
+			AntiDoSSystemMetrics.ThreadPoolUsage usage = AntiDoSSystemMetrics.collectThreadPoolUsage(engine);
+			// sharedPool (1 busy, 40 max) counted once + separatePool (1 busy, 10 max) = 2 busy, 50 max
+			assertEquals(2, usage.busyThreads());
+			assertEquals(50, usage.maxThreads());
+		} finally {
+			release.countDown();
+			sharedPool.shutdownNow();
+			separatePool.shutdownNow();
+		}
+	}
 }

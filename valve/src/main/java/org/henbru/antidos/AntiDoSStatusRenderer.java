@@ -459,6 +459,13 @@ public class AntiDoSStatusRenderer {
 	public void renderStatusJson(Response response, String filterValve, String view, String slotParam, String limitParam,
 			String blockedLimitParam, String activeLimitParam, String sinceBlockedOrderParam, String sinceActiveOrderParam,
 			String activeMinCountParam, Boolean includeDynamicBlocks) throws IOException {
+		renderStatusJson(response, filterValve, view, slotParam, limitParam, blockedLimitParam, activeLimitParam,
+				sinceBlockedOrderParam, sinceActiveOrderParam, activeMinCountParam, includeDynamicBlocks, null);
+	}
+
+	public void renderStatusJson(Response response, String filterValve, String view, String slotParam, String limitParam,
+			String blockedLimitParam, String activeLimitParam, String sinceBlockedOrderParam, String sinceActiveOrderParam,
+			String activeMinCountParam, Boolean includeDynamicBlocks, String sinceParam) throws IOException {
 		response.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
 		response.setHeader("Pragma", "no-cache");
 		response.setHeader("Referrer-Policy", "no-referrer");
@@ -467,6 +474,7 @@ public class AntiDoSStatusRenderer {
 		response.setContentType("application/json;charset=UTF-8");
 		response.setCharacterEncoding("UTF-8");
 		PrintWriter out = response.getWriter();
+		Long sinceEpochMs = parseLongParam(sinceParam);
 		if ("openapi".equalsIgnoreCase(view) || "openapi.json".equalsIgnoreCase(view)) {
 			out.write(buildOpenApiJson());
 		} else if ("details".equalsIgnoreCase(view)) {
@@ -477,9 +485,9 @@ public class AntiDoSStatusRenderer {
 			Long sinceBlockedOrder = parseLongParam(sinceBlockedOrderParam);
 			Long sinceActiveOrder = parseLongParam(sinceActiveOrderParam);
 			Integer activeMinCount = parseIntParam(activeMinCountParam);
-			out.write(buildStatusJsonDetails(filterValve, slotParam, blockedLimit, activeLimit, sinceBlockedOrder, sinceActiveOrder, activeMinCount, includeDynamicBlocks));
+			out.write(buildStatusJsonDetails(filterValve, slotParam, blockedLimit, activeLimit, sinceBlockedOrder, sinceActiveOrder, activeMinCount, includeDynamicBlocks, sinceEpochMs));
 		} else {
-			out.write(buildStatusJson(filterValve));
+			out.write(buildStatusJson(filterValve, sinceEpochMs));
 		}
 		out.flush();
 	}
@@ -700,36 +708,7 @@ public class AntiDoSStatusRenderer {
 				.append("</div>\n")
 				.append("</div>\n");
 
-		AntiDoSSystemMetrics sys = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
-		if (sys.processCpuLoad() != null || sys.heapUsedPercent() != null || sys.tomcatBusyThreads() != null) {
-			sb.append("<div style=\"margin-bottom:16px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:6px; display:flex; gap:16px; flex-wrap:wrap; font-size:12px; align-items:center;\">\n")
-					.append("  <span style=\"font-weight:600; color:var(--text);\">&#9881; Host Telemetry:</span>\n");
-			if (sys.processCpuLoad() != null) {
-				sb.append("  <span>CPU (Process): <strong>").append(Math.round(sys.processCpuLoad() * 100.0)).append("%</strong></span>\n");
-			}
-			if (sys.systemCpuLoad() != null) {
-				sb.append("  <span>CPU (System): <strong>").append(Math.round(sys.systemCpuLoad() * 100.0)).append("%</strong></span>\n");
-			}
-			if (sys.heapUsedPercent() != null) {
-				sb.append("  <span>Heap: <strong>").append(sys.heapUsedPercent()).append("%</strong>");
-				if (sys.heapUsedBytes() != null && sys.heapMaxBytes() != null) {
-					sb.append(" (").append(sys.heapUsedBytes() / (1024 * 1024)).append(" MB / ")
-							.append(sys.heapMaxBytes() / (1024 * 1024)).append(" MB)");
-				}
-				sb.append("</span>\n");
-			}
-			if (sys.tomcatBusyThreads() != null) {
-				sb.append("  <span>Tomcat Threads: <strong>").append(sys.tomcatBusyThreads());
-				if (sys.tomcatMaxThreads() != null) {
-					sb.append(" / ").append(sys.tomcatMaxThreads());
-				}
-				sb.append("</strong></span>\n");
-			}
-			if (sys.gcCollectionTimeMs() != null) {
-				sb.append("  <span>GC Time: <strong>").append(sys.gcCollectionTimeMs()).append(" ms</strong></span>\n");
-			}
-			sb.append("</div>\n");
-		}
+		appendHostTelemetryHtml(sb);
 
 		int renderedCount = 0;
 		int pipelineOrder = 0;
@@ -1068,36 +1047,7 @@ public class AntiDoSStatusRenderer {
 				.append("  </div>\n")
 				.append("</div>\n");
 
-		AntiDoSSystemMetrics detailsSys = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
-		if (detailsSys.processCpuLoad() != null || detailsSys.heapUsedPercent() != null || detailsSys.tomcatBusyThreads() != null) {
-			sb.append("<div style=\"margin-bottom:16px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:6px; display:flex; gap:16px; flex-wrap:wrap; font-size:12px; align-items:center;\">\n")
-					.append("  <span style=\"font-weight:600; color:var(--text);\">&#9881; Host Telemetry:</span>\n");
-			if (detailsSys.processCpuLoad() != null) {
-				sb.append("  <span>CPU (Process): <strong>").append(Math.round(detailsSys.processCpuLoad() * 100.0)).append("%</strong></span>\n");
-			}
-			if (detailsSys.systemCpuLoad() != null) {
-				sb.append("  <span>CPU (System): <strong>").append(Math.round(detailsSys.systemCpuLoad() * 100.0)).append("%</strong></span>\n");
-			}
-			if (detailsSys.heapUsedPercent() != null) {
-				sb.append("  <span>Heap: <strong>").append(detailsSys.heapUsedPercent()).append("%</strong>");
-				if (detailsSys.heapUsedBytes() != null && detailsSys.heapMaxBytes() != null) {
-					sb.append(" (").append(detailsSys.heapUsedBytes() / (1024 * 1024)).append(" MB / ")
-							.append(detailsSys.heapMaxBytes() / (1024 * 1024)).append(" MB)");
-				}
-				sb.append("</span>\n");
-			}
-			if (detailsSys.tomcatBusyThreads() != null) {
-				sb.append("  <span>Tomcat Threads: <strong>").append(detailsSys.tomcatBusyThreads());
-				if (detailsSys.tomcatMaxThreads() != null) {
-					sb.append(" / ").append(detailsSys.tomcatMaxThreads());
-				}
-				sb.append("</strong></span>\n");
-			}
-			if (detailsSys.gcCollectionTimeMs() != null) {
-				sb.append("  <span>GC Time: <strong>").append(detailsSys.gcCollectionTimeMs()).append(" ms</strong></span>\n");
-			}
-			sb.append("</div>\n");
-		}
+		appendHostTelemetryHtml(sb);
 
 		// Card 1: Configuration & Status Summary
 		sb.append("<div class=\"card\">\n")
@@ -1831,6 +1781,10 @@ public class AntiDoSStatusRenderer {
 	}
 
 	public String buildStatusJson(String filterValve) {
+		return buildStatusJson(filterValve, null);
+	}
+
+	public String buildStatusJson(String filterValve, Long sinceEpochMs) {
 		long genStart = System.currentTimeMillis();
 		SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
 		sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -1842,6 +1796,7 @@ public class AntiDoSStatusRenderer {
 		sb.append("{\n  \"serverTime\": \"").append(serverTime).append("\",\n");
 		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		sysMetrics.appendJson(sb);
+		appendSystemWindowJson(sb, sinceEpochMs);
 		sb.append(",\n  \"totalActiveValves\": ").append(valves.size()).append(",\n");
 		sb.append("  \"valves\": [\n");
 
@@ -1956,6 +1911,13 @@ public class AntiDoSStatusRenderer {
 
 	public String buildStatusJsonDetails(String filterValve, String slotParam, Integer blockedLimit, Integer activeLimit,
 			Long sinceBlockedOrder, Long sinceActiveOrder, Integer activeMinCount, Boolean includeDynamicBlocks) {
+		return buildStatusJsonDetails(filterValve, slotParam, blockedLimit, activeLimit,
+				sinceBlockedOrder, sinceActiveOrder, activeMinCount, includeDynamicBlocks, null);
+	}
+
+	public String buildStatusJsonDetails(String filterValve, String slotParam, Integer blockedLimit, Integer activeLimit,
+			Long sinceBlockedOrder, Long sinceActiveOrder, Integer activeMinCount, Boolean includeDynamicBlocks,
+			Long sinceEpochMs) {
 		long genStart = System.currentTimeMillis();
 		SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'");
 		sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
@@ -2001,6 +1963,7 @@ public class AntiDoSStatusRenderer {
 		sb.append("{\n  \"serverTime\": \"").append(serverTime).append("\",\n");
 		AntiDoSSystemMetrics sysMetrics = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
 		sysMetrics.appendJson(sb);
+		appendSystemWindowJson(sb, sinceEpochMs);
 		sb.append(",\n  \"valve\": {\n")
 				.append("    \"monitorName\": \"").append(escapeJson(target.getMonitorName())).append("\",\n")
 				.append("    \"description\": ").append(target.getDescription() != null ? "\"" + escapeJson(target.getDescription()) + "\"" : "null").append(",\n")
@@ -2395,5 +2358,81 @@ public class AntiDoSStatusRenderer {
 			}
 		}
 		return sb.toString();
+	}
+
+	private void appendSystemWindowJson(StringBuilder sb, Long sinceEpochMs) {
+		if (valve == null || !valve.isExtendedMetricsActive()) {
+			return;
+		}
+		AntiDoSSystemSampler.SystemWindowSnapshot window = AntiDoSSystemSampler.queryWindow(
+				valve.getContainer(), sinceEpochMs, AntiDoSSystemSampler.DEFAULT_WINDOW_MS);
+		if (window != null) {
+			sb.append(",\n");
+			window.appendJson(sb);
+		}
+	}
+
+	private void appendHostTelemetryHtml(StringBuilder sb) {
+		AntiDoSSystemMetrics sys = AntiDoSSystemMetrics.collect(valve != null ? valve.getContainer() : null);
+		if (sys.processCpuLoad() == null && sys.heapUsedPercent() == null && sys.tomcatBusyThreads() == null) {
+			return;
+		}
+		sb.append("<div style=\"margin-bottom:16px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:6px; display:flex; gap:16px; flex-wrap:wrap; font-size:12px; align-items:center;\">\n")
+				.append("  <span style=\"font-weight:600; color:var(--text);\">&#9881; Host Telemetry:</span>\n");
+		if (sys.processCpuLoad() != null) {
+			sb.append("  <span>CPU (Process): <strong>").append(Math.round(sys.processCpuLoad() * 100.0)).append("%</strong></span>\n");
+		}
+		if (sys.systemCpuLoad() != null) {
+			sb.append("  <span>CPU (System): <strong>").append(Math.round(sys.systemCpuLoad() * 100.0)).append("%</strong></span>\n");
+		}
+		if (sys.heapUsedPercent() != null) {
+			sb.append("  <span>Heap: <strong>").append(sys.heapUsedPercent()).append("%</strong>");
+			if (sys.heapUsedBytes() != null && sys.heapMaxBytes() != null) {
+				sb.append(" (").append(sys.heapUsedBytes() / (1024 * 1024)).append(" MB / ")
+						.append(sys.heapMaxBytes() / (1024 * 1024)).append(" MB)");
+			}
+			sb.append("</span>\n");
+		}
+		if (sys.tomcatBusyThreads() != null) {
+			sb.append("  <span>Tomcat Threads: <strong>").append(sys.tomcatBusyThreads());
+			if (sys.tomcatMaxThreads() != null) {
+				sb.append(" / ").append(sys.tomcatMaxThreads());
+			}
+			sb.append("</strong></span>\n");
+		}
+		if (sys.gcCollectionTimeMs() != null) {
+			sb.append("  <span>GC Time: <strong>").append(sys.gcCollectionTimeMs()).append(" ms</strong></span>\n");
+		}
+		if (valve != null && valve.isExtendedMetricsActive()) {
+			AntiDoSSystemSampler.SystemWindowSnapshot win = AntiDoSSystemSampler.queryWindow(
+					valve.getContainer(), null, AntiDoSSystemSampler.DEFAULT_WINDOW_MS);
+			if (win != null && win.sampleCount() > 0) {
+				sb.append("  <span style=\"flex-basis:100%; color:var(--text-muted); font-size:11px; border-top:1px solid var(--border); padding-top:6px;\">")
+						.append("Last 60s (").append(win.sampleCount()).append(" samples, min / avg / max):");
+				if (win.processCpuLoad() != null) {
+					sb.append(" CPU <strong>")
+							.append(Math.round(win.processCpuLoad().min() * 100.0)).append("% / ")
+							.append(Math.round(win.processCpuLoad().avg() * 100.0)).append("% / ")
+							.append(Math.round(win.processCpuLoad().max() * 100.0)).append("%</strong>");
+				}
+				if (win.heapUsedPercent() != null) {
+					sb.append(" &middot; Heap <strong>")
+							.append(Math.round(win.heapUsedPercent().min())).append("% / ")
+							.append(Math.round(win.heapUsedPercent().avg())).append("% / ")
+							.append(Math.round(win.heapUsedPercent().max())).append("%</strong>");
+				}
+				if (win.tomcatBusyThreads() != null) {
+					sb.append(" &middot; Threads <strong>")
+							.append(win.tomcatBusyThreads().min()).append(" / ")
+							.append(Math.round(win.tomcatBusyThreads().avg())).append(" / ")
+							.append(win.tomcatBusyThreads().max()).append("</strong>");
+				}
+				if (win.gcCollectionTimeMsDelta() != null) {
+					sb.append(" &middot; GC &Delta; <strong>").append(win.gcCollectionTimeMsDelta()).append(" ms</strong>");
+				}
+				sb.append("</span>\n");
+			}
+		}
+		sb.append("</div>\n");
 	}
 }

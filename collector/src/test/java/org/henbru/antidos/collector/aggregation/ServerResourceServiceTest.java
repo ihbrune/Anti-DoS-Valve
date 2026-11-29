@@ -206,6 +206,45 @@ class ServerResourceServiceTest {
 		}
 	}
 
+	@Test
+	void testRecordWindowPollPersistsMinAvgMaxAndGcDeltas() {
+		Instant windowEnd = Instant.parse("2026-11-29T10:12:30Z");
+		long endMs = windowEnd.toEpochMilli();
+		var window = new org.henbru.antidos.collector.model.SystemWindowDto(
+				endMs - 29_000L,
+				endMs,
+				1000L,
+				30,
+				false,
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(0.08, 0.25, 0.96),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(0.12, 0.35, 0.98),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(1.10, 1.50, 2.20),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(28.0, 48.0, 74.0),
+				new org.henbru.antidos.collector.model.SystemWindowDto.LongMinMax(600_000_000L, 1_580_000_000L),
+				2_147_483_648L,
+				new org.henbru.antidos.collector.model.SystemWindowDto.IntWindowStat(4, 22.0, 180),
+				200,
+				12L,
+				240L
+		);
+
+		serverResourceService.recordEndpointPoll(TEST_SERVER, windowEnd, 15L, null, window);
+
+		Instant bucket = Instant.parse("2026-11-29T10:10:00Z");
+		var rows = resourceRollupRepository.findByWindow(List.of(TEST_SERVER), bucket, bucket.plusSeconds(300));
+		assertEquals(1, rows.size());
+		ServerResourceRollup row = rows.getFirst();
+		assertEquals(30, row.sampleCount());
+		assertEquals(8.0, row.minProcessCpuPct(), 0.01);
+		assertEquals(96.0, row.maxProcessCpuPct(), 0.01);
+		assertEquals(25.0, row.avgProcessCpuPct(), 0.01);
+		assertEquals(4, row.minBusyThreads());
+		assertEquals(180, row.maxBusyThreads());
+		assertEquals(12L, row.gcCountDelta());
+		assertEquals(240L, row.gcTimeDeltaMs());
+		assertEquals(30_000L, row.gcElapsedMs());
+	}
+
 	private static ServerResourceRollup makeRollup(
 			Instant bucketStart,
 			double avgCpu,

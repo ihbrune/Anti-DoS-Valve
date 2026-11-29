@@ -150,7 +150,40 @@ public class MockValveSimulator {
 			}
 		}
 
-		return new ValveOverviewDto(serverTime, valves, null, 8L, 4096L, buildSimulatedSystemMetrics(nodeId));
+		org.henbru.antidos.collector.model.SystemMetricsDto sys = buildSimulatedSystemMetrics(nodeId);
+		return new ValveOverviewDto(serverTime, valves, null, 8L, 4096L, sys, buildSimulatedSystemWindow(sys));
+	}
+
+	public org.henbru.antidos.collector.model.SystemWindowDto buildSimulatedSystemWindow(
+			org.henbru.antidos.collector.model.SystemMetricsDto sys) {
+		long nowMs = System.currentTimeMillis();
+		double cpu = sys.processCpuLoad() != null ? sys.processCpuLoad() : 0.2;
+		double sysCpu = sys.systemCpuLoad() != null ? sys.systemCpuLoad() : 0.3;
+		double heapPct = sys.heapUsedPercent() != null ? sys.heapUsedPercent() : 40.0;
+		long heapUsed = sys.heapUsedBytes() != null ? sys.heapUsedBytes() : 800_000_000L;
+		int busy = sys.tomcatBusyThreads() != null ? sys.tomcatBusyThreads() : 10;
+		return new org.henbru.antidos.collector.model.SystemWindowDto(
+				nowMs - 30_000L,
+				nowMs,
+				1000L,
+				30,
+				false,
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(
+						Math.max(0.01, cpu * 0.6), cpu, Math.min(0.99, cpu * 1.6)),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(
+						Math.max(0.02, sysCpu * 0.7), sysCpu, Math.min(0.99, sysCpu * 1.4)),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(1.0, 1.25, 1.6),
+				new org.henbru.antidos.collector.model.SystemWindowDto.DoubleWindowStat(
+						Math.max(5.0, heapPct - 6.0), heapPct, Math.min(95.0, heapPct + 8.0)),
+				new org.henbru.antidos.collector.model.SystemWindowDto.LongMinMax(
+						(long) (heapUsed * 0.9), (long) (heapUsed * 1.1)),
+				sys.heapMaxBytes(),
+				new org.henbru.antidos.collector.model.SystemWindowDto.IntWindowStat(
+						Math.max(1, busy / 2), (double) busy, busy * 2),
+				sys.tomcatMaxThreads(),
+				3L,
+				45L
+		);
 	}
 
 	public org.henbru.antidos.collector.model.SystemMetricsDto buildSimulatedSystemMetrics(String nodeId) {

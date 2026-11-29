@@ -55,6 +55,7 @@ public class CollectorPollerService {
 	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
 
 	private final java.util.concurrent.ConcurrentMap<String, Integer> knownConfigHashes = new java.util.concurrent.ConcurrentHashMap<>();
+	private final java.util.concurrent.ConcurrentMap<String, Long> systemWindowCursors = new java.util.concurrent.ConcurrentHashMap<>();
 
 	@Autowired(required = false)
 	public void setRollupAggregationService(org.henbru.antidos.collector.aggregation.RollupAggregationService rollupAggregationService) {
@@ -208,7 +209,16 @@ public class CollectorPollerService {
 
 		try {
 			long overviewStart = System.currentTimeMillis();
-			ValveOverviewDto overview = statusClient.fetchOverview(endpoint);
+			long pollIntervalMs = (properties != null ? Math.max(1, properties.getPollIntervalSeconds()) : 30) * 1000L;
+			Long sinceCursor = systemWindowCursors.computeIfAbsent(endpoint.getName(),
+					k -> Math.max(0L, overviewStart - pollIntervalMs));
+			ValveOverviewDto overview = statusClient.fetchOverview(endpoint, sinceCursor);
+			if (overview == null) {
+				overview = statusClient.fetchOverview(endpoint);
+			}
+			if (overview != null && overview.systemWindow() != null && overview.systemWindow().windowEnd() != null) {
+				systemWindowCursors.put(endpoint.getName(), overview.systemWindow().windowEnd());
+			}
 			long overviewDuration = System.currentTimeMillis() - overviewStart;
 			totalNetworkMs += overviewDuration;
 			totalPayloadBytes += overview.payloadBytesOrDefault();
@@ -239,7 +249,7 @@ public class CollectorPollerService {
 			));
 			if (serverResourceService != null) {
 				try {
-					serverResourceService.recordEndpointPoll(endpoint.getName(), now, overviewDuration, sys);
+					serverResourceService.recordEndpointPoll(endpoint.getName(), now, overviewDuration, sys, overview.systemWindow());
 				} catch (Exception e) {
 					log.debug("Failed to record server resource rollup for '{}': {}", endpoint.getName(), e.getMessage());
 				}

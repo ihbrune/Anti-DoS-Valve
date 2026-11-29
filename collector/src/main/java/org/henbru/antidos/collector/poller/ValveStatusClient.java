@@ -49,8 +49,12 @@ public class ValveStatusClient {
 	}
 
 	public ValveOverviewDto fetchOverview(EndpointConfig endpoint) throws IOException, InterruptedException {
+		return fetchOverview(endpoint, null);
+	}
+
+	public ValveOverviewDto fetchOverview(EndpointConfig endpoint, Long sinceEpochMs) throws IOException, InterruptedException {
 		String base = cleanBaseUrl(endpoint.getUrl());
-		String targetUrl = base + "?format=json";
+		String targetUrl = sinceEpochMs != null ? base + "?format=json&since=" + sinceEpochMs : base + "?format=json";
 		return executeGet(endpoint, targetUrl, ValveOverviewDto.class);
 	}
 

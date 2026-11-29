@@ -149,6 +149,16 @@ public final class AntiDoSOpenApiSpec {
             }
           },
           {
+            "name": "since",
+            "in": "query",
+            "description": "Optional exclusive lower-bound epoch millisecond cursor for systemWindow ring-buffer aggregation (defaults to last 60 seconds when omitted).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
             "name": "sinceBlockedOrder",
             "in": "query",
             "description": "Incremental cursor for blocked counters (pagination). Returns only counters with order > sinceBlockedOrder.",
@@ -313,6 +323,9 @@ public final class AntiDoSOpenApiSpec {
           },
           "system": {
             "$ref": "#/components/schemas/SystemMetricsDto"
+          },
+          "systemWindow": {
+            "$ref": "#/components/schemas/SystemWindowDto"
           },
           "totalActiveValves": {
             "type": "integer",
@@ -687,6 +700,9 @@ public final class AntiDoSOpenApiSpec {
           "system": {
             "$ref": "#/components/schemas/SystemMetricsDto"
           },
+          "systemWindow": {
+            "$ref": "#/components/schemas/SystemWindowDto"
+          },
           "valve": {
             "$ref": "#/components/schemas/ValveSummaryDto"
           },
@@ -827,6 +843,21 @@ public final class AntiDoSOpenApiSpec {
             "type": ["integer", "null"],
             "description": "Maximum worker threads, summed over all connectors of the Tomcat service hosting the valve (null for connectors without a bounded thread pool)."
           }
+        }
+      },
+      "SystemWindowDto": {
+        "type": "object",
+        "description": "Aggregated 1-second ring-buffer telemetry since the optional 'since' cursor (or last 60 seconds). Included when extended metrics collection is active.",
+        "properties": {
+          "windowStart": { "type": "integer", "format": "int64" },
+          "windowEnd": { "type": "integer", "format": "int64" },
+          "sampleIntervalMs": { "type": "integer", "format": "int64" },
+          "sampleCount": { "type": "integer" },
+          "truncated": { "type": "boolean" },
+          "gcCollectionCountDelta": { "type": ["integer", "null"], "format": "int64" },
+          "gcCollectionTimeMsDelta": { "type": ["integer", "null"], "format": "int64" },
+          "heapMaxBytes": { "type": ["integer", "null"], "format": "int64" },
+          "tomcatMaxThreads": { "type": ["integer", "null"] }
         }
       },
       "SlotDto": {
