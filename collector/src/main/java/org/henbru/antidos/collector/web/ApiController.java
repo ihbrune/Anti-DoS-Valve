@@ -43,6 +43,12 @@ public class ApiController {
 	private final org.henbru.antidos.collector.aggregation.SubnetProfileService subnetProfileService;
 	private final org.henbru.antidos.collector.config.CollectorProperties properties;
 	private final org.henbru.antidos.collector.aggregation.EndpointAnalyticsService endpointAnalyticsService;
+	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setServerResourceService(org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService) {
+		this.serverResourceService = serverResourceService;
+	}
 
 	@org.springframework.beans.factory.annotation.Autowired
 	public ApiController(
@@ -350,6 +356,18 @@ public class ApiController {
 			@RequestParam(name = "servers", required = false) List<String> servers,
 			@RequestParam(name = "valves", required = false) List<String> valves) {
 		return analyticsService.getUserAgentAnalytics(hours, null, null, servers, valves);
+	}
+
+	@GetMapping("/analytics/resources")
+	public ResponseEntity<org.henbru.antidos.collector.model.ServerResourceCorrelationDto> analyticsResources(
+			@RequestParam(name = "hours", defaultValue = "24") int hours,
+			@RequestParam(name = "servers", required = false) List<String> servers,
+			@RequestParam(name = "valves", required = false) List<String> valves,
+			@RequestParam(name = "bucketMinutes", required = false) Integer bucketMinutes) {
+		if (serverResourceService == null) {
+			return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED).build();
+		}
+		return ResponseEntity.ok(serverResourceService.getCorrelation(hours, null, null, servers, valves, bucketMinutes));
 	}
 
 	@GetMapping("/valves")

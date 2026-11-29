@@ -622,6 +622,373 @@
         chart.update('none');
     };
 
+    /**
+     * 4. Server Load & Resource Correlation (Dual-Axis Traffic Bars + Resource Curves)
+     * focusMode: 'overview' | 'cpu_threads' | 'heap_sawtooth' | 'gc_latency'
+     */
+    window.AntiDoSCharts.renderResourceCorrelation = function(canvasId, correlationDto, focusMode) {
+        if (typeof Chart === 'undefined') return;
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return;
+        if (!correlationDto || !Array.isArray(correlationDto.points) || correlationDto.points.length === 0) return;
+
+        destroyChart(canvasId);
+        const theme = getThemeColors();
+        const mode = focusMode || 'overview';
+        const pts = correlationDto.points;
+
+        const labels = pts.map(pt => {
+            const d = new Date(pt.bucketStart);
+            return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' +
+                   d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+        });
+
+        const allowedData = pts.map(pt => pt.allowedRequests || 0);
+        const blockedData = pts.map(pt => pt.blockedRequests || 0);
+        const markedData = pts.map(pt => pt.markedRequests || 0);
+
+        const datasets = [
+            {
+                type: 'bar',
+                label: 'Allowed Requests',
+                data: allowedData,
+                backgroundColor: 'rgba(56, 189, 248, 0.32)',
+                hoverBackgroundColor: 'rgba(56, 189, 248, 0.55)',
+                borderColor: 'rgba(2, 132, 199, 0.6)',
+                borderWidth: 1,
+                borderRadius: 2,
+                stack: 'traffic',
+                yAxisID: 'yTraffic',
+                order: 10
+            },
+            {
+                type: 'bar',
+                label: 'Blocked Attacks (429)',
+                data: blockedData,
+                backgroundColor: 'rgba(244, 63, 94, 0.55)',
+                hoverBackgroundColor: 'rgba(244, 63, 94, 0.8)',
+                borderColor: 'rgba(225, 29, 72, 0.8)',
+                borderWidth: 1,
+                borderRadius: 2,
+                stack: 'traffic',
+                yAxisID: 'yTraffic',
+                order: 9
+            },
+            {
+                type: 'bar',
+                label: 'Marked / Simulation',
+                data: markedData,
+                backgroundColor: 'rgba(168, 85, 247, 0.50)',
+                hoverBackgroundColor: 'rgba(168, 85, 247, 0.78)',
+                borderColor: 'rgba(147, 51, 234, 0.75)',
+                borderWidth: 1,
+                borderRadius: 2,
+                stack: 'traffic',
+                yAxisID: 'yTraffic',
+                order: 8
+            }
+        ];
+
+        const lineOpts = {
+            type: 'line',
+            tension: 0.28,
+            pointRadius: pts.length > 72 ? 0 : 2.5,
+            pointHoverRadius: 5,
+            spanGaps: true,
+            borderWidth: 2.2
+        };
+
+        if (mode === 'cpu_threads') {
+            datasets.push(
+                Object.assign({}, lineOpts, {
+                    label: 'Process CPU Peak %',
+                    data: pts.map(p => p.maxProcessCpuPct),
+                    borderColor: '#f59e0b',
+                    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                    yAxisID: 'yPct',
+                    order: 1
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Process CPU Avg %',
+                    data: pts.map(p => p.avgProcessCpuPct),
+                    borderColor: '#fbbf24',
+                    borderDash: [5, 4],
+                    borderWidth: 1.8,
+                    yAxisID: 'yPct',
+                    order: 2
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Tomcat Busy Threads Peak %',
+                    data: pts.map(p => p.maxBusyThreadsPct),
+                    borderColor: '#10b981',
+                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                    yAxisID: 'yPct',
+                    order: 1
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Tomcat Busy Threads Avg %',
+                    data: pts.map(p => p.avgBusyThreadsPct),
+                    borderColor: '#34d399',
+                    borderDash: [5, 4],
+                    borderWidth: 1.8,
+                    yAxisID: 'yPct',
+                    order: 2
+                })
+            );
+        } else if (mode === 'heap_sawtooth') {
+            datasets.push(
+                Object.assign({}, lineOpts, {
+                    label: 'Heap Peak (Max %)',
+                    data: pts.map(p => p.maxHeapUsedPct),
+                    borderColor: '#818cf8',
+                    backgroundColor: 'rgba(129, 140, 248, 0.10)',
+                    borderDash: [4, 3],
+                    yAxisID: 'yPct',
+                    order: 2
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Heap Avg %',
+                    data: pts.map(p => p.avgHeapUsedPct),
+                    borderColor: '#38bdf8',
+                    borderWidth: 1.8,
+                    yAxisID: 'yPct',
+                    order: 2
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Heap Post-GC Floor (Min %)',
+                    data: pts.map(p => p.minHeapUsedPct),
+                    borderColor: '#6366f1',
+                    backgroundColor: 'rgba(99, 102, 241, 0.18)',
+                    fill: true,
+                    borderWidth: 2.5,
+                    yAxisID: 'yPct',
+                    order: 1
+                })
+            );
+        } else if (mode === 'gc_latency') {
+            datasets.push(
+                Object.assign({}, lineOpts, {
+                    label: 'GC Pause Overhead %',
+                    data: pts.map(p => p.gcOverheadPct),
+                    borderColor: '#ec4899',
+                    backgroundColor: 'rgba(236, 72, 153, 0.16)',
+                    fill: true,
+                    yAxisID: 'yPct',
+                    order: 1
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Poll Latency Avg (ms)',
+                    data: pts.map(p => p.avgResponseTimeMs),
+                    borderColor: '#06b6d4',
+                    yAxisID: 'yLatency',
+                    order: 2
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Poll Latency Peak (ms)',
+                    data: pts.map(p => p.maxResponseTimeMs),
+                    borderColor: '#22d3ee',
+                    borderDash: [4, 4],
+                    borderWidth: 1.7,
+                    yAxisID: 'yLatency',
+                    order: 3
+                })
+            );
+        } else {
+            // Default overview: key correlation indicators on unified 0-100% axis
+            datasets.push(
+                Object.assign({}, lineOpts, {
+                    label: 'Process CPU Peak %',
+                    data: pts.map(p => p.maxProcessCpuPct),
+                    borderColor: '#f59e0b',
+                    yAxisID: 'yPct',
+                    order: 1
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Busy Threads Peak %',
+                    data: pts.map(p => p.maxBusyThreadsPct),
+                    borderColor: '#10b981',
+                    yAxisID: 'yPct',
+                    order: 1
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Heap Post-GC Floor (Min %)',
+                    data: pts.map(p => p.minHeapUsedPct),
+                    borderColor: '#6366f1',
+                    borderWidth: 2.4,
+                    yAxisID: 'yPct',
+                    order: 2
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'Heap Peak (Max %)',
+                    data: pts.map(p => p.maxHeapUsedPct),
+                    borderColor: 'rgba(129, 140, 248, 0.75)',
+                    borderDash: [4, 4],
+                    borderWidth: 1.6,
+                    yAxisID: 'yPct',
+                    order: 3
+                }),
+                Object.assign({}, lineOpts, {
+                    label: 'GC Overhead %',
+                    data: pts.map(p => p.gcOverheadPct),
+                    borderColor: '#ec4899',
+                    borderWidth: 1.9,
+                    yAxisID: 'yPct',
+                    order: 2
+                })
+            );
+        }
+
+        const scales = {
+            x: {
+                stacked: true,
+                grid: { color: theme.gridColor },
+                ticks: {
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11 },
+                    maxRotation: 40,
+                    autoSkip: true,
+                    maxTicksLimit: 14
+                }
+            },
+            yTraffic: {
+                type: 'linear',
+                position: 'left',
+                stacked: true,
+                beginAtZero: true,
+                grid: { color: theme.gridColor },
+                title: {
+                    display: true,
+                    text: 'Requests / Bucket',
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11, weight: '600' }
+                },
+                ticks: {
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11 },
+                    callback: function(val) {
+                        return val >= 1000 ? (val / 1000) + 'k' : val;
+                    }
+                }
+            },
+            yPct: {
+                type: 'linear',
+                position: 'right',
+                min: 0,
+                suggestedMax: 100,
+                grid: { drawOnChartArea: false },
+                title: {
+                    display: true,
+                    text: 'Resource Utilization (%)',
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11, weight: '600' }
+                },
+                ticks: {
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11 },
+                    callback: function(val) {
+                        return val + '%';
+                    }
+                }
+            }
+        };
+
+        if (mode === 'gc_latency') {
+            scales.yLatency = {
+                type: 'linear',
+                position: 'right',
+                beginAtZero: true,
+                grid: { drawOnChartArea: false },
+                title: {
+                    display: true,
+                    text: 'Latency (ms)',
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11, weight: '600' }
+                },
+                ticks: {
+                    color: theme.textColor,
+                    font: { family: 'inherit', size: 11 },
+                    callback: function(val) {
+                        return val + ' ms';
+                    }
+                }
+            };
+        }
+
+        const chart = new Chart(canvas, {
+            data: {
+                labels: labels,
+                datasets: datasets
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                resizeDelay: 50,
+                interaction: {
+                    mode: 'index',
+                    intersect: false
+                },
+                plugins: {
+                    legend: {
+                        position: 'top',
+                        labels: {
+                            color: theme.textColor,
+                            font: { family: 'inherit', size: 11.5, weight: '600' },
+                            usePointStyle: true,
+                            boxWidth: 8
+                        }
+                    },
+                    tooltip: {
+                        backgroundColor: theme.tooltipBg,
+                        titleColor: theme.tooltipText,
+                        bodyColor: theme.tooltipText,
+                        borderColor: theme.tooltipBorder,
+                        borderWidth: 1,
+                        padding: 12,
+                        boxPadding: 4,
+                        callbacks: {
+                            afterBody: function(tooltipItems) {
+                                if (!tooltipItems || tooltipItems.length === 0) return [];
+                                const p = pts[tooltipItems[0].dataIndex];
+                                if (!p) return [];
+                                const lines = ['---'];
+                                const blkPct = p.totalRequests > 0 ? ((p.blockedRequests / p.totalRequests) * 100).toFixed(1) : '0.0';
+                                lines.push(`Traffic: ${p.totalRequests.toLocaleString()} req (${blkPct}% blocked)`);
+                                if (p.sampleCount > 0) {
+                                    lines.push(`Samples in bucket: ${p.sampleCount}`);
+                                }
+                                if (p.avgProcessCpuPct != null || p.maxProcessCpuPct != null) {
+                                    lines.push(`Process CPU: avg ${p.avgProcessCpuPct ?? '-'}% | peak ${p.maxProcessCpuPct ?? '-'}%`);
+                                }
+                                if (p.minHeapUsedPct != null || p.maxHeapUsedPct != null) {
+                                    let mbInfo = '';
+                                    if (p.minHeapUsedMb != null && p.maxHeapUsedMb != null && p.heapMaxMb != null) {
+                                        mbInfo = ` (${p.minHeapUsedMb}-${p.maxHeapUsedMb} / ${p.heapMaxMb} MB)`;
+                                    }
+                                    lines.push(`Heap: floor ${p.minHeapUsedPct ?? '-'}% | avg ${p.avgHeapUsedPct ?? '-'}% | peak ${p.maxHeapUsedPct ?? '-'}%${mbInfo}`);
+                                }
+                                if (p.avgBusyThreads != null || p.maxBusyThreads != null) {
+                                    const maxStr = p.maxThreads != null ? ` / ${p.maxThreads}` : '';
+                                    const pctStr = p.maxBusyThreadsPct != null ? ` (${p.maxBusyThreadsPct}%)` : '';
+                                    lines.push(`Tomcat Threads: avg ${p.avgBusyThreads ?? '-'} | peak ${p.maxBusyThreads ?? '-'}${maxStr}${pctStr}`);
+                                }
+                                if (p.gcOverheadPct != null) {
+                                    lines.push(`GC Pause: ${p.gcTimeDeltaMs} ms (${p.gcCountDelta} collections, ${p.gcOverheadPct}% overhead)`);
+                                }
+                                if (p.avgResponseTimeMs != null) {
+                                    lines.push(`Poll Latency: avg ${p.avgResponseTimeMs} ms | peak ${p.maxResponseTimeMs ?? '-'} ms`);
+                                }
+                                return lines;
+                            }
+                        }
+                    }
+                },
+                scales: scales
+            }
+        });
+
+        chartInstances.set(canvasId, chart);
+    };
+
     // Auto-update charts when theme toggles
     const observer = new MutationObserver(function(mutations) {
         mutations.forEach(function(mutation) {
@@ -629,16 +996,13 @@
                 const theme = getThemeColors();
                 chartInstances.forEach(function(chart) {
                     if (chart.options.scales) {
-                        if (chart.options.scales.x) {
-                            chart.options.scales.x.grid.color = theme.gridColor;
-                            if (chart.options.scales.x.ticks) chart.options.scales.x.ticks.color = theme.textColor;
-                            if (chart.options.scales.x.title) chart.options.scales.x.title.color = theme.textColor;
-                        }
-                        if (chart.options.scales.y) {
-                            chart.options.scales.y.grid.color = theme.gridColor;
-                            if (chart.options.scales.y.ticks) chart.options.scales.y.ticks.color = theme.textColor;
-                            if (chart.options.scales.y.title) chart.options.scales.y.title.color = theme.textColor;
-                        }
+                        Object.keys(chart.options.scales).forEach(function(key) {
+                            const s = chart.options.scales[key];
+                            if (!s) return;
+                            if (s.grid && s.grid.drawOnChartArea !== false) s.grid.color = theme.gridColor;
+                            if (s.ticks) s.ticks.color = theme.textColor;
+                            if (s.title) s.title.color = theme.textColor;
+                        });
                     }
                     if (chart.options.plugins && chart.options.plugins.legend) {
                         chart.options.plugins.legend.labels.color = theme.textColor;

@@ -77,6 +77,9 @@ class DatabaseMigrationAndRepositoryTest {
 	@Autowired
 	private org.henbru.antidos.collector.storage.UaMitigationRollupRepository uaMitigationRollupRepository;
 
+	@Autowired
+	private org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository;
+
 	@Test
 	void testHeartbeatRepositoryUpsertAndFind() {
 		Instant now = Instant.now();
@@ -1734,6 +1737,82 @@ class DatabaseMigrationAndRepositoryTest {
 		} finally {
 			jdbcTemplate.update("DELETE FROM ua_mitigation_rollups WHERE server_id = 'TEST-SRV-1'");
 			jdbcTemplate.update("DELETE FROM mitigation_ua_rules WHERE user_agent_hash = ?", testSha);
+		}
+	}
+
+	@Test
+	void testServerResourceRollupRepositoryMergeAndCleanup() {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+		Instant b1 = now.minus(20, ChronoUnit.MINUTES);
+		Instant b2 = now.minus(10, ChronoUnit.MINUTES);
+		String srv = "TEST-RES-REPO";
+
+		try {
+			// Insert two sequential samples into the same bucket b1 to test atomic MIN/SUM/MAX merge
+			serverResourceRollupRepository.recordSample(new org.henbru.antidos.collector.model.ServerResourceRollup(
+					null, b1, 5, srv, 1,
+					1, 20.0, 20.0, 20.0,
+					1, 30.0, 30.0, 30.0,
+					1, 1.1, 1.1, 1.1,
+					1, 28.0, 28.0, 28.0,
+					500_000_000L, 500_000_000L, 2_000_000_000L,
+					1, 12, 12L, 12, 200,
+					1L, 40L, 30_000L,
+					1, 15L, 15L, 15L,
+					b1
+			));
+			serverResourceRollupRepository.recordSample(new org.henbru.antidos.collector.model.ServerResourceRollup(
+					null, b1, 5, srv, 1,
+					1, 60.0, 60.0, 60.0,
+					1, 70.0, 70.0, 70.0,
+					1, 2.3, 2.3, 2.3,
+					1, 76.0, 76.0, 76.0,
+					1_520_000_000L, 1_520_000_000L, 2_000_000_000L,
+					1, 64, 64L, 64, 200,
+					2L, 120L, 30_000L,
+					1, 45L, 45L, 45L,
+					b1.plusSeconds(30)
+			));
+
+			// Second bucket b2
+			serverResourceRollupRepository.recordSample(new org.henbru.antidos.collector.model.ServerResourceRollup(
+					null, b2, 5, srv, 1,
+					1, 25.0, 25.0, 25.0,
+					0, null, 0.0, null,
+					0, null, 0.0, null,
+					1, 30.0, 30.0, 30.0,
+					600_000_000L, 600_000_000L, 2_000_000_000L,
+					1, 10, 10L, 10, 200,
+					0L, 0L, 30_000L,
+					1, 12L, 12L, 12L,
+					b2
+			));
+
+			List<org.henbru.antidos.collector.model.ServerResourceRollup> rows =
+					serverResourceRollupRepository.findByWindow(List.of(srv), b1.minusSeconds(60), now);
+			assertEquals(2, rows.size());
+
+			org.henbru.antidos.collector.model.ServerResourceRollup merged = rows.get(0);
+			assertEquals(2, merged.sampleCount());
+			assertEquals(20.0, merged.minProcessCpuPct(), 0.01);
+			assertEquals(40.0, merged.avgProcessCpuPct(), 0.01);
+			assertEquals(60.0, merged.maxProcessCpuPct(), 0.01);
+			assertEquals(28.0, merged.minHeapUsedPct(), 0.01);
+			assertEquals(52.0, merged.avgHeapUsedPct(), 0.01);
+			assertEquals(76.0, merged.maxHeapUsedPct(), 0.01);
+			assertEquals(12, merged.minBusyThreads());
+			assertEquals(38.0, merged.avgBusyThreads(), 0.01);
+			assertEquals(64, merged.maxBusyThreads());
+			assertEquals(3L, merged.gcCountDelta());
+			assertEquals(160L, merged.gcTimeDeltaMs());
+			assertEquals(60_000L, merged.gcElapsedMs());
+			assertEquals(30.0, merged.avgResponseTimeMs(), 0.01);
+
+			int deleted = serverResourceRollupRepository.deleteOlderThan(b2);
+			assertEquals(1, deleted);
+			assertEquals(1, serverResourceRollupRepository.findByWindow(List.of(srv), b1.minusSeconds(60), now).size());
+		} finally {
+			serverResourceRollupRepository.deleteByServerId(srv);
 		}
 	}
 }

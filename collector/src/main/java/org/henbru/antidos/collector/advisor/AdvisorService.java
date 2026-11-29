@@ -99,6 +99,9 @@ public class AdvisorService {
 
 			// 8. Evaluate Missing Forensic Active Sampling Configuration
 			evaluateMissingActiveSampling(servers, valves, findings);
+
+			// 9. Evaluate Unmitigated Server Resource Pressure (CPU / Threads / GC vs Low Block Rate)
+			evaluateUnmitigatedResourcePressure(cutoffTs, Timestamp.from(anchor), servers, findings);
 		} catch (Exception e) {
 			log.error("Error evaluating advisor diagnostics: {}", e.getMessage(), e);
 		}
@@ -915,6 +918,120 @@ public class AdvisorService {
 						null
 				));
 			}
+		}
+	}
+
+	private void evaluateUnmitigatedResourcePressure(
+			Timestamp cutoffTs,
+			Timestamp anchorTs,
+			List<String> servers,
+			List<AdvisorFinding> findings
+	) {
+		try {
+			StringBuilder sql = new StringBuilder("""
+					SELECT
+					    server_id,
+					    COUNT(*) AS total_buckets,
+					    SUM(CASE WHEN max_process_cpu_pct >= 80.0
+					              OR (last_max_threads > 0 AND (max_busy_threads * 100.0 / last_max_threads) >= 80.0)
+					              OR (gc_elapsed_ms > 0 AND (gc_time_delta_ms * 100.0 / gc_elapsed_ms) >= 10.0)
+					         THEN 1 ELSE 0 END) AS strained_buckets,
+					    MAX(max_process_cpu_pct) AS peak_cpu_pct,
+					    MAX(CASE WHEN last_max_threads > 0 THEN (max_busy_threads * 100.0 / last_max_threads) ELSE NULL END) AS peak_thread_pct,
+					    MAX(max_busy_threads) AS peak_busy_threads,
+					    MAX(last_max_threads) AS max_threads,
+					    MAX(CASE WHEN gc_elapsed_ms > 0 THEN (gc_time_delta_ms * 100.0 / gc_elapsed_ms) ELSE NULL END) AS peak_gc_pct
+					FROM server_resource_rollups
+					WHERE bucket_start >= ? AND bucket_start <= ?
+					""");
+			List<Object> params = new ArrayList<>();
+			params.add(cutoffTs);
+			params.add(anchorTs);
+			if (servers != null && !servers.isEmpty()) {
+				sql.append(" AND server_id IN (");
+				for (int i = 0; i < servers.size(); i++) {
+					if (i > 0) sql.append(", ");
+					sql.append("?");
+					params.add(servers.get(i));
+				}
+				sql.append(")");
+			}
+			sql.append(" GROUP BY server_id HAVING strained_buckets >= 2");
+
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String serverId = rs.getString("server_id");
+				int strainedBuckets = rs.getInt("strained_buckets");
+				double peakCpu = rs.getDouble("peak_cpu_pct");
+				double peakThreadPct = rs.getDouble("peak_thread_pct");
+				int peakBusyThreads = rs.getInt("peak_busy_threads");
+				int maxThreads = rs.getInt("max_threads");
+				double peakGcPct = rs.getDouble("peak_gc_pct");
+
+				Long totalReqsObj = jdbcTemplate.queryForObject(
+						"SELECT COALESCE(SUM(total_requests), 0) FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time <= ?",
+						Long.class, serverId, cutoffTs, anchorTs);
+				long totalReqs = totalReqsObj != null ? totalReqsObj : 0L;
+
+				Long blockedEvObj = jdbcTemplate.queryForObject(
+						"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE server_id = ? AND status = 'BLOCKED' AND slot_time >= ? AND slot_time <= ?",
+						Long.class, serverId, cutoffTs, anchorTs);
+				long blockedReqs = blockedEvObj != null ? blockedEvObj : 0L;
+				if (blockedReqs == 0L) {
+					Long blockedSlotObj = jdbcTemplate.queryForObject(
+							"SELECT COALESCE(SUM(blocked_counters), 0) FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time <= ?",
+							Long.class, serverId, cutoffTs, anchorTs);
+					blockedReqs = blockedSlotObj != null ? blockedSlotObj : 0L;
+				}
+
+				double blockRatioPct = totalReqs > 0 ? Math.round(((double) blockedReqs / totalReqs) * 1000.0) / 10.0 : 0.0;
+				if (blockRatioPct >= 5.0) {
+					return;
+				}
+
+				AdvisorSeverity severity = (peakThreadPct >= 95.0 || peakGcPct >= 20.0 || peakCpu >= 95.0)
+						? AdvisorSeverity.CRITICAL : AdvisorSeverity.WARNING;
+
+				String id = "resource-pressure-" + sanitizeId(serverId);
+				String title = String.format(java.util.Locale.US,
+						"Unmitigated Resource Pressure on '%s' (%d strained buckets, %.1f%% blocked)",
+						serverId, strainedBuckets, blockRatioPct);
+
+				String explanation = String.format(java.util.Locale.US,
+						"Node '%s' experienced %d time buckets of high JVM/Tomcat pressure (Peak CPU: %.1f%%, Peak Busy Threads: %d/%d [%.1f%%], Peak GC Overhead: %.1f%%) " +
+						"while only %.1f%% of requests were rate-limit blocked (%d of %d requests). " +
+						"This pattern typically indicates expensive application endpoints (such as search or catalog queries) or low-frequency distributed scraping operating below current Valve thresholds.",
+						serverId, strainedBuckets, peakCpu, peakBusyThreads, maxThreads, peakThreadPct, peakGcPct,
+						blockRatioPct, blockedReqs, totalReqs);
+
+				String recommendation = String.format(
+						"Inspect top target endpoints for '%s' in the Endpoints tab (/analytics?tab=endpoints&servers=%s) and consider adding a tighter path-specific Valve (e.g. targeting /api/v1/search or /catalog/details) or enabling activeSampleThreshold to capture sub-limit scrapers.",
+						serverId, serverId);
+
+				findings.add(new AdvisorFinding(
+						id,
+						AdvisorCategory.RESOURCE_PRESSURE,
+						severity,
+						title,
+						serverId,
+						"Host / JVM",
+						String.format(java.util.Locale.US, "CPU %.0f%% | Threads %.0f%% | GC %.1f%%", peakCpu, peakThreadPct, peakGcPct),
+						"Host Resource Telemetry",
+						ClientType.UNKNOWN,
+						totalReqs,
+						blockedReqs,
+						blockRatioPct,
+						strainedBuckets,
+						null,
+						null,
+						null,
+						explanation,
+						recommendation,
+						null,
+						null
+				));
+			}, params.toArray());
+		} catch (Exception e) {
+			log.debug("Skipping unmitigated resource pressure check: {}", e.getMessage());
 		}
 	}
 

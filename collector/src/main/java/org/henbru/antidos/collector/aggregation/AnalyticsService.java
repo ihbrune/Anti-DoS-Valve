@@ -61,6 +61,12 @@ public class AnalyticsService {
 	private final UserAgentMemoryService userAgentMemoryService;
 	private final EndpointAnalyticsService endpointAnalyticsService;
 	private final org.henbru.antidos.collector.storage.UaMitigationRollupRepository uaMitigationRollupRepository;
+	private ServerResourceService serverResourceService;
+
+	@Autowired(required = false)
+	public void setServerResourceService(ServerResourceService serverResourceService) {
+		this.serverResourceService = serverResourceService;
+	}
 
 	@Autowired
 	public AnalyticsService(
@@ -276,6 +282,7 @@ public class AnalyticsService {
 		boolean isAdvisor = needAll || "advisor".equalsIgnoreCase(tab);
 		boolean isUserAgents = needAll || "useragents".equalsIgnoreCase(tab);
 		boolean isEndpoints = needAll || "endpoints".equalsIgnoreCase(tab);
+		boolean isResources = needAll || "charts".equalsIgnoreCase(tab) || "resources".equalsIgnoreCase(tab);
 
 		// 1. Timeline Points (always required for KPI cards and timeline chart)
 		List<TimelinePoint> timeline = subnetRollupRepository.findTimeline(servers, valves, from, to);
@@ -463,6 +470,10 @@ public class AnalyticsService {
 		EndpointAnalyticsService.EndpointAnalyticsDashboard endpoints = (isEndpoints && endpointAnalyticsService != null)
 				? endpointAnalyticsService.getEndpointAnalytics(safeHours, servers, valves, excludeInternal, excludeAutomated, endpointStatus, 50) : null;
 
+		// 7. Server Resource Correlation (CPU, Heap Floor/Peak, Busy Threads, GC Overhead vs Traffic)
+		org.henbru.antidos.collector.model.ServerResourceCorrelationDto resourceCorrelation = (isResources && serverResourceService != null)
+				? serverResourceService.getCorrelation(safeHours, from, to, servers, valves, null) : null;
+
 		return new AnalyticsDashboardDto(
 				from,
 				to,
@@ -481,7 +492,8 @@ public class AnalyticsService {
 				effectiveTraffic,
 				effectiveAuth,
 				userAgents,
-				endpoints
+				endpoints,
+				resourceCorrelation
 		);
 	}
 

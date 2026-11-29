@@ -254,6 +254,21 @@ public class DailyReportService {
 			long maxMs
 	) {}
 
+	public record ServerResourceSummary(
+			String serverId,
+			long samples,
+			Double avgCpuPct,
+			Double peakCpuPct,
+			Double floorHeapPct,
+			Double peakHeapPct,
+			Integer peakBusyThreads,
+			Integer maxThreads,
+			long gcTimeDeltaMs,
+			Double gcOverheadPct,
+			Double avgLatencyMs,
+			Long peakLatencyMs
+	) {}
+
 	public record OutageLog(
 			String serverId,
 			Instant pollTime,
@@ -1263,6 +1278,9 @@ public class DailyReportService {
 		// 8b. Query Dynamic Mitigations & Autonomous Defense Telemetry
 		DailyMitigationSummary mitigationSummary = queryDailyMitigations(startInstant, endInstant);
 
+		// 8c. Query Host & Runtime Resource Telemetry Summaries (from server_resource_rollups)
+		List<ServerResourceSummary> serverResourceSummaries = queryServerResourceSummaries(startInstant, endInstant);
+
 		// 9. Overall Status Classification (strictly based on hard HTTP 429 blocks, never soft marking/simulation)
 		String status;
 		double blockRateFleet = totalRequests > 0 ? (totalBlocked * 100.0) / totalRequests : 0.0;
@@ -1295,7 +1313,8 @@ public class DailyReportService {
 				verifiedBots, valveCapacityAudits, fingerprintAnomalies, baselineSurges,
 				noteMarkdown, numFmt,
 				fleetAuthRequests, fleetAuthTrackedRequests,
-				mitigationSummary
+				mitigationSummary,
+				serverResourceSummaries
 		);
 
 		DailyReport report = new DailyReport(
@@ -1380,7 +1399,8 @@ public class DailyReportService {
 			NumberFormat numFmt,
 			long fleetAuthRequests,
 			long fleetAuthTrackedRequests,
-			DailyMitigationSummary mitigationSummary
+			DailyMitigationSummary mitigationSummary,
+			List<ServerResourceSummary> serverResourceSummaries
 	) {
 		StringBuilder sb = new StringBuilder();
 
@@ -1760,6 +1780,38 @@ public class DailyReportService {
 						.append(String.format(Locale.US, "%.1fms", stat.avgMs())).append(" | ")
 						.append(numFmt.format(stat.maxMs())).append("ms | ")
 						.append(incidentStr).append(" |\n");
+			}
+			sb.append("\n");
+		}
+
+		// Host & Runtime Resource Telemetry Summary Table
+		if (serverResourceSummaries != null && !serverResourceSummaries.isEmpty()) {
+			sb.append("### 💻 Host & Runtime Resource Telemetry\n\n");
+			sb.append("| Server Node | Samples | CPU (Avg / Peak) | Heap (Post-GC Floor / Peak) | Peak Busy Threads | GC Pause (Overhead %) | Poll Latency (Avg / Peak) |\n");
+			sb.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n");
+			for (ServerResourceSummary res : serverResourceSummaries) {
+				String cpuStr = (res.avgCpuPct() != null && res.peakCpuPct() != null)
+						? String.format(Locale.US, "%.1f%% / %.1f%%", res.avgCpuPct(), res.peakCpuPct()) : "–";
+				String heapStr = (res.floorHeapPct() != null && res.peakHeapPct() != null)
+						? String.format(Locale.US, "%.1f%% / %.1f%%", res.floorHeapPct(), res.peakHeapPct()) : "–";
+				String threadStr = res.peakBusyThreads() != null
+						? (res.maxThreads() != null && res.maxThreads() > 0
+								? String.format(Locale.US, "%d / %d (%.1f%%)", res.peakBusyThreads(), res.maxThreads(), res.peakBusyThreads() * 100.0 / res.maxThreads())
+								: String.valueOf(res.peakBusyThreads()))
+						: "–";
+				String gcStr = res.gcOverheadPct() != null
+						? String.format(Locale.US, "%s ms (%.2f%%)", numFmt.format(res.gcTimeDeltaMs()), res.gcOverheadPct())
+						: (res.gcTimeDeltaMs() > 0 ? numFmt.format(res.gcTimeDeltaMs()) + " ms" : "–");
+				String latStr = (res.avgLatencyMs() != null && res.peakLatencyMs() != null)
+						? String.format(Locale.US, "%.1fms / %dms", res.avgLatencyMs(), res.peakLatencyMs()) : "–";
+
+				sb.append("| `").append(res.serverId()).append("` | ")
+						.append(numFmt.format(res.samples())).append(" | ")
+						.append(cpuStr).append(" | ")
+						.append(heapStr).append(" | ")
+						.append(threadStr).append(" | ")
+						.append(gcStr).append(" | ")
+						.append(latStr).append(" |\n");
 			}
 			sb.append("\n");
 		}
@@ -3220,5 +3272,65 @@ public class DailyReportService {
 			}
 		}
 		return clientType != null ? clientType.name() : "UNKNOWN";
+	}
+
+	private List<ServerResourceSummary> queryServerResourceSummaries(Instant startInstant, Instant endInstant) {
+		List<ServerResourceSummary> list = new ArrayList<>();
+		try {
+			String sql = """
+					SELECT server_id,
+					       SUM(sample_count) AS total_samples,
+					       SUM(cpu_samples) AS cpu_samples,
+					       SUM(sum_process_cpu_pct) AS sum_cpu,
+					       MAX(max_process_cpu_pct) AS peak_cpu,
+					       MIN(min_heap_used_pct) AS floor_heap,
+					       MAX(max_heap_used_pct) AS peak_heap,
+					       MAX(max_busy_threads) AS peak_threads,
+					       MAX(last_max_threads) AS max_threads,
+					       COALESCE(SUM(gc_time_delta_ms), 0) AS gc_time_ms,
+					       COALESCE(SUM(gc_elapsed_ms), 0) AS gc_elapsed_ms,
+					       SUM(latency_samples) AS lat_samples,
+					       SUM(sum_response_time_ms) AS sum_lat_ms,
+					       MAX(max_response_time_ms) AS peak_lat_ms
+					FROM server_resource_rollups
+					WHERE bucket_start >= ? AND bucket_start < ?
+					GROUP BY server_id
+					ORDER BY server_id
+					""";
+
+			jdbcTemplate.query(sql, rs -> {
+				int cpuN = rs.getInt("cpu_samples");
+				Double avgCpu = cpuN > 0 ? Math.round((rs.getDouble("sum_cpu") / cpuN) * 10.0) / 10.0 : null;
+				Double peakCpu = rs.getObject("peak_cpu") != null ? Math.round(rs.getDouble("peak_cpu") * 10.0) / 10.0 : null;
+				Double floorHeap = rs.getObject("floor_heap") != null ? Math.round(rs.getDouble("floor_heap") * 10.0) / 10.0 : null;
+				Double peakHeap = rs.getObject("peak_heap") != null ? Math.round(rs.getDouble("peak_heap") * 10.0) / 10.0 : null;
+				Integer peakThreads = rs.getObject("peak_threads") != null ? rs.getInt("peak_threads") : null;
+				Integer maxThreads = rs.getObject("max_threads") != null ? rs.getInt("max_threads") : null;
+				long gcTime = rs.getLong("gc_time_ms");
+				long gcElapsed = rs.getLong("gc_elapsed_ms");
+				Double gcOverhead = gcElapsed > 0 ? Math.round(Math.min(100.0, (gcTime * 100.0) / gcElapsed) * 100.0) / 100.0 : null;
+				int latN = rs.getInt("lat_samples");
+				Double avgLat = latN > 0 ? Math.round(((double) rs.getLong("sum_lat_ms") / latN) * 10.0) / 10.0 : null;
+				Long peakLat = rs.getObject("peak_lat_ms") != null ? rs.getLong("peak_lat_ms") : null;
+
+				list.add(new ServerResourceSummary(
+						rs.getString("server_id"),
+						rs.getLong("total_samples"),
+						avgCpu,
+						peakCpu,
+						floorHeap,
+						peakHeap,
+						peakThreads,
+						maxThreads,
+						gcTime,
+						gcOverhead,
+						avgLat,
+						peakLat
+				));
+			}, Timestamp.from(startInstant), Timestamp.from(endInstant));
+		} catch (Exception e) {
+			log.debug("Server resource telemetry summary skipped for daily report: {}", e.getMessage());
+		}
+		return list;
 	}
 }

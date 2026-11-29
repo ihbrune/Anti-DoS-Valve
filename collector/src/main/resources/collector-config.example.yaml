@@ -54,6 +54,9 @@ collector:
   # Subnet rollup aggregation retention horizon (default: 30 days, provides 30-day baseline analytics)
   rollup-retention-days: 30
 
+  # Time-bucket resolution in minutes for persistent server resource telemetry rollups (CPU, Heap, Threads, GC; default: 5 minutes)
+  resource-rollup-window-minutes: 5
+
   # Tiered Subnet Rollup Compaction (default: 7 days for benign low-activity traffic):
   # Rollups with zero security incidents (blocked_requests = 0 AND marked_requests = 0) and minimal request volume
   # (total_requests <= low-activity-rollup-max-requests) are purged after 7 days.

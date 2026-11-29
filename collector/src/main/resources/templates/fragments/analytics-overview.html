@@ -34,6 +34,12 @@
                         style="padding: 5px 12px; font-size: 12px;">
                         <span>&#x1F4CA;</span> Timeline &amp; Bot-Mix
                     </button>
+                    <button type="button" class="btn" th:classappend="${activeTab == 'resources' ? 'btn-primary' : ''}"
+                        th:attr="hx-get=@{/fragments/analytics-overview(hours=${selectedHours},tab='resources',servers=${selectedServers},valves=${selectedValves},scatterGroupBy=${scatterGroupBy},scatterTrafficFilter=${scatterTrafficFilter},scatterAuthFilter=${scatterAuthFilter},excludeInternal=${excludeInternal},excludeAutomated=${excludeAutomated},endpointStatus=${endpointStatus})}"
+                        hx-target="#analytics-container" hx-swap="outerHTML"
+                        style="padding: 5px 12px; font-size: 12px;">
+                        <span>&#x1F4C8;</span> Server Load
+                    </button>
                     <button type="button" class="btn" th:classappend="${activeTab == 'scatter' ? 'btn-primary' : ''}"
                         th:attr="hx-get=@{/fragments/analytics-overview(hours=${selectedHours},tab='scatter',servers=${selectedServers},valves=${selectedValves},scatterGroupBy=${scatterGroupBy},scatterTrafficFilter=${scatterTrafficFilter},scatterAuthFilter=${scatterAuthFilter},excludeInternal=${excludeInternal},excludeAutomated=${excludeAutomated},endpointStatus=${endpointStatus})}"
                         hx-target="#analytics-container" hx-swap="outerHTML"
@@ -122,7 +128,7 @@
         </div>
 
         <!-- Empty State -->
-        <div th:if="${analytics == null or (analytics.timeline.empty and analytics.composition.empty and analytics.scatterPoints.empty and (analytics.advisorReport == null or analytics.advisorReport.findings.empty))}"
+        <div th:if="${analytics == null or (analytics.timeline.empty and analytics.composition.empty and analytics.scatterPoints.empty and (analytics.advisorReport == null or analytics.advisorReport.findings.empty) and (analytics.resourceCorrelation == null or (!analytics.resourceCorrelation.hasResourceTelemetry and !analytics.resourceCorrelation.hasTrafficTelemetry)))}"
             style="text-align: center; padding: 40px 20px; color: var(--text-muted);">
             <div style="font-size: 32px; margin-bottom: 8px;">&#x1F4BE;</div>
             <div style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">No
@@ -139,7 +145,7 @@
         </div>
 
         <!-- View A: Timeline & Bot-Mix Charts (Step 1) -->
-        <div th:if="${analytics != null and (!analytics.timeline.empty or !analytics.composition.empty) and activeTab != 'scatter' and activeTab != 'advisor' and activeTab != 'useragents' and activeTab != 'endpoints'}"
+        <div th:if="${analytics != null and (!analytics.timeline.empty or !analytics.composition.empty) and activeTab != 'resources' and activeTab != 'scatter' and activeTab != 'advisor' and activeTab != 'useragents' and activeTab != 'endpoints'}"
             style="display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr); gap: 20px; align-items: stretch;">
 
             <!-- Left Column: Traffic & Attack Timeline -->
@@ -1749,6 +1755,90 @@
             </div>
         </div>
 
+        <!-- View F: Fleet Server Load & Resource Correlation -->
+        <div th:if="${analytics != null and activeTab == 'resources'}"
+            style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-md); padding: 16px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+                <div>
+                    <div style="font-weight: 600; font-size: 13.5px; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
+                        <span>&#x1F4C8;</span> Server Load &amp; Traffic Correlation
+                        <span th:if="${analytics.resourceCorrelation != null and analytics.resourceCorrelation.heapFloorDriftPct != null and analytics.resourceCorrelation.heapFloorDriftPct >= 10.0}"
+                            class="badge badge-warning" style="font-size: 11px;"
+                            th:text="'Heap Floor Drift +' + ${#numbers.formatDecimal(analytics.resourceCorrelation.heapFloorDriftPct, 1, 1)} + '%'">Heap Drift</span>
+                    </div>
+                    <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">
+                        Heap Post-GC Floor (Min) isolates retained Old-Gen/session growth from young-generation sawtooth peaks; GC Overhead % is exact cumulative pause time divided by elapsed wall time.
+                    </div>
+                </div>
+                <div class="filter-btn-group" id="fleet-resource-focus-pills">
+                    <button type="button" class="filter-btn active" data-focus="overview"
+                        onclick="window.setFleetResourceFocus('overview')">Overview</button>
+                    <button type="button" class="filter-btn" data-focus="cpu_threads"
+                        onclick="window.setFleetResourceFocus('cpu_threads')">CPU &amp; Threads</button>
+                    <button type="button" class="filter-btn" data-focus="heap_sawtooth"
+                        onclick="window.setFleetResourceFocus('heap_sawtooth')">Heap Floor vs Peak</button>
+                    <button type="button" class="filter-btn" data-focus="gc_latency"
+                        onclick="window.setFleetResourceFocus('gc_latency')">GC &amp; Latency</button>
+                </div>
+            </div>
+
+            <div th:if="${analytics.resourceCorrelation != null and (analytics.resourceCorrelation.hasResourceTelemetry or analytics.resourceCorrelation.hasTrafficTelemetry)}"
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; margin-bottom: 16px;">
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 3px;">Process CPU (Avg / Peak)</div>
+                    <div style="font-size: 14px; font-weight: 700; color: var(--text-primary);">
+                        <span th:if="${analytics.resourceCorrelation.avgProcessCpuPct != null}"
+                            th:text="${#numbers.formatDecimal(analytics.resourceCorrelation.avgProcessCpuPct, 1, 1)} + '% / ' + ${#numbers.formatDecimal(analytics.resourceCorrelation.peakProcessCpuPct, 1, 1)} + '%'">-</span>
+                        <span th:unless="${analytics.resourceCorrelation.avgProcessCpuPct != null}" style="color: var(--text-muted);">N/A</span>
+                    </div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 3px;">Heap (Post-GC Floor / Peak)</div>
+                    <div style="font-size: 14px; font-weight: 700; color: var(--text-primary);">
+                        <span th:if="${analytics.resourceCorrelation.minHeapFloorPct != null}"
+                            th:text="${#numbers.formatDecimal(analytics.resourceCorrelation.minHeapFloorPct, 1, 1)} + '% / ' + ${#numbers.formatDecimal(analytics.resourceCorrelation.maxHeapPeakPct, 1, 1)} + '%'">-</span>
+                        <span th:unless="${analytics.resourceCorrelation.minHeapFloorPct != null}" style="color: var(--text-muted);">N/A</span>
+                    </div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 3px;">Busy Threads (Avg / Peak)</div>
+                    <div style="font-size: 14px; font-weight: 700; color: var(--text-primary);">
+                        <span th:if="${analytics.resourceCorrelation.peakBusyThreads != null}"
+                            th:text="${#numbers.formatDecimal(analytics.resourceCorrelation.avgBusyThreadsPct != null ? analytics.resourceCorrelation.avgBusyThreadsPct : 0, 1, 1)} + '% / ' + ${#numbers.formatDecimal(analytics.resourceCorrelation.peakBusyThreadsPct != null ? analytics.resourceCorrelation.peakBusyThreadsPct : 0, 1, 1)} + '%'">-</span>
+                        <span th:unless="${analytics.resourceCorrelation.peakBusyThreads != null}" style="color: var(--text-muted);">N/A</span>
+                    </div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 3px;">GC Overhead (Avg / Peak)</div>
+                    <div style="font-size: 14px; font-weight: 700; color: var(--text-primary);">
+                        <span th:if="${analytics.resourceCorrelation.avgGcOverheadPct != null}"
+                            th:text="${#numbers.formatDecimal(analytics.resourceCorrelation.avgGcOverheadPct, 1, 2)} + '% / ' + ${#numbers.formatDecimal(analytics.resourceCorrelation.peakGcOverheadPct, 1, 2)} + '%'">-</span>
+                        <span th:unless="${analytics.resourceCorrelation.avgGcOverheadPct != null}" style="color: var(--text-muted);">N/A</span>
+                    </div>
+                </div>
+                <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                    <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 3px;">Poll Latency (Avg / Peak)</div>
+                    <div style="font-size: 14px; font-weight: 700; color: var(--text-primary);">
+                        <span th:if="${analytics.resourceCorrelation.avgResponseTimeMs != null}"
+                            th:text="${#numbers.formatDecimal(analytics.resourceCorrelation.avgResponseTimeMs, 1, 1)} + ' ms / ' + ${analytics.resourceCorrelation.peakResponseTimeMs} + ' ms'">-</span>
+                        <span th:unless="${analytics.resourceCorrelation.avgResponseTimeMs != null}" style="color: var(--text-muted);">N/A</span>
+                    </div>
+                </div>
+            </div>
+
+            <div th:if="${analytics.resourceCorrelation == null or (!analytics.resourceCorrelation.hasResourceTelemetry and !analytics.resourceCorrelation.hasTrafficTelemetry)}"
+                style="text-align: center; padding: 36px 20px; color: var(--text-muted);">
+                <div style="font-size: 28px; margin-bottom: 6px;">&#x1F4C9;</div>
+                <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">No Server Resource Rollups Recorded Yet</div>
+                <div style="font-size: 12px;">Host CPU, heap, thread, and GC deltas are persisted automatically during polling cycles.</div>
+            </div>
+
+            <div th:if="${analytics.resourceCorrelation != null and (analytics.resourceCorrelation.hasResourceTelemetry or analytics.resourceCorrelation.hasTrafficTelemetry)}"
+                class="chart-container-box" style="height: 340px; max-height: 340px; position: relative; overflow: hidden;">
+                <canvas id="fleetResourceCorrelationChart"></canvas>
+            </div>
+        </div>
+
         <!-- Hidden Raw JSON container for safe chart initialization (must use th:utext to avoid HTML entity encoding &quot; in script tags) -->
         <script type="application/json" class="analytics-data-payload" id="analytics-data-payload"
             th:utext="${analyticsJson != null ? analyticsJson : '{}'}"></script>
@@ -1781,6 +1871,14 @@
                         }
                         if (document.getElementById('scatterChart') && data.scatterPoints) {
                             window.AntiDoSCharts.renderScatter('scatterChart', data.scatterPoints);
+                        }
+                        if (document.getElementById('fleetResourceCorrelationChart') && data.resourceCorrelation) {
+                            const fleetFocus = window.__fleetResourceFocusMode || 'overview';
+                            document.querySelectorAll('#fleet-resource-focus-pills .filter-btn').forEach(p => {
+                                if (p.getAttribute('data-focus') === fleetFocus) p.classList.add('active');
+                                else p.classList.remove('active');
+                            });
+                            window.AntiDoSCharts.renderResourceCorrelation('fleetResourceCorrelationChart', data.resourceCorrelation, fleetFocus);
                         }
                     } catch (e) {
                         console.error('Failed to parse analytics payload:', e);
@@ -1921,6 +2019,11 @@
                             console.error('Copy failed:', err);
                         });
                     }
+                };
+
+                window.setFleetResourceFocus = function (mode) {
+                    window.__fleetResourceFocusMode = mode || 'overview';
+                    doInitCharts();
                 };
 
                 scheduleInit();

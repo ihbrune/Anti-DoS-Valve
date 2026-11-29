@@ -52,6 +52,7 @@ public class CollectorPollerService {
 	private final ExecutorService pollerExecutor;
 	private org.henbru.antidos.collector.aggregation.RollupAggregationService rollupAggregationService;
 	private org.henbru.antidos.collector.mitigation.MitigationService mitigationService;
+	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
 
 	private final java.util.concurrent.ConcurrentMap<String, Integer> knownConfigHashes = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -63,6 +64,11 @@ public class CollectorPollerService {
 	@Autowired(required = false)
 	public void setMitigationService(org.henbru.antidos.collector.mitigation.MitigationService mitigationService) {
 		this.mitigationService = mitigationService;
+	}
+
+	@Autowired(required = false)
+	public void setServerResourceService(org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService) {
+		this.serverResourceService = serverResourceService;
 	}
 
 	@Autowired
@@ -231,6 +237,13 @@ public class CollectorPollerService {
 					sys != null ? sys.tomcatBusyThreads() : null,
 					sys != null ? sys.tomcatMaxThreads() : null
 			));
+			if (serverResourceService != null) {
+				try {
+					serverResourceService.recordEndpointPoll(endpoint.getName(), now, overviewDuration, sys);
+				} catch (Exception e) {
+					log.debug("Failed to record server resource rollup for '{}': {}", endpoint.getName(), e.getMessage());
+				}
+			}
 
 			java.util.Set<String> activeIncludedValveNames = new java.util.HashSet<>();
 			long endpointTimeoutMs = properties.getEndpointPollTimeoutMs();

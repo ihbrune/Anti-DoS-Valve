@@ -130,6 +130,12 @@ public class CollectorForensicTools {
 	private final NetworkAnnotationService networkAnnotationService;
 	private final DailyReportService dailyReportService;
 	private final MitigationService mitigationService;
+	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
+
+	@Autowired(required = false)
+	public void setServerResourceService(org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService) {
+		this.serverResourceService = serverResourceService;
+	}
 
 	@Autowired
 	public CollectorForensicTools(
@@ -347,6 +353,20 @@ public class CollectorForensicTools {
 				), List.of()),
 				false,
 				this::executeCompareWindows
+		));
+
+		tools.add(new ToolSpec(
+				"query_server_resources",
+				"Query Server Resource & Load Correlation",
+				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts.",
+				objectSchema(Map.of(
+						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
+						"servers", strArrayProp("Optional filter list of server IDs."),
+						"valves", strArrayProp("Optional filter list of Valve monitor names.")
+				), List.of()),
+				false,
+				this::executeQueryServerResources
 		));
 
 		tools.add(new ToolSpec(
@@ -695,6 +715,42 @@ public class CollectorForensicTools {
 		out.put("hasMore", hasMore);
 		out.put("nextOffset", hasMore ? offset + profiles.size() : null);
 		out.put("profiles", profiles);
+		return out;
+	}
+
+	private Object executeQueryServerResources(Map<String, Object> args) {
+		if (serverResourceService == null) {
+			throw new IllegalStateException("ServerResourceService is not available.");
+		}
+		ResolvedWindow win = resolveWindow(args, 24);
+		List<String> servers = asStringList(args.get("servers"));
+		List<String> valves = asStringList(args.get("valves"));
+		org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto =
+				serverResourceService.getCorrelation(win.hours(), win.from(), win.to(), servers, valves, null);
+
+		String summary = String.format(
+				Locale.ROOT,
+				"Server resource correlation (%dh, %dm buckets): %d samples | Requests: %d (blocked: %d, marked: %d) | CPU avg/peak: %s%% / %s%% | Heap floor/peak: %s%% / %s%% | Busy threads avg/peak: %s%% / %s%% | GC overhead avg/peak: %s%% / %s%%.",
+				dto.hours(),
+				dto.bucketMinutes(),
+				dto.totalSamples(),
+				dto.totalRequests(),
+				dto.totalBlocked(),
+				dto.totalMarked(),
+				dto.avgProcessCpuPct() != null ? dto.avgProcessCpuPct() : "N/A",
+				dto.peakProcessCpuPct() != null ? dto.peakProcessCpuPct() : "N/A",
+				dto.minHeapFloorPct() != null ? dto.minHeapFloorPct() : "N/A",
+				dto.maxHeapPeakPct() != null ? dto.maxHeapPeakPct() : "N/A",
+				dto.avgBusyThreadsPct() != null ? dto.avgBusyThreadsPct() : "N/A",
+				dto.peakBusyThreadsPct() != null ? dto.peakBusyThreadsPct() : "N/A",
+				dto.avgGcOverheadPct() != null ? dto.avgGcOverheadPct() : "N/A",
+				dto.peakGcOverheadPct() != null ? dto.peakGcOverheadPct() : "N/A"
+		);
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("summary", summary);
+		out.put("analysisWindow", win);
+		out.put("correlation", dto);
 		return out;
 	}
 

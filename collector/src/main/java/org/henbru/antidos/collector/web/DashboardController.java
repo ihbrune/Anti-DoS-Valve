@@ -64,6 +64,12 @@ public class DashboardController {
 	private final org.henbru.antidos.collector.aggregation.UserAgentMemoryService userAgentMemoryService;
 	private final org.henbru.antidos.collector.aggregation.EndpointAnalyticsService endpointAnalyticsService;
 	private final org.henbru.antidos.collector.diagnosis.BlockDiagnosisService blockDiagnosisService;
+	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setServerResourceService(org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService) {
+		this.serverResourceService = serverResourceService;
+	}
 
 	@org.springframework.beans.factory.annotation.Autowired
 	public DashboardController(
@@ -789,11 +795,16 @@ public class DashboardController {
 		return "redirect:/profiles";
 	}
 
+	public String serverDetails(String serverId, String valve, String status, Model model) {
+		return serverDetails(serverId, valve, status, 6, model);
+	}
+
 	@GetMapping({"/server/{serverId}", "/servers/{serverId}"})
 	public String serverDetails(
 			@PathVariable(name = "serverId") String serverId,
 			@RequestParam(name = "valve", required = false) String valve,
 			@RequestParam(name = "status", required = false, defaultValue = "ALL") String status,
+			@RequestParam(name = "resourceHours", defaultValue = "6") int resourceHours,
 			Model model) {
 		String effectiveStatus = (status != null && !status.isBlank()) ? status.trim().toUpperCase() : "ALL";
 		if (!"BLOCKED".equals(effectiveStatus) && !"ACTIVE".equals(effectiveStatus) && !"MARKED".equals(effectiveStatus)) {
@@ -930,7 +941,37 @@ public class DashboardController {
 		model.addAttribute("recentSlots", recentSlots);
 		model.addAttribute("recentEvents", recentEvents);
 		model.addAttribute("slotEventsMap", slotEventsMap);
+		populateServerResourceModel(serverId, effectiveValve, resourceHours, model);
 		return "server-details";
+	}
+
+	@GetMapping("/fragments/server-resources")
+	public String serverResourcesFragment(
+			@RequestParam("serverId") String serverId,
+			@RequestParam(name = "hours", defaultValue = "6") int hours,
+			@RequestParam(name = "valve", required = false) String valve,
+			Model model) {
+		String effectiveValve = (valve != null && !valve.isBlank()) ? valve.trim() : null;
+		populateServerResourceModel(serverId, effectiveValve, hours, model);
+		return "fragments/server-resource-correlation :: serverResourceCard";
+	}
+
+	private void populateServerResourceModel(String serverId, String valve, int hours, Model model) {
+		int safeHours = hours > 0 ? hours : 6;
+		org.henbru.antidos.collector.model.ServerResourceCorrelationDto res = serverResourceService != null
+				? serverResourceService.getCorrelation(
+						safeHours,
+						null,
+						null,
+						List.of(serverId),
+						valve != null ? List.of(valve) : null,
+						null)
+				: null;
+		model.addAttribute("serverId", serverId);
+		model.addAttribute("selectedValve", valve);
+		model.addAttribute("resourceHours", safeHours);
+		model.addAttribute("serverResources", res);
+		model.addAttribute("serverResourcesJson", res != null ? toJson(res) : "{}");
 	}
 
 	@PostMapping("/server/{serverId}/valves/{valveName}/delete")

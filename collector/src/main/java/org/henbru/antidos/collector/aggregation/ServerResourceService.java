@@ -1,0 +1,766 @@
+package org.henbru.antidos.collector.aggregation;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
+import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
+import org.henbru.antidos.collector.model.ServerResourceCorrelationDto;
+import org.henbru.antidos.collector.model.ServerResourceRollup;
+import org.henbru.antidos.collector.model.SystemMetricsDto;
+import org.henbru.antidos.collector.model.TimelinePoint;
+import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
+import org.henbru.antidos.collector.storage.SubnetRollupRepository;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+
+/**
+ * Aggregates host/JVM resource telemetry into time-bucketed rollups, computes exact
+ * cumulative GC pause deltas between polls, and correlates server resource curves
+ * with incoming/blocked/marked traffic windows.
+ */
+@Service
+public class ServerResourceService {
+
+	private static final long MAX_GC_DELTA_GAP_MS = 600_000L; // 10 minutes
+	private static final long BYTES_PER_MB = 1024L * 1024L;
+
+	private record GcBaseline(Instant pollTime, Long gcCount, Long gcTimeMs) {}
+
+	private static final class ServerBucketAcc {
+		int sampleCount;
+		int cpuSamples;
+		Double minCpu;
+		double sumCpu;
+		Double maxCpu;
+		int sysCpuSamples;
+		Double minSysCpu;
+		double sumSysCpu;
+		Double maxSysCpu;
+		int loadSamples;
+		Double minLoad;
+		double sumLoad;
+		Double maxLoad;
+		int heapSamples;
+		Double minHeapPct;
+		double sumHeapPct;
+		Double maxHeapPct;
+		Long minHeapBytes;
+		Long maxHeapBytes;
+		Long lastHeapMaxBytes;
+		int threadSamples;
+		Integer minThreads;
+		long sumThreads;
+		Integer maxThreads;
+		Integer lastMaxThreads;
+		long gcCountDelta;
+		long gcTimeDeltaMs;
+		long gcElapsedMs;
+		int latencySamples;
+		Long minLatencyMs;
+		long sumLatencyMs;
+		Long maxLatencyMs;
+
+		void add(ServerResourceRollup r) {
+			sampleCount += r.sampleCount();
+			if (r.cpuSamples() > 0) {
+				cpuSamples += r.cpuSamples();
+				sumCpu += r.sumProcessCpuPct();
+				minCpu = minDouble(minCpu, r.minProcessCpuPct());
+				maxCpu = maxDouble(maxCpu, r.maxProcessCpuPct());
+			}
+			if (r.sysCpuSamples() > 0) {
+				sysCpuSamples += r.sysCpuSamples();
+				sumSysCpu += r.sumSystemCpuPct();
+				minSysCpu = minDouble(minSysCpu, r.minSystemCpuPct());
+				maxSysCpu = maxDouble(maxSysCpu, r.maxSystemCpuPct());
+			}
+			if (r.loadSamples() > 0) {
+				loadSamples += r.loadSamples();
+				sumLoad += r.sumSystemLoadAvg();
+				minLoad = minDouble(minLoad, r.minSystemLoadAvg());
+				maxLoad = maxDouble(maxLoad, r.maxSystemLoadAvg());
+			}
+			if (r.heapSamples() > 0) {
+				heapSamples += r.heapSamples();
+				sumHeapPct += r.sumHeapUsedPct();
+				minHeapPct = minDouble(minHeapPct, r.minHeapUsedPct());
+				maxHeapPct = maxDouble(maxHeapPct, r.maxHeapUsedPct());
+				minHeapBytes = minLong(minHeapBytes, r.minHeapUsedBytes());
+				maxHeapBytes = maxLong(maxHeapBytes, r.maxHeapUsedBytes());
+			}
+			if (r.lastHeapMaxBytes() != null && r.lastHeapMaxBytes() > 0) {
+				lastHeapMaxBytes = r.lastHeapMaxBytes();
+			}
+			if (r.threadSamples() > 0) {
+				threadSamples += r.threadSamples();
+				sumThreads += r.sumBusyThreads();
+				minThreads = minInt(minThreads, r.minBusyThreads());
+				maxThreads = maxInt(maxThreads, r.maxBusyThreads());
+			}
+			if (r.lastMaxThreads() != null && r.lastMaxThreads() > 0) {
+				lastMaxThreads = r.lastMaxThreads();
+			}
+			gcCountDelta += r.gcCountDelta();
+			gcTimeDeltaMs += r.gcTimeDeltaMs();
+			gcElapsedMs += r.gcElapsedMs();
+			if (r.latencySamples() > 0) {
+				latencySamples += r.latencySamples();
+				sumLatencyMs += r.sumResponseTimeMs();
+				minLatencyMs = minLong(minLatencyMs, r.minResponseTimeMs());
+				maxLatencyMs = maxLong(maxLatencyMs, r.maxResponseTimeMs());
+			}
+		}
+	}
+
+	private static final class TrafficBucketAcc {
+		long totalRequests;
+		long slotBlockedCounters;
+		long slotMarkedCounters;
+		long eventBlockedRequests;
+		long eventMarkedRequests;
+	}
+
+	private final ServerResourceRollupRepository repository;
+	private final JdbcTemplate jdbcTemplate;
+	private final CollectorProperties properties;
+	private final SubnetRollupRepository subnetRollupRepository;
+	private final ConcurrentHashMap<String, GcBaseline> gcBaselines = new ConcurrentHashMap<>();
+
+	@Autowired
+	public ServerResourceService(
+			ServerResourceRollupRepository repository,
+			JdbcTemplate jdbcTemplate,
+			CollectorProperties properties,
+			@Autowired(required = false) SubnetRollupRepository subnetRollupRepository
+	) {
+		this.repository = repository;
+		this.jdbcTemplate = jdbcTemplate;
+		this.properties = properties;
+		this.subnetRollupRepository = subnetRollupRepository;
+	}
+
+	/**
+	 * Records a single endpoint poll observation into the configured time bucket,
+	 * converting CPU ratios to percentages and computing exact cumulative GC deltas.
+	 */
+	public void recordEndpointPoll(String serverId, Instant pollTime, long responseTimeMs, SystemMetricsDto sys) {
+		if (serverId == null || serverId.isBlank() || pollTime == null) {
+			return;
+		}
+		int bucketMinutes = properties != null ? Math.max(1, properties.getResourceRollupWindowMinutes()) : 5;
+		Instant bucketStart = alignToBucket(pollTime, bucketMinutes);
+
+		Double procCpuPct = null;
+		int cpuSamples = 0;
+		double sumCpu = 0.0;
+		if (sys != null && sys.processCpuLoad() != null && !sys.processCpuLoad().isNaN() && sys.processCpuLoad() >= 0.0) {
+			procCpuPct = clampPct(sys.processCpuLoad() * 100.0);
+			cpuSamples = 1;
+			sumCpu = procCpuPct;
+		}
+
+		Double sysCpuPct = null;
+		int sysCpuSamples = 0;
+		double sumSysCpu = 0.0;
+		if (sys != null && sys.systemCpuLoad() != null && !sys.systemCpuLoad().isNaN() && sys.systemCpuLoad() >= 0.0) {
+			sysCpuPct = clampPct(sys.systemCpuLoad() * 100.0);
+			sysCpuSamples = 1;
+			sumSysCpu = sysCpuPct;
+		}
+
+		Double loadAvg = null;
+		int loadSamples = 0;
+		double sumLoad = 0.0;
+		if (sys != null && sys.systemLoadAverage() != null && !sys.systemLoadAverage().isNaN() && sys.systemLoadAverage() >= 0.0) {
+			loadAvg = round2(sys.systemLoadAverage());
+			loadSamples = 1;
+			sumLoad = loadAvg;
+		}
+
+		Double heapPct = null;
+		Long heapUsed = null;
+		Long heapMax = null;
+		int heapSamples = 0;
+		double sumHeap = 0.0;
+		if (sys != null && sys.heapUsedPercent() != null && !sys.heapUsedPercent().isNaN() && sys.heapUsedPercent() >= 0.0) {
+			heapPct = clampPct(sys.heapUsedPercent());
+			heapSamples = 1;
+			sumHeap = heapPct;
+		}
+		if (sys != null && sys.heapUsedBytes() != null && sys.heapUsedBytes() >= 0) {
+			heapUsed = sys.heapUsedBytes();
+		}
+		if (sys != null && sys.heapMaxBytes() != null && sys.heapMaxBytes() > 0) {
+			heapMax = sys.heapMaxBytes();
+		}
+
+		Integer busyThreads = null;
+		Integer maxThreads = null;
+		int threadSamples = 0;
+		long sumThreads = 0L;
+		if (sys != null && sys.tomcatBusyThreads() != null && sys.tomcatBusyThreads() >= 0) {
+			busyThreads = sys.tomcatBusyThreads();
+			threadSamples = 1;
+			sumThreads = busyThreads;
+		}
+		if (sys != null && sys.tomcatMaxThreads() != null && sys.tomcatMaxThreads() > 0) {
+			maxThreads = sys.tomcatMaxThreads();
+		}
+
+		long[] gcDelta = computeAndUpdateGcDelta(serverId, pollTime, sys);
+
+		Long latency = responseTimeMs >= 0 ? responseTimeMs : null;
+		int latencySamples = latency != null ? 1 : 0;
+		long sumLatency = latency != null ? latency : 0L;
+
+		if (sys == null && latency == null) {
+			return;
+		}
+
+		ServerResourceRollup rollup = new ServerResourceRollup(
+				null,
+				bucketStart,
+				bucketMinutes,
+				serverId,
+				1,
+				cpuSamples, procCpuPct, sumCpu, procCpuPct,
+				sysCpuSamples, sysCpuPct, sumSysCpu, sysCpuPct,
+				loadSamples, loadAvg, sumLoad, loadAvg,
+				heapSamples, heapPct, sumHeap, heapPct,
+				heapUsed, heapUsed, heapMax,
+				threadSamples, busyThreads, sumThreads, busyThreads, maxThreads,
+				gcDelta[0], gcDelta[1], gcDelta[2],
+				latencySamples, latency, sumLatency, latency,
+				pollTime
+		);
+		repository.recordSample(rollup);
+	}
+
+	private long[] computeAndUpdateGcDelta(String serverId, Instant pollTime, SystemMetricsDto sys) {
+		if (sys == null || sys.gcCollectionTimeMs() == null || sys.gcCollectionTimeMs() < 0) {
+			return new long[] {0L, 0L, 0L};
+		}
+		Long currCount = (sys.gcCollectionCount() != null && sys.gcCollectionCount() >= 0)
+				? sys.gcCollectionCount() : null;
+		long currTime = sys.gcCollectionTimeMs();
+
+		long[] delta = new long[] {0L, 0L, 0L};
+		gcBaselines.compute(serverId, (k, prev) -> {
+			if (prev != null && pollTime.isAfter(prev.pollTime())) {
+				long elapsedMs = pollTime.toEpochMilli() - prev.pollTime().toEpochMilli();
+				boolean countValid = currCount == null || prev.gcCount() == null || currCount >= prev.gcCount();
+				if (elapsedMs > 0 && elapsedMs <= MAX_GC_DELTA_GAP_MS && countValid && currTime >= prev.gcTimeMs()) {
+					delta[0] = (currCount != null && prev.gcCount() != null) ? (currCount - prev.gcCount()) : 0L;
+					delta[1] = currTime - prev.gcTimeMs();
+					delta[2] = elapsedMs;
+				}
+			}
+			return new GcBaseline(pollTime, currCount, currTime);
+		});
+		return delta;
+	}
+
+	/**
+	 * Queries and correlates traffic volume with host/JVM resource utilization across
+	 * aligned time buckets for the specified lookback window and optional server/valve filters.
+	 */
+	public ServerResourceCorrelationDto getCorrelation(
+			int hours,
+			Instant fromTime,
+			Instant toTime,
+			List<String> servers,
+			List<String> valves,
+			Integer requestedBucketMinutes
+	) {
+		int safeHours = hours > 0 ? hours : 24;
+		int baseBucketMin = properties != null ? Math.max(1, properties.getResourceRollupWindowMinutes()) : 5;
+		int stepMinutes = resolveStepMinutes(safeHours, baseBucketMin, requestedBucketMinutes);
+
+		Instant to = toTime;
+		if (to == null) {
+			to = Instant.now();
+			if (fromTime == null && properties != null && properties.isViewerMode()) {
+				Optional<Instant> latest = repository.findLatestBucketStart(servers);
+				if (latest.isPresent() && latest.get().isBefore(to.minus(1, ChronoUnit.HOURS))) {
+					to = latest.get().plus(baseBucketMin, ChronoUnit.MINUTES);
+				}
+			}
+		}
+		Instant rawFrom = fromTime != null ? fromTime : to.minus(safeHours, ChronoUnit.HOURS);
+		Instant alignedFrom = alignToBucket(rawFrom, stepMinutes);
+		Instant alignedTo = to;
+
+		List<ServerResourceRollup> rollups = repository.findByWindow(servers, alignedFrom, alignedTo);
+		Map<Instant, Map<String, ServerBucketAcc>> resourceByBucketAndServer = new TreeMap<>();
+		for (ServerResourceRollup r : rollups) {
+			Instant aligned = alignToBucket(r.bucketStart(), stepMinutes);
+			resourceByBucketAndServer
+					.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
+					.computeIfAbsent(r.serverId(), k -> new ServerBucketAcc())
+					.add(r);
+		}
+
+		Map<Instant, TrafficBucketAcc> trafficByBucket = loadTrafficBuckets(alignedFrom, alignedTo, stepMinutes, servers, valves);
+
+		TreeSet<Instant> allBuckets = new TreeSet<>();
+		allBuckets.addAll(resourceByBucketAndServer.keySet());
+		allBuckets.addAll(trafficByBucket.keySet());
+
+		List<ResourceCorrelationPoint> points = new ArrayList<>(allBuckets.size());
+
+		long totalSamples = 0L;
+		long totalRequests = 0L;
+		long totalBlocked = 0L;
+		long totalMarked = 0L;
+
+		double winCpuSum = 0.0;
+		int winCpuWeight = 0;
+		Double winCpuPeak = null;
+
+		double winHeapSum = 0.0;
+		int winHeapWeight = 0;
+		Double winHeapMinFloor = null;
+		Double winHeapPeak = null;
+
+		double winThreadPctSum = 0.0;
+		int winThreadPctCount = 0;
+		Double winThreadPctPeak = null;
+		Integer winPeakBusyThreads = null;
+		Integer winMaxThreads = null;
+
+		long winGcTimeMs = 0L;
+		long winGcCount = 0L;
+		long winGcElapsedMs = 0L;
+		Double winGcOverheadPeak = null;
+
+		long winLatencySum = 0L;
+		int winLatencyWeight = 0;
+		Long winLatencyPeak = null;
+
+		List<Double> bucketHeapFloors = new ArrayList<>();
+		boolean hasResourceTelemetry = false;
+		boolean hasTrafficTelemetry = false;
+
+		for (Instant bucket : allBuckets) {
+			TrafficBucketAcc t = trafficByBucket.get(bucket);
+			long reqs = t != null ? t.totalRequests : 0L;
+			long blk = t != null ? (t.eventBlockedRequests > 0 ? t.eventBlockedRequests : t.slotBlockedCounters) : 0L;
+			long mrk = t != null ? (t.eventMarkedRequests > 0 ? t.eventMarkedRequests : t.slotMarkedCounters) : 0L;
+			long allowed = Math.max(0L, reqs - blk - mrk);
+			if (reqs > 0 || blk > 0 || mrk > 0) {
+				hasTrafficTelemetry = true;
+			}
+			totalRequests += reqs;
+			totalBlocked += blk;
+			totalMarked += mrk;
+
+			Map<String, ServerBucketAcc> serverMap = resourceByBucketAndServer.get(bucket);
+			int bSamples = 0;
+			Double bAvgCpu = null;
+			Double bMaxCpu = null;
+			Double bAvgSysCpu = null;
+			Double bMaxLoad = null;
+			Double bMinHeapPct = null;
+			Double bAvgHeapPct = null;
+			Double bMaxHeapPct = null;
+			Long bMinHeapMb = null;
+			Long bMaxHeapMb = null;
+			Long bHeapMaxMb = null;
+			Double bAvgBusyThreads = null;
+			Integer bMaxBusyThreads = null;
+			Integer bMaxThreads = null;
+			Double bAvgBusyThreadsPct = null;
+			Double bMaxBusyThreadsPct = null;
+			Double bGcOverheadPct = null;
+			long bGcTimeMs = 0L;
+			long bGcCount = 0L;
+			Double bAvgLatency = null;
+			Long bMaxLatency = null;
+
+			if (serverMap != null && !serverMap.isEmpty()) {
+				hasResourceTelemetry = true;
+				int bCpuN = 0;
+				double bCpuSum = 0.0;
+				int bSysCpuN = 0;
+				double bSysCpuSum = 0.0;
+
+				int bHeapN = 0;
+				double bHeapSum = 0.0;
+				double bHeapFloorSum = 0.0;
+				int bHeapFloorCount = 0;
+
+				int bThreadN = 0;
+				long bThreadSum = 0L;
+				double bThreadPctSum = 0.0;
+				int bThreadPctCount = 0;
+				int sumServerMaxBusy = 0;
+				int sumServerMaxThreads = 0;
+				boolean anyThreadCap = false;
+
+				long bGcElapsed = 0L;
+				int bLatencyN = 0;
+				long bLatencySum = 0L;
+
+				for (ServerBucketAcc acc : serverMap.values()) {
+					bSamples += acc.sampleCount;
+					if (acc.cpuSamples > 0) {
+						bCpuN += acc.cpuSamples;
+						bCpuSum += acc.sumCpu;
+						bMaxCpu = maxDouble(bMaxCpu, acc.maxCpu);
+					}
+					if (acc.sysCpuSamples > 0) {
+						bSysCpuN += acc.sysCpuSamples;
+						bSysCpuSum += acc.sumSysCpu;
+					}
+					if (acc.loadSamples > 0) {
+						bMaxLoad = maxDouble(bMaxLoad, acc.maxLoad);
+					}
+					if (acc.heapSamples > 0) {
+						bHeapN += acc.heapSamples;
+						bHeapSum += acc.sumHeapPct;
+						if (acc.minHeapPct != null) {
+							bHeapFloorSum += acc.minHeapPct;
+							bHeapFloorCount++;
+						}
+						bMaxHeapPct = maxDouble(bMaxHeapPct, acc.maxHeapPct);
+					}
+					if (acc.minHeapBytes != null) {
+						bMinHeapMb = minLong(bMinHeapMb, acc.minHeapBytes / BYTES_PER_MB);
+					}
+					if (acc.maxHeapBytes != null) {
+						bMaxHeapMb = maxLong(bMaxHeapMb, acc.maxHeapBytes / BYTES_PER_MB);
+					}
+					if (acc.lastHeapMaxBytes != null && acc.lastHeapMaxBytes > 0) {
+						bHeapMaxMb = maxLong(bHeapMaxMb, acc.lastHeapMaxBytes / BYTES_PER_MB);
+					}
+					if (acc.threadSamples > 0) {
+						bThreadN += acc.threadSamples;
+						bThreadSum += acc.sumThreads;
+						if (acc.maxThreads != null) {
+							sumServerMaxBusy += acc.maxThreads;
+						}
+						if (acc.lastMaxThreads != null && acc.lastMaxThreads > 0) {
+							anyThreadCap = true;
+							sumServerMaxThreads += acc.lastMaxThreads;
+							double serverAvgPct = ((double) acc.sumThreads / acc.threadSamples) * 100.0 / acc.lastMaxThreads;
+							bThreadPctSum += serverAvgPct;
+							bThreadPctCount++;
+							if (acc.maxThreads != null) {
+								double serverPeakPct = acc.maxThreads * 100.0 / acc.lastMaxThreads;
+								bMaxBusyThreadsPct = maxDouble(bMaxBusyThreadsPct, round1(serverPeakPct));
+							}
+						}
+					}
+					bGcTimeMs += acc.gcTimeDeltaMs;
+					bGcCount += acc.gcCountDelta;
+					bGcElapsed += acc.gcElapsedMs;
+
+					if (acc.latencySamples > 0) {
+						bLatencyN += acc.latencySamples;
+						bLatencySum += acc.sumLatencyMs;
+						bMaxLatency = maxLong(bMaxLatency, acc.maxLatencyMs);
+					}
+				}
+
+				totalSamples += bSamples;
+				if (bCpuN > 0) {
+					bAvgCpu = round1(bCpuSum / bCpuN);
+					winCpuSum += bCpuSum;
+					winCpuWeight += bCpuN;
+					winCpuPeak = maxDouble(winCpuPeak, bMaxCpu);
+				}
+				if (bSysCpuN > 0) {
+					bAvgSysCpu = round1(bSysCpuSum / bSysCpuN);
+				}
+				if (bHeapN > 0) {
+					bAvgHeapPct = round1(bHeapSum / bHeapN);
+					winHeapSum += bHeapSum;
+					winHeapWeight += bHeapN;
+					winHeapPeak = maxDouble(winHeapPeak, bMaxHeapPct);
+				}
+				if (bHeapFloorCount > 0) {
+					bMinHeapPct = round1(bHeapFloorSum / bHeapFloorCount);
+					bucketHeapFloors.add(bMinHeapPct);
+					winHeapMinFloor = minDouble(winHeapMinFloor, bMinHeapPct);
+				}
+				if (bThreadN > 0) {
+					bAvgBusyThreads = round1((double) bThreadSum / bThreadN);
+					bMaxBusyThreads = sumServerMaxBusy;
+					winPeakBusyThreads = maxInt(winPeakBusyThreads, bMaxBusyThreads);
+				}
+				if (anyThreadCap) {
+					bMaxThreads = sumServerMaxThreads;
+					winMaxThreads = maxInt(winMaxThreads, bMaxThreads);
+				}
+				if (bThreadPctCount > 0) {
+					bAvgBusyThreadsPct = round1(bThreadPctSum / bThreadPctCount);
+					winThreadPctSum += bAvgBusyThreadsPct;
+					winThreadPctCount++;
+					winThreadPctPeak = maxDouble(winThreadPctPeak, bMaxBusyThreadsPct);
+				}
+				if (bGcElapsed > 0) {
+					double pct = Math.min(100.0, Math.max(0.0, ((double) bGcTimeMs / bGcElapsed) * 100.0));
+					bGcOverheadPct = round2(pct);
+					winGcTimeMs += bGcTimeMs;
+					winGcCount += bGcCount;
+					winGcElapsedMs += bGcElapsed;
+					winGcOverheadPeak = maxDouble(winGcOverheadPeak, bGcOverheadPct);
+				}
+				if (bLatencyN > 0) {
+					bAvgLatency = round1((double) bLatencySum / bLatencyN);
+					winLatencySum += bLatencySum;
+					winLatencyWeight += bLatencyN;
+					winLatencyPeak = maxLong(winLatencyPeak, bMaxLatency);
+				}
+			}
+
+			points.add(new ResourceCorrelationPoint(
+					bucket,
+					reqs,
+					allowed,
+					blk,
+					mrk,
+					bSamples,
+					bAvgCpu,
+					bMaxCpu,
+					bAvgSysCpu,
+					bMaxLoad,
+					bMinHeapPct,
+					bAvgHeapPct,
+					bMaxHeapPct,
+					bMinHeapMb,
+					bMaxHeapMb,
+					bHeapMaxMb,
+					bAvgBusyThreads,
+					bMaxBusyThreads,
+					bMaxThreads,
+					bAvgBusyThreadsPct,
+					bMaxBusyThreadsPct,
+					bGcOverheadPct,
+					bGcTimeMs,
+					bGcCount,
+					bAvgLatency,
+					bMaxLatency
+			));
+		}
+
+		Double heapFloorDriftPct = computeHeapFloorDrift(bucketHeapFloors);
+		Double avgProcessCpuPct = winCpuWeight > 0 ? round1(winCpuSum / winCpuWeight) : null;
+		Double avgHeapUsedPct = winHeapWeight > 0 ? round1(winHeapSum / winHeapWeight) : null;
+		Double avgBusyThreadsPct = winThreadPctCount > 0 ? round1(winThreadPctSum / winThreadPctCount) : null;
+		Double avgGcOverheadPct = winGcElapsedMs > 0
+				? round2(Math.min(100.0, Math.max(0.0, ((double) winGcTimeMs / winGcElapsedMs) * 100.0)))
+				: null;
+		Double avgResponseTimeMs = winLatencyWeight > 0 ? round1((double) winLatencySum / winLatencyWeight) : null;
+
+		return new ServerResourceCorrelationDto(
+				alignedFrom,
+				alignedTo,
+				safeHours,
+				stepMinutes,
+				points,
+				totalSamples,
+				totalRequests,
+				totalBlocked,
+				totalMarked,
+				avgProcessCpuPct,
+				winCpuPeak,
+				winHeapMinFloor,
+				avgHeapUsedPct,
+				winHeapPeak,
+				heapFloorDriftPct,
+				avgBusyThreadsPct,
+				winThreadPctPeak,
+				winPeakBusyThreads,
+				winMaxThreads,
+				winGcTimeMs,
+				winGcCount,
+				avgGcOverheadPct,
+				winGcOverheadPeak,
+				avgResponseTimeMs,
+				winLatencyPeak,
+				hasResourceTelemetry,
+				hasTrafficTelemetry
+		);
+	}
+
+	private Map<Instant, TrafficBucketAcc> loadTrafficBuckets(
+			Instant from,
+			Instant to,
+			int stepMinutes,
+			List<String> servers,
+			List<String> valves
+	) {
+		Map<Instant, TrafficBucketAcc> map = new TreeMap<>();
+		if (jdbcTemplate == null) {
+			return map;
+		}
+
+		StringBuilder slotSql = new StringBuilder(
+				"SELECT start_time, total_requests, blocked_counters, COALESCE(marked_counters, 0) AS marked_counters "
+				+ "FROM slot_snapshots WHERE start_time >= ? AND start_time < ? ");
+		List<Object> slotParams = new ArrayList<>();
+		slotParams.add(Timestamp.from(from));
+		slotParams.add(Timestamp.from(to));
+		appendInFilter(slotSql, slotParams, "server_id", servers);
+		appendInFilter(slotSql, slotParams, "valve_name", valves);
+
+		boolean[] hasSlotRows = {false};
+		jdbcTemplate.query(slotSql.toString(), rs -> {
+			hasSlotRows[0] = true;
+			Timestamp ts = rs.getTimestamp("start_time");
+			if (ts != null) {
+				Instant aligned = alignToBucket(ts.toInstant(), stepMinutes);
+				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
+				acc.totalRequests += rs.getLong("total_requests");
+				acc.slotBlockedCounters += rs.getInt("blocked_counters");
+				acc.slotMarkedCounters += rs.getInt("marked_counters");
+			}
+		}, slotParams.toArray());
+
+		StringBuilder eventSql = new StringBuilder(
+				"SELECT slot_time, status, SUM(request_count) AS req_count "
+				+ "FROM client_events WHERE status IN ('BLOCKED', 'MARKED') AND slot_time >= ? AND slot_time < ? ");
+		List<Object> eventParams = new ArrayList<>();
+		eventParams.add(Timestamp.from(from));
+		eventParams.add(Timestamp.from(to));
+		appendInFilter(eventSql, eventParams, "server_id", servers);
+		appendInFilter(eventSql, eventParams, "valve_name", valves);
+		eventSql.append("GROUP BY slot_time, status");
+
+		jdbcTemplate.query(eventSql.toString(), rs -> {
+			Timestamp ts = rs.getTimestamp("slot_time");
+			if (ts != null) {
+				Instant aligned = alignToBucket(ts.toInstant(), stepMinutes);
+				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
+				String st = rs.getString("status");
+				long count = rs.getLong("req_count");
+				if ("BLOCKED".equalsIgnoreCase(st)) {
+					acc.eventBlockedRequests += count;
+				} else if ("MARKED".equalsIgnoreCase(st)) {
+					acc.eventMarkedRequests += count;
+				}
+			}
+		}, eventParams.toArray());
+
+		if (!hasSlotRows[0] && subnetRollupRepository != null) {
+			List<TimelinePoint> rollupTimeline = subnetRollupRepository.findTimeline(servers, valves, from, to);
+			for (TimelinePoint tp : rollupTimeline) {
+				Instant aligned = alignToBucket(tp.bucketStart(), stepMinutes);
+				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
+				acc.totalRequests += tp.totalRequests();
+				acc.eventBlockedRequests += tp.blockedRequests();
+				acc.eventMarkedRequests += tp.markedRequests();
+			}
+		}
+
+		return map;
+	}
+
+	private static void appendInFilter(StringBuilder sql, List<Object> params, String col, List<String> values) {
+		if (values != null && !values.isEmpty()) {
+			String placeholders = String.join(", ", Collections.nCopies(values.size(), "?"));
+			sql.append("AND ").append(col).append(" IN (").append(placeholders).append(") ");
+			params.addAll(values);
+		}
+	}
+
+	private static int resolveStepMinutes(int safeHours, int baseBucketMin, Integer requestedBucketMinutes) {
+		if (requestedBucketMinutes != null && requestedBucketMinutes > 0) {
+			return Math.min(1440, requestedBucketMinutes);
+		}
+		if (safeHours <= 6) {
+			return Math.max(baseBucketMin, 5);
+		}
+		if (safeHours <= 24) {
+			return Math.max(baseBucketMin, 15);
+		}
+		if (safeHours <= 168) {
+			return 60;
+		}
+		return 120;
+	}
+
+	public static Instant alignToBucket(Instant ts, int bucketMinutes) {
+		long stepSeconds = Math.max(1, bucketMinutes) * 60L;
+		long aligned = (ts.getEpochSecond() / stepSeconds) * stepSeconds;
+		return Instant.ofEpochSecond(aligned);
+	}
+
+	private static Double computeHeapFloorDrift(List<Double> floors) {
+		if (floors == null || floors.size() < 3) {
+			return null;
+		}
+		int third = Math.max(1, floors.size() / 3);
+		double firstSum = 0.0;
+		for (int i = 0; i < third; i++) {
+			firstSum += floors.get(i);
+		}
+		double lastSum = 0.0;
+		for (int i = floors.size() - third; i < floors.size(); i++) {
+			lastSum += floors.get(i);
+		}
+		double firstAvg = firstSum / third;
+		double lastAvg = lastSum / third;
+		return round1(lastAvg - firstAvg);
+	}
+
+	private static double clampPct(double val) {
+		return round2(Math.min(100.0, Math.max(0.0, val)));
+	}
+
+	private static double round1(double val) {
+		return Math.round(val * 10.0) / 10.0;
+	}
+
+	private static double round2(double val) {
+		return Math.round(val * 100.0) / 100.0;
+	}
+
+	private static Double minDouble(Double a, Double b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.min(a, b);
+	}
+
+	private static Double maxDouble(Double a, Double b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
+	}
+
+	private static Long minLong(Long a, Long b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.min(a, b);
+	}
+
+	private static Long maxLong(Long a, Long b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
+	}
+
+	private static Integer minInt(Integer a, Integer b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.min(a, b);
+	}
+
+	private static Integer maxInt(Integer a, Integer b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
+	}
+}

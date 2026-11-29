@@ -368,6 +368,17 @@ The Endpoint Forensics engine solves this by offering:
 
 ---
 
+### 7b. Server Load & Resource Correlation (`tab=resources` and Node Detail View)
+
+The **Server Load** analytics tab (`/analytics?tab=resources`) and the **Load & Resource Correlation** card inside `/server/{serverId}` overlay incoming/blocked/marked traffic bars with persistent JVM and Tomcat host telemetry (`server_resource_rollups`, default `resource-rollup-window-minutes: 5`):
+
+* **CPU & Tomcat Worker Threads:** Shows bucket averages and peaks (`Process CPU %`, `Busy Threads / Max Threads %`) to reveal thread-pool exhaustion from expensive application endpoints.
+* **Heap Post-GC Floor vs. Peak:** Separating `min_heap_used_pct` (the lower post-GC envelope approximating retained Old-Gen/session occupancy) from `max_heap_used_pct` cuts through young-generation sawtooth aliasing and highlights session leaks (`Heap Floor Drift`).
+* **Exact GC Pause Overhead & Latency:** Computed from cumulative `gcCollectionTimeMs` deltas divided by elapsed wall time between consecutive polls (`gc_time_delta_ms / gc_elapsed_ms`), paired with endpoint poll latency (`min / avg / max ms`).
+* **Programmatic Access:** Available via REST at `/api/v1/analytics/resources` and via the `query_server_resources` MCP tool.
+
+---
+
 ### 8. Practical Investigation Workflows
 
 #### Workflow A: Unmasking a Stealth Residential Scraping Wave
@@ -862,6 +873,23 @@ Admins can trigger asynchronous maintenance actions directly from the web interf
 * **Clear Resolver Cache:** Clears the in-memory ASN/crawler IP classification cache, forcing fresh lookups against persistent storage and MMDB.
 * **Force Fleet Poll:** Triggers an immediate polling sweep across all monitored servers.
 * **Reset Demo Data (Demo Mode Only):** Re-seeds the demo database with clean, realistic 7-day telemetry curves.
+
+### 6. Model Context Protocol (MCP) & AI Forensics Telemetry
+When MCP support is enabled (or configured), `/system` displays a full-width **Model Context Protocol (MCP) & AI Forensics Telemetry** card summarizing active protocol capabilities, read-only database isolation, and live in-memory usage metrics for `/mcp`:
+* **Header Status Badges:**
+  * `MCP Enabled` / `MCP Disabled` (`collector.mcp.enabled`)
+  * `Protocol: 2026-07-28 (Stateless + Legacy)` — indicates support for the stateless `2026-07-28` revision (including `server/discover` and `resultType`/`cacheScope` envelopes) alongside legacy `2025-11-25` through `2024-11-05` MCP revisions.
+  * `Profile: full` / `Profile: compact` (`collector.mcp.tool-profile`) — `compact` limits `tools/list` to a token-lean 7-tool core subset suited for local LLMs with smaller context windows.
+  * `SQL Sandbox: Read-Only` / `SQL Sandbox: Disabled` — shows whether `execute_forensic_sql` is effectively active (automatically disabled in Demo Mode unless explicitly enabled).
+* **KPI Summary Chips:**
+  * **Total Tool Calls:** Total MCP tool invocations recorded since Collector startup, broken down into curated forensic tool calls vs. raw `execute_forensic_sql` calls.
+  * **SQL Fallback Share:** Percentage of tool calls hitting `execute_forensic_sql`. Highlighted in amber with a **High SQL Fallback Ratio** advisory banner once at least 5 tool calls have been recorded and the SQL share reaches `>= 35%`, helping operators spot recurring ad-hoc queries that may warrant a new curated tool or filter.
+  * **Errors / Timeouts / Busy:** Cumulative counts of rejected or failed calls (such as argument validation errors or read-only SQL guardrail blocks), watchdog statement timeouts, and concurrency-cap (`Server busy`) rejections.
+  * **Forensic DB Pool:** Active isolation mode (`SQLITE_OPEN_READONLY`, `POSTGRES_DEDICATED_RO_ROLE`, `POSTGRES_READONLY_POOL`, or `PRIMARY_SHARED`) alongside current `active/max` connections.
+* **Diagnostic Tables (In-Memory):**
+  * **MCP Tool Invocation Statistics:** Per-tool call count, error count, timeout count, average/maximum latency (ms), and last invocation timestamp (UTC).
+  * **Recent Forensic SQL Executions (Last 25):** Displayed once at least one SQL query has been executed, showing timestamp (UTC), outcome badge (`OK`, `TIMEOUT`, or `REJECTED`), returned row count, latency, and a single-line SQL preview. All MCP telemetry is held strictly in memory with zero database write overhead.
+* For `/mcp` endpoint configuration, bearer token authentication, tool profiles, and dedicated read-only PostgreSQL role settings, see the [Setup Guide](SETUP_GUIDE.md).
 
 > [!NOTE]
 > * **Read-Only Viewer Mode (`collector.mode=VIEWER`):** Every dashboard page displays a prominent `READ-ONLY VIEWER MODE` banner, all maintenance actions, note editors, crawler sync buttons, report generation triggers, and active mitigation controls are hidden or disabled in the UI, and mutating endpoints reject requests with HTTP `403 Forbidden`.

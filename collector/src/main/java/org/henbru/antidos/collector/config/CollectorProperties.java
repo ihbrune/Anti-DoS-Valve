@@ -34,6 +34,7 @@ public class CollectorProperties {
 	private int demoInstanceCount = 1;
 	private boolean parallelFleetPolling = true;
 	private int rollupWindowMinutes = 60;
+	private int resourceRollupWindowMinutes = 5;
 	private int rollupRetentionDays = 30;
 	private int lowActivityRollupRetentionDays = 7;
 	private long lowActivityRollupMaxRequests = 5L;
@@ -324,6 +325,14 @@ public class CollectorProperties {
 
 	public void setRollupWindowMinutes(int rollupWindowMinutes) {
 		this.rollupWindowMinutes = Math.max(1, rollupWindowMinutes);
+	}
+
+	public int getResourceRollupWindowMinutes() {
+		return resourceRollupWindowMinutes;
+	}
+
+	public void setResourceRollupWindowMinutes(int resourceRollupWindowMinutes) {
+		this.resourceRollupWindowMinutes = Math.max(1, Math.min(60, resourceRollupWindowMinutes));
 	}
 
 	public int getRollupRetentionDays() {

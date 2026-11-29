@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+
+<body>
+    <section th:fragment="serverResourceCard" id="server-resource-correlation-section" class="table-card"
+        style="padding: 20px; margin-bottom: 28px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+            <div>
+                <div style="font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span>&#x1F4C8;</span> Load &amp; Resource Correlation
+                    <span th:if="${selectedValve != null}" class="badge badge-info" style="font-size: 11px;"
+                        th:text="'Traffic Filter: ' + ${selectedValve}">Traffic Filter</span>
+                    <span th:if="${serverResources != null and serverResources.heapFloorDriftPct != null and serverResources.heapFloorDriftPct >= 10.0}"
+                        class="badge badge-warning" style="font-size: 11px;"
+                        th:title="'Post-GC minimum heap baseline increased over this window'"
+                        th:text="'Heap Floor Drift +' + ${#numbers.formatDecimal(serverResources.heapFloorDriftPct, 1, 1)} + '%'">Heap Drift +12.0%</span>
+                </div>
+                <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
+                    Correlates request volume (allowed, blocked, marked) with JVM CPU, post-GC heap floor, Tomcat threads, and exact GC overhead
+                    <span th:if="${serverResources != null}" th:text="'(' + ${serverResources.bucketMinutes} + 'm buckets, ' + ${serverResources.totalSamples} + ' samples)'"></span>
+                </div>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <div class="filter-btn-group" id="server-resource-focus-pills">
+                    <button type="button" class="filter-btn active" data-focus="overview"
+                        onclick="window.setServerResourceFocus('overview', this)">Overview</button>
+                    <button type="button" class="filter-btn" data-focus="cpu_threads"
+                        onclick="window.setServerResourceFocus('cpu_threads', this)">CPU &amp; Threads</button>
+                    <button type="button" class="filter-btn" data-focus="heap_sawtooth"
+                        onclick="window.setServerResourceFocus('heap_sawtooth', this)">Heap Floor vs Peak</button>
+                    <button type="button" class="filter-btn" data-focus="gc_latency"
+                        onclick="window.setServerResourceFocus('gc_latency', this)">GC &amp; Latency</button>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    <button type="button" class="btn" th:classappend="${resourceHours == 1 ? 'btn-primary' : ''}"
+                        th:attr="hx-get=@{/fragments/server-resources(serverId=${serverId},hours=1,valve=${selectedValve})}"
+                        hx-target="#server-resource-correlation-section" hx-swap="outerHTML"
+                        style="padding: 4px 10px; font-size: 11px;">1h</button>
+                    <button type="button" class="btn" th:classappend="${resourceHours == 6 ? 'btn-primary' : ''}"
+                        th:attr="hx-get=@{/fragments/server-resources(serverId=${serverId},hours=6,valve=${selectedValve})}"
+                        hx-target="#server-resource-correlation-section" hx-swap="outerHTML"
+                        style="padding: 4px 10px; font-size: 11px;">6h</button>
+                    <button type="button" class="btn" th:classappend="${resourceHours == 24 ? 'btn-primary' : ''}"
+                        th:attr="hx-get=@{/fragments/server-resources(serverId=${serverId},hours=24,valve=${selectedValve})}"
+                        hx-target="#server-resource-correlation-section" hx-swap="outerHTML"
+                        style="padding: 4px 10px; font-size: 11px;">24h</button>
+                    <button type="button" class="btn" th:classappend="${resourceHours == 168 ? 'btn-primary' : ''}"
+                        th:attr="hx-get=@{/fragments/server-resources(serverId=${serverId},hours=168,valve=${selectedValve})}"
+                        hx-target="#server-resource-correlation-section" hx-swap="outerHTML"
+                        style="padding: 4px 10px; font-size: 11px;">7d</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- KPI Strip -->
+        <div th:if="${serverResources != null and (serverResources.hasResourceTelemetry or serverResources.hasTrafficTelemetry)}"
+            style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px;">
+            <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Process CPU (Avg / Peak)</div>
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-primary);">
+                    <span th:if="${serverResources.avgProcessCpuPct != null}"
+                        th:text="${#numbers.formatDecimal(serverResources.avgProcessCpuPct, 1, 1)} + '% / ' + ${#numbers.formatDecimal(serverResources.peakProcessCpuPct, 1, 1)} + '%'">18.2% / 44.0%</span>
+                    <span th:unless="${serverResources.avgProcessCpuPct != null}" style="color: var(--text-muted);">N/A</span>
+                </div>
+            </div>
+            <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Heap (Post-GC Floor / Peak)</div>
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-primary);">
+                    <span th:if="${serverResources.minHeapFloorPct != null}"
+                        th:text="${#numbers.formatDecimal(serverResources.minHeapFloorPct, 1, 1)} + '% / ' + ${#numbers.formatDecimal(serverResources.maxHeapPeakPct, 1, 1)} + '%'">28.5% / 64.0%</span>
+                    <span th:unless="${serverResources.minHeapFloorPct != null}" style="color: var(--text-muted);">N/A</span>
+                </div>
+            </div>
+            <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Tomcat Threads (Avg / Peak)</div>
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-primary);">
+                    <span th:if="${serverResources.peakBusyThreads != null}"
+                        th:text="${#numbers.formatDecimal(serverResources.avgBusyThreadsPct != null ? serverResources.avgBusyThreadsPct : 0, 1, 1)} + '% / ' + ${serverResources.peakBusyThreads} + (${serverResources.maxThreads != null ? ' of ' + serverResources.maxThreads : ''})">12.0% / 48 of 200</span>
+                    <span th:unless="${serverResources.peakBusyThreads != null}" style="color: var(--text-muted);">N/A</span>
+                </div>
+            </div>
+            <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">GC Overhead (Avg / Peak)</div>
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-primary);">
+                    <span th:if="${serverResources.avgGcOverheadPct != null}"
+                        th:text="${#numbers.formatDecimal(serverResources.avgGcOverheadPct, 1, 2)} + '% / ' + ${#numbers.formatDecimal(serverResources.peakGcOverheadPct, 1, 2)} + '%'">0.42% / 2.15%</span>
+                    <span th:unless="${serverResources.avgGcOverheadPct != null}" style="color: var(--text-muted);">N/A</span>
+                </div>
+            </div>
+            <div style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;">
+                <div style="font-size: 11px; color: var(--text-muted); margin-bottom: 4px;">Poll Latency (Avg / Peak)</div>
+                <div style="font-size: 15px; font-weight: 700; color: var(--text-primary);">
+                    <span th:if="${serverResources.avgResponseTimeMs != null}"
+                        th:text="${#numbers.formatDecimal(serverResources.avgResponseTimeMs, 1, 1)} + ' ms / ' + ${serverResources.peakResponseTimeMs} + ' ms'">18.5 ms / 95 ms</span>
+                    <span th:unless="${serverResources.avgResponseTimeMs != null}" style="color: var(--text-muted);">N/A</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Empty State -->
+        <div th:if="${serverResources == null or (!serverResources.hasResourceTelemetry and !serverResources.hasTrafficTelemetry)}"
+            style="text-align: center; padding: 32px 20px; color: var(--text-muted); background: var(--bg-surface); border: 1px dashed var(--border-color); border-radius: var(--radius-sm);">
+            <div style="font-size: 24px; margin-bottom: 6px;">&#x1F4C9;</div>
+            <div style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">No Resource Time-Series Recorded Yet</div>
+            <div style="font-size: 12px;">Resource telemetry buckets accumulate automatically on each endpoint poll cycle.</div>
+        </div>
+
+        <!-- Chart Canvas -->
+        <div th:if="${serverResources != null and (serverResources.hasResourceTelemetry or serverResources.hasTrafficTelemetry)}"
+            class="chart-container-box" style="height: 310px; max-height: 310px; position: relative; overflow: hidden;">
+            <canvas id="serverResourceCorrelationChart"></canvas>
+        </div>
+
+        <script type="application/json" id="server-resource-data-payload"
+            th:utext="${serverResourcesJson != null ? serverResourcesJson : '{}'}"></script>
+
+        <script>
+            (function () {
+                let currentFocus = window.__serverResourceFocusMode || 'overview';
+
+                function renderChart() {
+                    if (typeof window.AntiDoSCharts === 'undefined' || typeof Chart === 'undefined') {
+                        setTimeout(renderChart, 50);
+                        return;
+                    }
+                    const payloadEl = document.getElementById('server-resource-data-payload');
+                    const canvas = document.getElementById('serverResourceCorrelationChart');
+                    if (!payloadEl || !canvas) return;
+                    try {
+                        const data = JSON.parse(payloadEl.textContent || '{}');
+                        if (data && Array.isArray(data.points) && data.points.length > 0) {
+                            window.AntiDoSCharts.renderResourceCorrelation('serverResourceCorrelationChart', data, currentFocus);
+                        }
+                    } catch (e) {
+                        console.error('Failed to render server resource correlation chart:', e);
+                    }
+                }
+
+                window.setServerResourceFocus = function (mode, btn) {
+                    currentFocus = mode || 'overview';
+                    window.__serverResourceFocusMode = currentFocus;
+                    const pills = document.querySelectorAll('#server-resource-focus-pills .filter-btn');
+                    pills.forEach(p => {
+                        if (p.getAttribute('data-focus') === currentFocus) {
+                            p.classList.add('active');
+                        } else {
+                            p.classList.remove('active');
+                        }
+                    });
+                    renderChart();
+                };
+
+                // Sync active focus pill state after HTMX swap
+                const pills = document.querySelectorAll('#server-resource-focus-pills .filter-btn');
+                pills.forEach(p => {
+                    if (p.getAttribute('data-focus') === currentFocus) {
+                        p.classList.add('active');
+                    } else {
+                        p.classList.remove('active');
+                    }
+                });
+
+                renderChart();
+            })();
+        </script>
+    </section>
+</body>
+
+</html>

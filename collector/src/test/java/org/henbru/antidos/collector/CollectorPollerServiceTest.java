@@ -64,6 +64,7 @@ class CollectorPollerServiceTest {
 		jdbcTemplate.update("DELETE FROM poll_event_log");
 		jdbcTemplate.update("DELETE FROM endpoint_heartbeats");
 		jdbcTemplate.update("DELETE FROM monitored_valves");
+		jdbcTemplate.update("DELETE FROM server_resource_rollups");
 		pollerService.clearConfigHashes();
 	}
 
@@ -128,6 +129,14 @@ class CollectorPollerServiceTest {
 		assertEquals(25.0, pollLogs.getFirst().heapUsedPercent());
 		assertEquals(24, pollLogs.getFirst().tomcatBusyThreads());
 		assertEquals(200, pollLogs.getFirst().tomcatMaxThreads());
+
+		// Verify server resource rollup was persisted from poll telemetry
+		Integer rollupCount = jdbcTemplate.queryForObject(
+				"SELECT COUNT(*) FROM server_resource_rollups WHERE server_id = 'POLL-TEST-NODE'", Integer.class);
+		assertEquals(1, rollupCount);
+		Double avgCpuPct = jdbcTemplate.queryForObject(
+				"SELECT sum_process_cpu_pct / cpu_samples FROM server_resource_rollups WHERE server_id = 'POLL-TEST-NODE'", Double.class);
+		assertEquals(35.0, avgCpuPct, 0.01);
 	}
 
 	@Test

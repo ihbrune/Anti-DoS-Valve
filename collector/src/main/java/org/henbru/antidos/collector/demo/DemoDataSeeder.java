@@ -74,6 +74,13 @@ public class DemoDataSeeder {
 	private final org.henbru.antidos.collector.aggregation.SubnetProfileService subnetProfileService;
 	private final org.henbru.antidos.collector.storage.MonitoredValveRepository monitoredValveRepository;
 	private final MockValveSimulator mockValveSimulator;
+	private org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setServerResourceRollupRepository(
+			org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository) {
+		this.serverResourceRollupRepository = serverResourceRollupRepository;
+	}
 
 	public DemoDataSeeder(
 			SlotSnapshotRepository slotSnapshotRepository,
@@ -623,11 +630,23 @@ public class DemoDataSeeder {
 		for (org.henbru.antidos.collector.config.EndpointConfig ep : demoEndpoints) {
 			int valves = ep.getValves() != null ? ep.getValves().size() : 1;
 			long lat = ep.getName().contains("Edge") ? 14L : (ep.getName().contains("API") ? 18L : 24L);
+			org.henbru.antidos.collector.model.SystemMetricsDto simSys = mockValveSimulator != null
+					? mockValveSimulator.buildSimulatedSystemMetrics(ep.getName()) : null;
 			heartbeatRepository.upsert(new EndpointHeartbeat(
-					ep.getName(), ep.getUrl(), true, now, now, null, lat, valves
+					ep.getName(), ep.getUrl(), true, now, now, null, lat, valves,
+					simSys != null ? simSys.processCpuLoad() : null,
+					simSys != null ? simSys.systemCpuLoad() : null,
+					simSys != null ? simSys.systemLoadAverage() : null,
+					simSys != null ? simSys.heapUsedBytes() : null,
+					simSys != null ? simSys.heapMaxBytes() : null,
+					simSys != null ? simSys.heapUsedPercent() : null,
+					simSys != null ? simSys.gcCollectionTimeMs() : null,
+					simSys != null ? simSys.tomcatBusyThreads() : null,
+					simSys != null ? simSys.tomcatMaxThreads() : null
 			));
 		}
 		seedDemoMonitoredValves(now);
+		seedDemoServerResourceRollups(demoEndpoints, now);
 
 		// 3. Pre-populate Poll Event Audit Logs over the last 24h
 		List<PollEventLog> logs = new ArrayList<>();
@@ -1351,6 +1370,168 @@ public class DemoDataSeeder {
 		} catch (Exception e) {
 			log.warn("Could not backfill Global-Surge-Cap demo telemetry: {}", e.getMessage());
 		}
+	}
+
+	private void seedDemoServerResourceRollups(List<org.henbru.antidos.collector.config.EndpointConfig> demoEndpoints, Instant now) {
+		if (serverResourceRollupRepository == null || demoEndpoints == null || demoEndpoints.isEmpty()) {
+			return;
+		}
+		int bucketMinutes = properties != null ? Math.max(1, properties.getResourceRollupWindowMinutes()) : 5;
+		long stepSec = bucketMinutes * 60L;
+		long endEpoch = (now.getEpochSecond() / stepSec) * stepSec;
+		long totalBuckets = (7L * 24L * 60L) / bucketMinutes;
+		long startEpoch = endEpoch - (totalBuckets * stepSec);
+		long heapMaxBytes = 2147483648L;
+		int maxThreads = 200;
+
+		List<org.henbru.antidos.collector.model.ServerResourceRollup> rollups = new ArrayList<>();
+		Random rRnd = new Random(1337L);
+
+		for (org.henbru.antidos.collector.config.EndpointConfig ep : demoEndpoints) {
+			String serverId = ep.getName();
+			boolean isEdge = serverId.contains("Edge");
+			boolean isApi = serverId.contains("API");
+			boolean isStaging = serverId.contains("Staging");
+
+			for (long bEpoch = startEpoch; bEpoch < endEpoch; bEpoch += stepSec) {
+				Instant bucketStart = Instant.ofEpochSecond(bEpoch);
+				long minutesAgo = (endEpoch - bEpoch) / 60L;
+				long hoursAgo = minutesAgo / 60L;
+				double diurnal = 0.5 + 0.5 * Math.sin(((24 - (hoursAgo % 24)) - 6) * Math.PI / 12.0);
+
+				double avgCpu;
+				double peakCpu;
+				double floorHeap;
+				double avgHeap;
+				double peakHeap;
+				int minThreads;
+				int avgThreads;
+				int peakThreads;
+				long gcCount;
+				long gcTimeMs;
+				long avgLat;
+				long maxLat;
+
+				if (isApi) {
+					boolean wave1 = hoursAgo >= 12 && hoursAgo <= 15;
+					boolean wave2 = hoursAgo >= 70 && hoursAgo <= 74;
+					boolean recentWave = hoursAgo <= 1;
+					if (wave1 || wave2 || recentWave) {
+						// Valve HTTP 429 blocks absorb flood early -> moderate CPU & brief thread bumps
+						avgCpu = 24.0 + 8.0 * diurnal + rRnd.nextDouble() * 5.0;
+						peakCpu = avgCpu + 11.0 + rRnd.nextDouble() * 8.0;
+						floorHeap = 30.0 + rRnd.nextDouble() * 3.0;
+						avgHeap = 44.0 + rRnd.nextDouble() * 6.0;
+						peakHeap = 62.0 + rRnd.nextDouble() * 8.0;
+						minThreads = 14 + rRnd.nextInt(6);
+						avgThreads = 32 + rRnd.nextInt(14);
+						peakThreads = 58 + rRnd.nextInt(18);
+						gcCount = 3 + rRnd.nextInt(3);
+						gcTimeMs = 1400L + rRnd.nextInt(900);
+						avgLat = 18L + rRnd.nextInt(8);
+						maxLat = avgLat + 18L + rRnd.nextInt(15);
+					} else {
+						avgCpu = 14.0 + 10.0 * diurnal + rRnd.nextDouble() * 4.0;
+						peakCpu = avgCpu + 6.0 + rRnd.nextDouble() * 5.0;
+						floorHeap = 27.0 + rRnd.nextDouble() * 2.5;
+						avgHeap = 39.0 + rRnd.nextDouble() * 5.0;
+						peakHeap = 54.0 + rRnd.nextDouble() * 6.0;
+						minThreads = 6 + rRnd.nextInt(5);
+						avgThreads = 15 + rRnd.nextInt(8);
+						peakThreads = 28 + rRnd.nextInt(12);
+						gcCount = 1 + rRnd.nextInt(2);
+						gcTimeMs = 600L + rRnd.nextInt(500);
+						avgLat = 14L + rRnd.nextInt(6);
+						maxLat = avgLat + 10L + rRnd.nextInt(10);
+					}
+				} else if (isStaging) {
+					boolean unmitigatedLoad = hoursAgo <= 6;
+					if (unmitigatedLoad) {
+						// Marking-mode / expensive unblocked scraping wave: rising heap floor, high threads & GC
+						double drift = Math.max(0.0, (6.0 - hoursAgo) / 6.0) * 18.0;
+						avgCpu = 62.0 + rRnd.nextDouble() * 14.0;
+						peakCpu = Math.min(96.0, avgCpu + 16.0 + rRnd.nextDouble() * 8.0);
+						floorHeap = 34.0 + drift + rRnd.nextDouble() * 3.0;
+						avgHeap = Math.min(88.0, floorHeap + 18.0 + rRnd.nextDouble() * 5.0);
+						peakHeap = Math.min(94.0, avgHeap + 11.0 + rRnd.nextDouble() * 5.0);
+						minThreads = 65 + rRnd.nextInt(20);
+						avgThreads = 115 + rRnd.nextInt(25);
+						peakThreads = 152 + rRnd.nextInt(28);
+						gcCount = 12 + rRnd.nextInt(6);
+						gcTimeMs = 18_000L + rRnd.nextInt(8000);
+						avgLat = 95L + rRnd.nextInt(50);
+						maxLat = avgLat + 140L + rRnd.nextInt(120);
+					} else {
+						avgCpu = 8.0 + 6.0 * diurnal + rRnd.nextDouble() * 3.0;
+						peakCpu = avgCpu + 5.0 + rRnd.nextDouble() * 4.0;
+						floorHeap = 24.0 + rRnd.nextDouble() * 2.0;
+						avgHeap = 32.0 + rRnd.nextDouble() * 4.0;
+						peakHeap = 44.0 + rRnd.nextDouble() * 5.0;
+						minThreads = 2 + rRnd.nextInt(3);
+						avgThreads = 6 + rRnd.nextInt(4);
+						peakThreads = 14 + rRnd.nextInt(6);
+						gcCount = 1;
+						gcTimeMs = 350L + rRnd.nextInt(300);
+						avgLat = 20L + rRnd.nextInt(8);
+						maxLat = avgLat + 12L + rRnd.nextInt(10);
+					}
+				} else if (isEdge) {
+					avgCpu = 16.0 + 18.0 * diurnal + rRnd.nextDouble() * 5.0;
+					peakCpu = avgCpu + 9.0 + rRnd.nextDouble() * 7.0;
+					floorHeap = 29.0 + rRnd.nextDouble() * 3.0;
+					avgHeap = 43.0 + 6.0 * diurnal + rRnd.nextDouble() * 5.0;
+					peakHeap = Math.min(76.0, avgHeap + 14.0 + rRnd.nextDouble() * 6.0);
+					minThreads = 10 + rRnd.nextInt(6);
+					avgThreads = 24 + (int) (18 * diurnal) + rRnd.nextInt(8);
+					peakThreads = avgThreads + 18 + rRnd.nextInt(14);
+					gcCount = 2 + rRnd.nextInt(2);
+					gcTimeMs = 900L + rRnd.nextInt(700);
+					avgLat = 12L + rRnd.nextInt(6);
+					maxLat = avgLat + 12L + rRnd.nextInt(12);
+				} else {
+					avgCpu = 12.0 + 10.0 * diurnal + rRnd.nextDouble() * 4.0;
+					peakCpu = avgCpu + 6.0;
+					floorHeap = 25.0 + rRnd.nextDouble() * 2.0;
+					avgHeap = 36.0 + rRnd.nextDouble() * 4.0;
+					peakHeap = 48.0 + rRnd.nextDouble() * 5.0;
+					minThreads = 4 + rRnd.nextInt(4);
+					avgThreads = 10 + rRnd.nextInt(6);
+					peakThreads = 20 + rRnd.nextInt(10);
+					gcCount = 1;
+					gcTimeMs = 450L + rRnd.nextInt(300);
+					avgLat = 16L + rRnd.nextInt(6);
+					maxLat = avgLat + 12L;
+				}
+
+				int samples = 10;
+				long gcElapsedMs = stepSec * 1000L;
+				long minHeapBytes = (long) (heapMaxBytes * (floorHeap / 100.0));
+				long maxHeapBytes = (long) (heapMaxBytes * (peakHeap / 100.0));
+				double sysCpuAvg = Math.min(100.0, avgCpu + 6.0);
+				double sysCpuPeak = Math.min(100.0, peakCpu + 8.0);
+				double loadAvg = Math.round((avgCpu / 25.0) * 100.0) / 100.0;
+
+				rollups.add(new org.henbru.antidos.collector.model.ServerResourceRollup(
+						null,
+						bucketStart,
+						bucketMinutes,
+						serverId,
+						samples,
+						samples, Math.max(0.0, avgCpu - 4.0), avgCpu * samples, peakCpu,
+						samples, Math.max(0.0, sysCpuAvg - 5.0), sysCpuAvg * samples, sysCpuPeak,
+						samples, Math.max(0.1, loadAvg - 0.2), loadAvg * samples, loadAvg + 0.35,
+						samples, floorHeap, avgHeap * samples, peakHeap,
+						minHeapBytes, maxHeapBytes, heapMaxBytes,
+						samples, minThreads, (long) avgThreads * samples, peakThreads, maxThreads,
+						gcCount, gcTimeMs, gcElapsedMs,
+						samples, Math.max(1L, avgLat - 4L), avgLat * samples, maxLat,
+						now
+				));
+			}
+		}
+
+		serverResourceRollupRepository.batchUpsert(rollups);
+		log.info("Seeded {} server resource telemetry rollup buckets across {} demo endpoints.", rollups.size(), demoEndpoints.size());
 	}
 }
 

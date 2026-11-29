@@ -32,8 +32,15 @@ public class RollupAggregationService {
 	private final UserAgentMemoryService userAgentMemoryService;
 	private final org.henbru.antidos.collector.storage.EndpointRollupRepository endpointRollupRepository;
 	private final org.henbru.antidos.collector.storage.UaMitigationRollupRepository uaMitigationRollupRepository;
+	private org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository;
 	private final java.util.concurrent.atomic.AtomicBoolean realtimePending = new java.util.concurrent.atomic.AtomicBoolean(false);
 	private final java.util.concurrent.atomic.AtomicBoolean realtimeWorkerRunning = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+	@Autowired(required = false)
+	public void setServerResourceRollupRepository(
+			org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository) {
+		this.serverResourceRollupRepository = serverResourceRollupRepository;
+	}
 
 	@Autowired
 	public RollupAggregationService(
@@ -585,6 +592,13 @@ public class RollupAggregationService {
 				if (deletedUaMit > 0) {
 					log.info("Purged {} historical UA mitigation rollups older than {} days",
 							deletedUaMit, properties.getRollupRetentionDays());
+				}
+			}
+			if (serverResourceRollupRepository != null) {
+				int deletedRes = serverResourceRollupRepository.deleteOlderThan(cutoff);
+				if (deletedRes > 0) {
+					log.info("Purged {} historical server resource rollups older than {} days",
+							deletedRes, properties.getRollupRetentionDays());
 				}
 			}
 		} catch (Exception e) {

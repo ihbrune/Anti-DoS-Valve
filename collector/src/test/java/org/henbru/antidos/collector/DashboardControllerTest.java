@@ -57,6 +57,9 @@ class DashboardControllerTest {
 	@Autowired
 	private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
+	@Autowired
+	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
+
 	@Test
 	void testIndexPageLoads() throws Exception {
 		mockMvc.perform(get("/"))
@@ -1045,6 +1048,53 @@ class DashboardControllerTest {
 			jdbcTemplate.update("DELETE FROM dim_user_agent WHERE raw_user_agent LIKE '%DiagWebTest%'");
 			jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id = 'DIAG-WEB-SRV'");
 			jdbcTemplate.update("DELETE FROM endpoint_heartbeats WHERE server_id = 'DIAG-WEB-SRV'");
+		}
+	}
+
+	@Test
+	void testServerResourceCorrelationViewsAndApi() throws Exception {
+		java.time.Instant now = java.time.Instant.now();
+		String srv = "RES-WEB-SRV";
+		try {
+			serverResourceService.recordEndpointPoll(srv, now.minusSeconds(60), 22L,
+					new org.henbru.antidos.collector.model.SystemMetricsDto(
+							0.32, 0.45, 1.1, 700_000_000L, 2_000_000_000L, 35.0, 5L, 120L, 25, 200));
+			serverResourceService.recordEndpointPoll(srv, now.minusSeconds(30), 38L,
+					new org.henbru.antidos.collector.model.SystemMetricsDto(
+							0.58, 0.68, 1.8, 1_300_000_000L, 2_000_000_000L, 65.0, 7L, 270L, 62, 200));
+
+			mockMvc.perform(get("/server/" + srv))
+					.andExpect(status().isOk())
+					.andExpect(content().string(containsString("Load &amp; Resource Correlation")))
+					.andExpect(content().string(containsString("id=\"server-resource-data-payload\">{\"")))
+					.andExpect(content().string(not(containsString("id=\"server-resource-data-payload\">{&quot;"))))
+					.andExpect(content().string(containsString("serverResourceCorrelationChart")));
+
+			mockMvc.perform(get("/fragments/server-resources")
+							.param("serverId", srv)
+							.param("hours", "24"))
+					.andExpect(status().isOk())
+					.andExpect(content().string(containsString("server-resource-correlation-section")))
+					.andExpect(content().string(containsString("Process CPU (Avg / Peak)")))
+					.andExpect(content().string(not(containsString("th:if="))));
+
+			mockMvc.perform(get("/fragments/analytics-overview")
+							.param("hours", "24")
+							.param("tab", "resources")
+							.param("servers", srv))
+					.andExpect(status().isOk())
+					.andExpect(content().string(containsString("Server Load &amp; Traffic Correlation")))
+					.andExpect(content().string(containsString("fleetResourceCorrelationChart")));
+
+			mockMvc.perform(get("/api/v1/analytics/resources")
+							.param("hours", "24")
+							.param("servers", srv))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.hasResourceTelemetry").value(true))
+					.andExpect(jsonPath("$.totalSamples").value(2))
+					.andExpect(jsonPath("$.points").isArray());
+		} finally {
+			jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", srv);
 		}
 	}
 }

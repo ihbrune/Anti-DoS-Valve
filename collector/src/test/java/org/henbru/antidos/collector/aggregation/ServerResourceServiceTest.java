@@ -1,0 +1,188 @@
+package org.henbru.antidos.collector.aggregation;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import org.henbru.antidos.collector.advisor.AdvisorCategory;
+import org.henbru.antidos.collector.advisor.AdvisorFinding;
+import org.henbru.antidos.collector.advisor.AdvisorReport;
+import org.henbru.antidos.collector.advisor.AdvisorService;
+import org.henbru.antidos.collector.model.ClientEvent;
+import org.henbru.antidos.collector.model.ClientType;
+import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
+import org.henbru.antidos.collector.model.ServerResourceCorrelationDto;
+import org.henbru.antidos.collector.model.ServerResourceRollup;
+import org.henbru.antidos.collector.model.SlotSnapshot;
+import org.henbru.antidos.collector.model.SystemMetricsDto;
+import org.henbru.antidos.collector.storage.ClientEventRepository;
+import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
+import org.henbru.antidos.collector.storage.SlotSnapshotRepository;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+@SpringBootTest
+class ServerResourceServiceTest {
+
+	private static final String TEST_SERVER = "RES-TEST-NODE";
+
+	@Autowired
+	private ServerResourceService serverResourceService;
+
+	@Autowired
+	private ServerResourceRollupRepository resourceRollupRepository;
+
+	@Autowired
+	private SlotSnapshotRepository slotSnapshotRepository;
+
+	@Autowired
+	private ClientEventRepository clientEventRepository;
+
+	@Autowired
+	private AdvisorService advisorService;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@AfterEach
+	void cleanup() {
+		jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", TEST_SERVER);
+		jdbcTemplate.update("DELETE FROM slot_snapshots WHERE server_id = ?", TEST_SERVER);
+		jdbcTemplate.update("DELETE FROM client_events WHERE server_id = ?", TEST_SERVER);
+	}
+
+	@Test
+	void testRecordEndpointPollGcDeltasAndRestartGuard() {
+		Instant t0 = ServerResourceService.alignToBucket(Instant.now().minus(25, ChronoUnit.MINUTES), 5);
+
+		// Poll 1: establishes GC baseline (no GC delta emitted yet)
+		serverResourceService.recordEndpointPoll(TEST_SERVER, t0, 20L,
+				new SystemMetricsDto(0.25, 0.40, 1.2, 500_000_000L, 2_000_000_000L, 25.0, 10L, 100L, 12, 200));
+
+		// Poll 2 (+30s): GC count +2, GC time +150ms over 30,000ms wall time, heap spiked to 72%
+		serverResourceService.recordEndpointPoll(TEST_SERVER, t0.plusSeconds(30), 40L,
+				new SystemMetricsDto(0.55, 0.70, 2.4, 1_440_000_000L, 2_000_000_000L, 72.0, 12L, 250L, 48, 200));
+
+		// Poll 3 (+60s): Tomcat restarted -> GC counters reset to lower values (no negative delta!)
+		serverResourceService.recordEndpointPoll(TEST_SERVER, t0.plusSeconds(60), 30L,
+				new SystemMetricsDto(0.15, 0.25, 0.8, 400_000_000L, 2_000_000_000L, 20.0, 1L, 15L, 8, 200));
+
+		// Poll 4 (+25min): Stale gap > 10 min -> baseline updated, delta ignored
+		serverResourceService.recordEndpointPoll(TEST_SERVER, t0.plus(25, ChronoUnit.MINUTES), 25L,
+				new SystemMetricsDto(0.20, 0.30, 1.0, 600_000_000L, 2_000_000_000L, 30.0, 100L, 5000L, 10, 200));
+
+		List<ServerResourceRollup> rows = resourceRollupRepository.findByWindow(
+				List.of(TEST_SERVER), t0.minus(5, ChronoUnit.MINUTES), Instant.now().plus(5, ChronoUnit.MINUTES));
+		assertEquals(2, rows.size());
+
+		ServerResourceRollup firstBucket = rows.get(0);
+		assertEquals(3, firstBucket.sampleCount());
+		assertEquals(15.0, firstBucket.minProcessCpuPct(), 0.01);
+		assertEquals(55.0, firstBucket.maxProcessCpuPct(), 0.01);
+		assertEquals(20.0, firstBucket.minHeapUsedPct(), 0.01);
+		assertEquals(72.0, firstBucket.maxHeapUsedPct(), 0.01);
+		assertEquals(8, firstBucket.minBusyThreads());
+		assertEquals(48, firstBucket.maxBusyThreads());
+		assertEquals(2L, firstBucket.gcCountDelta());
+		assertEquals(150L, firstBucket.gcTimeDeltaMs());
+		assertEquals(30_000L, firstBucket.gcElapsedMs());
+
+		ServerResourceRollup secondBucket = rows.get(1);
+		assertEquals(0L, secondBucket.gcCountDelta());
+		assertEquals(0L, secondBucket.gcTimeDeltaMs());
+	}
+
+	@Test
+	void testCorrelationAlignmentHeapDriftAndAdvisorFinding() {
+		Instant now = Instant.now();
+		Instant b1 = ServerResourceService.alignToBucket(now.minus(90, ChronoUnit.MINUTES), 5);
+		Instant b2 = b1.plus(15, ChronoUnit.MINUTES);
+		Instant b3 = b1.plus(30, ChronoUnit.MINUTES);
+		Instant b4 = b1.plus(45, ChronoUnit.MINUTES);
+
+		long heapMax = 2147483648L;
+		resourceRollupRepository.batchUpsert(List.of(
+				makeRollup(b1, 20.0, 30.0, 25.0, 55.0, 15, 200, 100L, 300_000L),
+				makeRollup(b2, 55.0, 82.0, 32.0, 68.0, 165, 200, 35_000L, 300_000L),
+				makeRollup(b3, 68.0, 89.0, 42.0, 79.0, 180, 200, 42_000L, 300_000L),
+				makeRollup(b4, 72.0, 92.0, 50.0, 84.0, 192, 200, 45_000L, 300_000L)
+		));
+
+		slotSnapshotRepository.batchUpsert(List.of(
+				new SlotSnapshot(null, TEST_SERVER, "API-VALVE", 1001L, b1, b1.plusSeconds(60), 1200L, 200, 0, 0, true, b1),
+				new SlotSnapshot(null, TEST_SERVER, "API-VALVE", 1002L, b3, b3.plusSeconds(60), 2500L, 450, 2, 0, true, b3)
+		));
+		clientEventRepository.batchUpsert(List.of(
+				new ClientEvent(null, TEST_SERVER, "API-VALVE", 1002L, b3, "198.51.100.10",
+						4, 32, 3325256714L, 3325256714L, null, null, "198.51.100.0/24",
+						12, 0, true, ClientEvent.STATUS_BLOCKED, true, b3,
+						64496L, "Test ISP", "DE", ClientType.DATACENTER,
+						org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null,
+						1, 1, null, null, null, null, null, null, null, null)
+		));
+
+		ServerResourceCorrelationDto dto = serverResourceService.getCorrelation(
+				3, null, null, List.of(TEST_SERVER), null, 15);
+		assertTrue(dto.hasResourceTelemetry());
+		assertTrue(dto.hasTrafficTelemetry());
+		assertEquals(4, dto.points().size());
+		assertEquals(3700L, dto.totalRequests());
+		assertEquals(12L, dto.totalBlocked());
+		assertNotNull(dto.heapFloorDriftPct());
+		assertTrue(dto.heapFloorDriftPct() >= 20.0, "Expected positive post-GC heap floor drift");
+		assertEquals(92.0, dto.peakProcessCpuPct(), 0.01);
+		assertEquals(192, dto.peakBusyThreads());
+
+		ResourceCorrelationPoint p3 = dto.points().get(2);
+		assertEquals(2500L, p3.totalRequests());
+		assertEquals(12L, p3.blockedRequests());
+		assertEquals(14.0, p3.gcOverheadPct(), 0.01);
+
+		AdvisorReport report = advisorService.generateReport(3, now.plusSeconds(60), List.of(TEST_SERVER), null);
+		List<AdvisorFinding> pressureFindings = report.findings().stream()
+				.filter(f -> f.category() == AdvisorCategory.RESOURCE_PRESSURE)
+				.toList();
+		assertFalse(pressureFindings.isEmpty(), "Expected RESOURCE_PRESSURE finding for strained unmitigated node");
+		assertTrue(pressureFindings.getFirst().title().contains(TEST_SERVER));
+	}
+
+	private static ServerResourceRollup makeRollup(
+			Instant bucketStart,
+			double avgCpu,
+			double peakCpu,
+			double floorHeap,
+			double peakHeap,
+			int peakThreads,
+			int maxThreads,
+			long gcTimeMs,
+			long gcElapsedMs
+	) {
+		long heapMax = 2147483648L;
+		int samples = 10;
+		return new ServerResourceRollup(
+				null,
+				bucketStart,
+				5,
+				TEST_SERVER,
+				samples,
+				samples, avgCpu - 5.0, avgCpu * samples, peakCpu,
+				samples, avgCpu, (avgCpu + 5.0) * samples, Math.min(100.0, peakCpu + 5.0),
+				samples, 1.0, 1.5 * samples, 2.5,
+				samples, floorHeap, ((floorHeap + peakHeap) / 2.0) * samples, peakHeap,
+				(long) (heapMax * (floorHeap / 100.0)),
+				(long) (heapMax * (peakHeap / 100.0)),
+				heapMax,
+				samples, peakThreads / 2, (long) (peakThreads * 0.7) * samples, peakThreads, maxThreads,
+				4L, gcTimeMs, gcElapsedMs,
+				samples, 10L, 25L * samples, 80L,
+				bucketStart
+		);
+	}
+}

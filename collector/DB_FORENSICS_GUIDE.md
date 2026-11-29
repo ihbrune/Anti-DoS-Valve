@@ -517,10 +517,35 @@ sqlite3 -header -column antidos-collector.db \
 | **`poll_event_log`** | `poll_time` | `response_time_ms`, `server_generation_ms`, `payload_bytes`, `valves_polled`, `slots_ingested`, `events_ingested` | `server_id`, `url`, `status` (`SUCCESS`/`WARNING`/`ERROR`), `http_status_code`, `details`, `error_message` |
 | **`mitigation_rules`** | `created_at`, `updated_at`, `expires_at` | `total_blocked_hits`, `peak_distinct_ips` | `cidr`, `status` (`ACTIVE`/`EXPIRED`/`REVOKED`), `source`, `batch_id`, `reason`, `deterrence_state` |
 | **`mitigation_audit_log`** | `created_at` | *(counter in details)* | `action` (`CREATE`/`EXTEND`/`REVOKE`/`FLEET_SYNC`/`SYNC_CIRCUIT_BREAKER`/`SYNC_RECOVERED`/`SYNC_FAILED`/`SYNC_VERSION_MISMATCH`), `cidr`, `actor`, `details` |
+| **`server_resource_rollups`** | `bucket_start` | `sample_count`, `min_process_cpu_pct`, `sum_process_cpu_pct`, `max_process_cpu_pct`, `min_heap_used_pct`, `sum_heap_used_pct`, `max_heap_used_pct`, `min_busy_threads`, `sum_busy_threads`, `max_busy_threads`, `gc_count_delta`, `gc_time_delta_ms`, `gc_elapsed_ms`, `min_response_time_ms`, `sum_response_time_ms`, `max_response_time_ms` | `server_id`, `bucket_minutes`, `last_heap_max_bytes`, `last_max_threads` |
 
 ---
 
-### 6.4 Post-Mortem Forensics: Auditing Dynamic Blocklist Synchronization
+### 6.4 Host & JVM Load Correlation Forensics (`server_resource_rollups`)
+
+Even with 15–30 second polling intervals, `server_resource_rollups` separates young-generation sawtooth peaks from true Old-Gen/session retention via `min_heap_used_pct` (post-GC floor) and tracks exact cumulative GC pause overhead (`gc_time_delta_ms / gc_elapsed_ms`):
+
+```sql
+-- Identify servers experiencing high thread/CPU/GC strain alongside traffic volume
+SELECT
+    r.server_id,
+    COUNT(*) AS buckets,
+    ROUND(SUM(r.sum_process_cpu_pct) / NULLIF(SUM(r.cpu_samples), 0), 1) AS avg_cpu_pct,
+    ROUND(MAX(r.max_process_cpu_pct), 1) AS peak_cpu_pct,
+    ROUND(MIN(r.min_heap_used_pct), 1) AS min_heap_floor_pct,
+    ROUND(MAX(r.max_heap_used_pct), 1) AS peak_heap_pct,
+    MAX(r.max_busy_threads) AS peak_busy_threads,
+    MAX(r.last_max_threads) AS max_threads,
+    ROUND(SUM(r.gc_time_delta_ms) * 100.0 / NULLIF(SUM(r.gc_elapsed_ms), 0), 2) AS gc_overhead_pct
+FROM server_resource_rollups r
+WHERE r.bucket_start >= datetime('now', '-24 hours')
+GROUP BY r.server_id
+ORDER BY peak_busy_threads DESC, peak_cpu_pct DESC;
+```
+
+---
+
+### 6.5 Post-Mortem Forensics: Auditing Dynamic Blocklist Synchronization
 
 When investigating synchronization issues, revision mismatches, or circuit breaker suppressions between the Collector and Valve instances, query `mitigation_audit_log`:
 

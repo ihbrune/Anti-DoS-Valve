@@ -33,6 +33,13 @@ public class CollectorScheduler {
 	private final org.henbru.antidos.collector.storage.MitigationUaRuleRepository mitigationUaRuleRepository;
 	private final org.henbru.antidos.collector.storage.SubnetProfileRepository subnetProfileRepository;
 	private final org.henbru.antidos.collector.aggregation.RollupAggregationService rollupAggregationService;
+	private org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setServerResourceRollupRepository(
+			org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository) {
+		this.serverResourceRollupRepository = serverResourceRollupRepository;
+	}
 
 	public CollectorScheduler(
 			CollectorPollerService pollerService,
@@ -257,13 +264,16 @@ public class CollectorScheduler {
 
 		// Clean up stale / low-activity subnet profiles aligned with rollup retention settings
 		int deletedProfiles = 0;
+		int rollupDays = properties.getRollupRetentionDays() > 0 ? properties.getRollupRetentionDays() : days;
+		Instant rollupCutoff = Instant.now().minus(rollupDays, ChronoUnit.DAYS);
 		if (subnetProfileRepository != null) {
-			int rollupDays = properties.getRollupRetentionDays() > 0 ? properties.getRollupRetentionDays() : days;
-			Instant rollupCutoff = Instant.now().minus(rollupDays, ChronoUnit.DAYS);
 			int lowActivityDays = properties.getLowActivityRollupRetentionDays() > 0 ? properties.getLowActivityRollupRetentionDays() : 7;
 			Instant lowActivityCutoff = Instant.now().minus(lowActivityDays, ChronoUnit.DAYS);
 			long lowActivityMax = properties.getLowActivityRollupMaxRequests() >= 0 ? properties.getLowActivityRollupMaxRequests() : 5L;
 			deletedProfiles = subnetProfileRepository.deleteStaleProfiles(rollupCutoff, lowActivityCutoff, lowActivityMax);
+		}
+		if (serverResourceRollupRepository != null) {
+			serverResourceRollupRepository.deleteOlderThan(rollupCutoff);
 		}
 
 		// Clean up expired/revoked mitigation rules and old audit log entries

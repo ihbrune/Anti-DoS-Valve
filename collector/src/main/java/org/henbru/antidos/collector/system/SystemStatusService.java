@@ -201,6 +201,7 @@ public class SystemStatusService {
 		tableCounts.put("subnet_profiles", countTable("subnet_profiles"));
 		tableCounts.put("dim_user_agent", countTable("dim_user_agent"));
 		tableCounts.put("user_agent_hourly_rollups", countTable("user_agent_hourly_rollups"));
+		tableCounts.put("server_resource_rollups", countTable("server_resource_rollups"));
 		tableCounts.put("network_entity", countTable("network_entity"));
 		tableCounts.put("network_annotations", countTable("network_annotations"));
 		tableCounts.put("poll_event_log", countTable("poll_event_log"));

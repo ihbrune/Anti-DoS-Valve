@@ -99,6 +99,8 @@ class DocumentationServiceTest {
 		assertTrue(systemSectionHtml.contains("System Status &amp; Configuration") || systemSectionHtml.contains("System Status & Configuration"));
 		assertTrue(systemSectionHtml.contains("Runtime &amp; Database Telemetry") || systemSectionHtml.contains("Runtime & Database Telemetry"));
 		assertTrue(systemSectionHtml.contains("Operational Maintenance Triggers"));
+		assertTrue(systemSectionHtml.contains("Model Context Protocol"));
+		assertTrue(systemSectionHtml.contains("SQL Fallback Share"));
 
 		// Extract section for Server Node Detail View
 		String serverSectionHtml = service.getSectionHtml(DocumentationService.DOC_UI, "server-node-detail-view");

@@ -57,6 +57,7 @@ public class CollectorKnowledgeProvider {
 			"dim_user_agent",
 			"user_agent_hourly_rollups",
 			"endpoint_rollups",
+			"server_resource_rollups",
 			"mitigation_rules",
 			"mitigation_ua_rules",
 			"mitigation_audit_log",
@@ -85,6 +86,7 @@ public class CollectorKnowledgeProvider {
 		m.put("dim_user_agent", "`id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `total_requests`, `last_24h_requests`, `last_24h_auth_requests`, `auto_verdict`, `manual_override`, `operator_note`");
 		m.put("user_agent_hourly_rollups", "`bucket_start`, `server_id`, `valve_name`, `user_agent_hash`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
 		m.put("endpoint_rollups", "`bucket_start`, `server_id`, `valve_name`, `http_method`, `endpoint_path`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
+		m.put("server_resource_rollups", "`bucket_start`, `bucket_minutes`, `server_id`, `sample_count`, `min_process_cpu_pct`, `sum_process_cpu_pct`, `max_process_cpu_pct`, `min_heap_used_pct`, `sum_heap_used_pct`, `max_heap_used_pct`, `min_busy_threads`, `sum_busy_threads`, `max_busy_threads`, `last_max_threads`, `gc_count_delta`, `gc_time_delta_ms`, `gc_elapsed_ms`, `min_response_time_ms`, `sum_response_time_ms`, `max_response_time_ms`");
 		m.put("mitigation_rules", "`id`, `cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`");
 		m.put("mitigation_ua_rules", "`id`, `ua_hash_32`, `raw_user_agent`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`");
 		m.put("mitigation_audit_log", "`id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`");
@@ -642,6 +644,7 @@ public class CollectorKnowledgeProvider {
 			case "dim_user_agent" -> "Normalized User-Agent memory, 3-pillar verdicts, and manual overrides";
 			case "user_agent_hourly_rollups" -> "Hourly User-Agent volume and incident rollups";
 			case "endpoint_rollups" -> "Aggregated URI endpoint hotspot rollups";
+			case "server_resource_rollups" -> "Time-bucketed JVM/Tomcat host resource telemetry (CPU, post-GC heap floor/peak, busy threads, GC overhead, poll latency)";
 			case "mitigation_rules" -> "Dynamic fleet CIDR block rules and deterrence state";
 			case "mitigation_ua_rules" -> "Dynamic fleet 32-bit FNV-1a User-Agent block rules";
 			case "mitigation_audit_log" -> "Audit trail of manual, autonomous, AI, and sync mitigation events";
