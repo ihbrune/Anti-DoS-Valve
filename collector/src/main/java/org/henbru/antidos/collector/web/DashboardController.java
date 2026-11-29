@@ -1350,13 +1350,48 @@ public class DashboardController {
 		model.addAttribute("minSurgeRequests", properties != null ? properties.getSurgeMinRequests() : 1000L);
 	}
 
+	/**
+	 * Serializes {@code obj} to JSON that is safe to embed unescaped inside an HTML
+	 * {@code <script type="application/json">} element. Telemetry strings (User-Agents, URIs) are
+	 * attacker-controlled, so {@code <}, {@code >}, {@code &} and the JavaScript line separators are
+	 * emitted as {@code \\uXXXX} escapes, which keeps the JSON valid but prevents a
+	 * {@code </script>} breakout.
+	 */
 	private String toJson(Object obj) {
 		if (obj == null) return "{}";
 		try {
-			return objectMapper.writeValueAsString(obj);
+			return escapeJsonForHtmlScript(objectMapper.writeValueAsString(obj));
 		} catch (JsonProcessingException e) {
 			return "{}";
 		}
+	}
+
+	static String escapeJsonForHtmlScript(String json) {
+		if (json == null) {
+			return "{}";
+		}
+		StringBuilder sb = null;
+		for (int i = 0; i < json.length(); i++) {
+			char c = json.charAt(i);
+			String replacement = switch (c) {
+				case '<' -> "\\u003c";
+				case '>' -> "\\u003e";
+				case '&' -> "\\u0026";
+				case '\u2028' -> "\\u2028";
+				case '\u2029' -> "\\u2029";
+				default -> null;
+			};
+			if (replacement != null) {
+				if (sb == null) {
+					sb = new StringBuilder(json.length() + 16);
+					sb.append(json, 0, i);
+				}
+				sb.append(replacement);
+			} else if (sb != null) {
+				sb.append(c);
+			}
+		}
+		return sb != null ? sb.toString() : json;
 	}
 
 	private List<String> getAvailableServerIds() {

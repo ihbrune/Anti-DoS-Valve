@@ -1634,6 +1634,25 @@ public record ClientEvent(
 		return (sampleMethod != null && !sampleMethod.isBlank() ? sampleMethod.trim() + " " : "") + sampleUri.trim();
 	}
 
+	/**
+	 * Builds the pre-filled Markdown body for an operator note created from this incident sample.
+	 * The sampled request line and User-Agent are attacker-controlled, so every value is embedded as
+	 * an inline code span that cannot be terminated by backticks inside the value.
+	 */
+	public String noteSeedMarkdown() {
+		if (!hasSample()) {
+			return "";
+		}
+		return "### Blocked Incident Sample\n"
+				+ "- **Offending Request:** " + org.henbru.antidos.collector.annotation.MarkdownEscape.codeSpan(formattedSample()) + "\n"
+				+ "- **User-Agent:** " + (sampleUserAgent != null
+						? org.henbru.antidos.collector.annotation.MarkdownEscape.codeSpan(sampleUserAgent)
+						: "`none`") + "\n"
+				+ "- **Server / Valve:** " + org.henbru.antidos.collector.annotation.MarkdownEscape.codeSpan(serverId)
+				+ " (" + org.henbru.antidos.collector.annotation.MarkdownEscape.codeSpan(valveName) + ")\n"
+				+ "- **Client IP:** " + org.henbru.antidos.collector.annotation.MarkdownEscape.codeSpan(clientKey);
+	}
+
 	public Double returningRatio() {
 		return (returningCount != null && requestCount > 0)
 				? (returningCount * 100.0 / requestCount)

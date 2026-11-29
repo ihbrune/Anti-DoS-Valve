@@ -28,6 +28,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.henbru.antidos.collector.annotation.AnnotationMarkdownService;
+import org.henbru.antidos.collector.annotation.MarkdownEscape;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.model.ClientType;
 import org.henbru.antidos.collector.model.DailyReport;
@@ -2525,7 +2526,7 @@ public class DailyReportService {
 		for (AsnCampaignAggregate agg : list) {
 			String asnStr = agg.asn > 0 ? "**AS" + agg.asn + "**" : "**Unclassified**";
 			if (agg.asOrg != null && !agg.asOrg.isBlank()) {
-				asnStr += "<br>*(" + agg.asOrg + ")*";
+				asnStr += "<br>*(" + MarkdownEscape.text(agg.asOrg).replace("|", "\\|") + ")*";
 			}
 
 			String modeStr;
@@ -2662,13 +2663,10 @@ public class DailyReportService {
 
 		for (MitigationUaRule u : top5) {
 			String hash32 = String.format("%08x", u.uaHash32());
-			String shortUa = u.shortUserAgent();
-			if (shortUa != null) {
-				shortUa = shortUa.replace("|", "\\|").replace("\n", " ").replace("\r", " ").trim();
-			} else {
-				shortUa = "–";
-			}
-			String uaDisplay = "**`UA:" + hash32 + "`**<br>`" + shortUa + "`";
+			// The User-Agent is attacker-controlled: wrap it in a backtick fence it cannot terminate
+			// and escape table pipes afterwards.
+			String shortUaSpan = MarkdownEscape.codeSpan(u.shortUserAgent()).replace("|", "\\|");
+			String uaDisplay = "**`UA:" + hash32 + "`**<br>" + shortUaSpan;
 			String browserFamily = u.browserFamily() != null ? "`" + u.browserFamily() + "`" : "`OTHER`";
 			String scope = u.targetScope() != null ? "`" + u.targetScope() + "`" : "`ALL`";
 			String source = u.source() != null ? "`" + u.source() + "`" : "`MANUAL`";
