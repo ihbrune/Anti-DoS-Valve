@@ -630,14 +630,7 @@ public class McpServerController {
 		ToolSpec spec = forensicTools.findTool(toolName)
 				.orElseThrow(() -> new McpRpcException(ERR_INVALID_PARAMS, "Unknown MCP tool: " + toolName));
 
-		Map<String, Object> args = Map.of();
-		JsonNode argsNode = params.get("arguments");
-		if (argsNode != null && !argsNode.isNull()) {
-			if (!argsNode.isObject()) {
-				throw new McpRpcException(ERR_INVALID_PARAMS, "Tool 'arguments' must be a JSON object.");
-			}
-			args = objectMapper.convertValue(argsNode, new TypeReference<>() {});
-		}
+		Map<String, Object> args = extractArgumentsObject(params.get("arguments"), "Tool");
 		String argsPreview = formatArgsPreview(args);
 
 		if (spec.mutating()) {
@@ -821,11 +814,7 @@ public class McpServerController {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "prompts/get requires a 'name' string parameter.");
 		}
 		String name = params.get("name").asText();
-		Map<String, Object> args = Map.of();
-		JsonNode argsNode = params.get("arguments");
-		if (argsNode != null && argsNode.isObject()) {
-			args = objectMapper.convertValue(argsNode, new TypeReference<>() {});
-		}
+		Map<String, Object> args = extractArgumentsObject(params.get("arguments"), "Prompt");
 		try {
 			RenderedPrompt rendered = knowledgeProvider.renderPrompt(name, args);
 			Map<String, Object> message = Map.of(
@@ -842,6 +831,30 @@ public class McpServerController {
 		} catch (IllegalArgumentException ex) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, ex.getMessage());
 		}
+	}
+
+	private Map<String, Object> extractArgumentsObject(JsonNode argsNode, String contextLabel) {
+		if (argsNode == null || argsNode.isNull()) {
+			return Map.of();
+		}
+		if (argsNode.isObject()) {
+			return objectMapper.convertValue(argsNode, new TypeReference<>() {});
+		}
+		if (argsNode.isTextual()) {
+			String trimmed = argsNode.asText().trim();
+			if (trimmed.isEmpty()) {
+				return Map.of();
+			}
+			try {
+				JsonNode parsed = objectMapper.readTree(trimmed);
+				if (parsed != null && parsed.isObject()) {
+					return objectMapper.convertValue(parsed, new TypeReference<>() {});
+				}
+			} catch (Exception ignored) {
+				// Fall through to ERR_INVALID_PARAMS below
+			}
+		}
+		throw new McpRpcException(ERR_INVALID_PARAMS, contextLabel + " 'arguments' must be a JSON object.");
 	}
 
 	private static Map<String, Object> toolSuccessResult(String text, Object structuredContent) {

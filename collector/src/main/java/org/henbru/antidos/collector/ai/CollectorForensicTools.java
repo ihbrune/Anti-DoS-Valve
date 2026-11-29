@@ -1,5 +1,6 @@
 package org.henbru.antidos.collector.ai;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -188,6 +189,8 @@ public class CollectorForensicTools {
 				objectSchema(Map.of(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp (e.g. 2026-11-22T15:00:00Z). Defaults to latest dataset timestamp on historical snapshots or current UTC time on live instances."),
+						"servers", strArrayProp("Optional filter list of server IDs."),
+						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"detail", detailProp()
 				), List.of()),
 				false,
@@ -257,7 +260,7 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"query_subnet_profiles",
 				"Query 30-Day Subnet Surge Profiles",
-				"Which subnets are surging above their 30-day baseline or breaking out of dormancy? Use for 30-day surge and dormancy baselines (not for time-windowed auth/UA ratios — use query_subnet_rollups).",
+				"Which subnets are surging above their 30-day baseline or breaking out of dormancy? Queries fleet-wide 30-day rolling profiles (no hours/servers/valves filter — use query_subnet_rollups for server- or window-scoped queries).",
 				objectSchema(Map.of(
 						"pattern", enumProp(SUBNET_PATTERNS, "ALL", "Activity filter (default: ALL)."),
 						"minRequests24h", boundedIntProp(0, 100_000_000, null, "Minimum 24h request count filter."),
@@ -440,9 +443,16 @@ public class CollectorForensicTools {
 		}
 		for (String key : args.keySet()) {
 			if (!propsMap.containsKey(key)) {
-				throw new IllegalArgumentException(
-						"Unknown argument '" + key + "' for tool '" + spec.name()
-								+ "'. Supported arguments: " + String.join(", ", ((Map<String, ?>) propsMap).keySet()));
+				String baseMsg = "Unknown argument '" + key + "' for tool '" + spec.name()
+						+ "'. Supported arguments: " + String.join(", ", ((Map<String, ?>) propsMap).keySet());
+				if ("query_subnet_profiles".equals(spec.name())
+						&& Set.of("hours", "referenceTime", "servers", "valves").contains(key)) {
+					baseMsg += ". Hint: 'query_subnet_profiles' operates on fleet-wide 30-day baselines; "
+							+ "use 'query_subnet_rollups' to filter by hours, referenceTime, servers, or valves.";
+				} else if ("compare_traffic_windows".equals(spec.name()) && "hours".equals(key)) {
+					baseMsg += ". Hint: 'compare_traffic_windows' uses 'recentHours' and 'baselineHours' instead of 'hours'.";
+				}
+				throw new IllegalArgumentException(baseMsg);
 			}
 		}
 	}
@@ -485,25 +495,34 @@ public class CollectorForensicTools {
 		boolean full = "full".equals(detail);
 		DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
 		ResolvedWindow win = resolveWindow(args, 24);
+		List<String> servers = asStringList(args.get("servers"));
+		List<String> valves = asStringList(args.get("valves"));
 		Timestamp fromTs = Timestamp.from(win.from());
 		Timestamp toTs = Timestamp.from(win.to());
 
-		long totalRequests = queryWindowTotalRequests(fromTs, toTs);
-		long blockedRequests = queryWindowStatusRequests("BLOCKED", "blocked_counters", fromTs, toTs);
-		long markedRequests = queryWindowStatusRequests("MARKED", "marked_counters", fromTs, toTs);
-		long distinctBlockedClients = queryLong(
-				"SELECT COUNT(DISTINCT client_key) FROM client_events WHERE status = 'BLOCKED' AND slot_time >= ? AND slot_time <= ?",
-				fromTs, toTs);
-		long distinctMarkedClients = queryLong(
-				"SELECT COUNT(DISTINCT client_key) FROM client_events WHERE status = 'MARKED' AND slot_time >= ? AND slot_time <= ?",
-				fromTs, toTs);
+		long totalRequests = queryWindowTotalRequests(fromTs, toTs, servers, valves);
+		long blockedRequests = queryWindowStatusRequests("BLOCKED", "blocked_counters", fromTs, toTs, servers, valves);
+		long markedRequests = queryWindowStatusRequests("MARKED", "marked_counters", fromTs, toTs, servers, valves);
+		long distinctBlockedClients = queryWindowDistinctClients("BLOCKED", fromTs, toTs, servers, valves);
+		long distinctMarkedClients = queryWindowDistinctClients("MARKED", fromTs, toTs, servers, valves);
 
 		List<EndpointHeartbeat> heartbeats = heartbeatRepository != null
 				? heartbeatRepository.findAll()
 				: List.of();
-		List<MonitoredValve> valves = monitoredValveRepository != null
+		if (servers != null) {
+			heartbeats = heartbeats.stream()
+					.filter(h -> servers.contains(h.serverId()))
+					.toList();
+		}
+		List<MonitoredValve> monitoredValves = monitoredValveRepository != null
 				? monitoredValveRepository.findAll()
 				: List.of();
+		if (servers != null || valves != null) {
+			monitoredValves = monitoredValves.stream()
+					.filter(v -> (servers == null || servers.contains(v.serverId()))
+							&& (valves == null || valves.contains(v.valveName())))
+					.toList();
+		}
 		List<MitigationRule> activeCidrRules = mitigationService != null
 				? mitigationService.peekActiveRules()
 				: List.of();
@@ -514,8 +533,27 @@ public class CollectorForensicTools {
 		int onlineEndpoints = (int) heartbeats.stream().filter(EndpointHeartbeat::online).count();
 		String dialect = sqlExecutor.getDialect();
 
+		Map<String, Object> appliedScope = new LinkedHashMap<>();
+		if (servers != null) {
+			appliedScope.put("servers", servers);
+		}
+		if (valves != null) {
+			appliedScope.put("valves", valves);
+		}
+		String scopeSuffix = "";
+		if (!appliedScope.isEmpty()) {
+			List<String> scopeParts = new ArrayList<>();
+			if (servers != null) {
+				scopeParts.add("servers=" + servers);
+			}
+			if (valves != null) {
+				scopeParts.add("valves=" + valves);
+			}
+			scopeSuffix = " | Scope: " + String.join(", ", scopeParts);
+		}
+
 		String summaryText = String.format(
-				"Mode: %s | Dialect: %s | Window: %dh%s | Requests: %d (blocked: %d, marked: %d) | Online endpoints: %d/%d | Valves: %d | Active dynamic rules: %d CIDR, %d UA.",
+				"Mode: %s | Dialect: %s | Window: %dh%s | Requests: %d (blocked: %d, marked: %d) | Online endpoints: %d/%d | Valves: %d | Active dynamic rules: %d CIDR, %d UA%s.",
 				properties.getEffectiveMode().name(),
 				dialect,
 				win.hours(),
@@ -525,9 +563,10 @@ public class CollectorForensicTools {
 				markedRequests,
 				onlineEndpoints,
 				heartbeats.size(),
-				valves.size(),
+				monitoredValves.size(),
 				activeCidrRules.size(),
-				activeUaRules.size()
+				activeUaRules.size(),
+				scopeSuffix
 		);
 
 		Map<String, Object> fleetMap = new LinkedHashMap<>();
@@ -539,11 +578,16 @@ public class CollectorForensicTools {
 			fleetMap.put("endpointsTruncated", true);
 		}
 
-		List<?> valveView = full ? valves : valves.stream().map(CollectorForensicTools::compactValveSummary).toList();
+		List<?> valveView = full
+				? monitoredValves
+				: monitoredValves.stream().map(CollectorForensicTools::compactValveSummary).toList();
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("summary", summaryText);
 		out.put("detailMode", detail);
+		if (!appliedScope.isEmpty()) {
+			out.put("appliedScope", appliedScope);
+		}
 		out.put("configuredMode", properties.getMode().name());
 		out.put("effectiveMode", properties.getEffectiveMode().name());
 		out.put("databaseDialect", dialect);
@@ -557,7 +601,7 @@ public class CollectorForensicTools {
 				"distinctMarkedClients", distinctMarkedClients
 		));
 		out.put("fleetEndpoints", fleetMap);
-		out.put("monitoredValvesCount", valves.size());
+		out.put("monitoredValvesCount", monitoredValves.size());
 		out.put("monitoredValves", valveView);
 		out.put("activeMitigationsSummary", Map.of(
 				"activeCidrRulesCount", activeCidrRules.size(),
@@ -663,7 +707,7 @@ public class CollectorForensicTools {
 		List<String> valves = asStringList(args.get("valves"));
 		String subnetQuery = asString(args.get("subnetQuery"));
 		Long asn = asLong(args.get("asn"));
-		List<String> clientTypes = asStringList(args.get("clientTypes"));
+		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
 		int limit = boundedInt(args.get("limit"), 50, 1, 200);
 		int offset = boundedInt(args.get("offset"), 0, 0, 100_000);
 
@@ -694,7 +738,7 @@ public class CollectorForensicTools {
 		String subnetQuery = asString(args.get("subnetQuery"));
 		Long asn = asLong(args.get("asn"));
 		String asOrg = asString(args.get("asOrg"));
-		List<String> clientTypes = asStringList(args.get("clientTypes"));
+		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
 		String sortBy = asStringOrDefault(args.get("sortBy"), "SURGE");
 		int limit = boundedInt(args.get("limit"), 50, 1, 200);
 		int offset = boundedInt(args.get("offset"), 0, 0, 100_000);
@@ -1314,7 +1358,14 @@ public class CollectorForensicTools {
 		return sqlExecutor.executeQuery(sql, limit);
 	}
 
-	private long queryWindowTotalRequests(Timestamp fromTs, Timestamp toTs) {
+	private long queryWindowTotalRequests(
+			Timestamp fromTs, Timestamp toTs, List<String> servers, List<String> valves) {
+		List<Object> params = new ArrayList<>();
+		params.add(fromTs);
+		params.add(toTs);
+		StringBuilder whereClause = new StringBuilder("WHERE s.start_time >= ? AND s.start_time <= ?");
+		appendInFilter(whereClause, params, "s.server_id", servers);
+		appendInFilter(whereClause, params, "s.valve_name", valves);
 		String sql = """
 				WITH per_valve AS (
 				    SELECT
@@ -1332,7 +1383,8 @@ public class CollectorForensicTools {
 				            ELSE 0
 				        END AS is_pure_mitigation
 				    FROM slot_snapshots s
-				    WHERE s.start_time >= ? AND s.start_time <= ?
+				    """ + whereClause + """
+
 				    GROUP BY s.server_id, s.valve_name
 				),
 				per_server AS (
@@ -1345,17 +1397,44 @@ public class CollectorForensicTools {
 				)
 				SELECT COALESCE(SUM(server_requests), 0) FROM per_server
 				""";
-		return queryLong(sql, fromTs, toTs);
+		return queryLong(sql, params.toArray());
 	}
 
-	private long queryWindowStatusRequests(String eventStatus, String snapshotColumn, Timestamp fromTs, Timestamp toTs) {
-		long eventSum = queryLong(
-				"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE status = ? AND slot_time >= ? AND slot_time <= ?",
-				eventStatus, fromTs, toTs);
-		long snapshotSum = queryLong(
-				"SELECT COALESCE(SUM(" + snapshotColumn + "), 0) FROM slot_snapshots WHERE start_time >= ? AND start_time <= ?",
-				fromTs, toTs);
+	private long queryWindowStatusRequests(
+			String eventStatus, String snapshotColumn, Timestamp fromTs, Timestamp toTs,
+			List<String> servers, List<String> valves) {
+		List<Object> eventParams = new ArrayList<>();
+		eventParams.add(eventStatus);
+		eventParams.add(fromTs);
+		eventParams.add(toTs);
+		StringBuilder eventSql = new StringBuilder(
+				"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE status = ? AND slot_time >= ? AND slot_time <= ?");
+		appendInFilter(eventSql, eventParams, "server_id", servers);
+		appendInFilter(eventSql, eventParams, "valve_name", valves);
+		long eventSum = queryLong(eventSql.toString(), eventParams.toArray());
+
+		List<Object> snapshotParams = new ArrayList<>();
+		snapshotParams.add(fromTs);
+		snapshotParams.add(toTs);
+		StringBuilder snapshotSql = new StringBuilder(
+				"SELECT COALESCE(SUM(" + snapshotColumn + "), 0) FROM slot_snapshots WHERE start_time >= ? AND start_time <= ?");
+		appendInFilter(snapshotSql, snapshotParams, "server_id", servers);
+		appendInFilter(snapshotSql, snapshotParams, "valve_name", valves);
+		long snapshotSum = queryLong(snapshotSql.toString(), snapshotParams.toArray());
 		return Math.max(eventSum, snapshotSum);
+	}
+
+	private long queryWindowDistinctClients(
+			String eventStatus, Timestamp fromTs, Timestamp toTs, List<String> servers, List<String> valves) {
+		List<Object> params = new ArrayList<>();
+		params.add(eventStatus);
+		params.add(fromTs);
+		params.add(toTs);
+		StringBuilder sql = new StringBuilder(
+				"SELECT COUNT(DISTINCT client_key) FROM client_events WHERE status = ? AND slot_time >= ? AND slot_time <= ?");
+		appendInFilter(sql, params, "server_id", servers);
+		appendInFilter(sql, params, "valve_name", valves);
+		return queryLong(sql.toString(), params.toArray());
 	}
 
 	private long queryLong(String sql, Object... args) {
@@ -1514,8 +1593,12 @@ public class CollectorForensicTools {
 		if (val instanceof Number n) {
 			return n.intValue();
 		}
+		String s = String.valueOf(val).trim();
+		if (s.isEmpty()) {
+			return null;
+		}
 		try {
-			return Integer.parseInt(String.valueOf(val).trim());
+			return Integer.parseInt(s);
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("Invalid integer parameter: " + val);
 		}
@@ -1528,8 +1611,12 @@ public class CollectorForensicTools {
 		if (val instanceof Number n) {
 			return n.longValue();
 		}
+		String s = String.valueOf(val).trim();
+		if (s.isEmpty()) {
+			return null;
+		}
 		try {
-			return Long.parseLong(String.valueOf(val).trim());
+			return Long.parseLong(s);
 		} catch (NumberFormatException e) {
 			throw new IllegalArgumentException("Invalid numeric parameter: " + val);
 		}
@@ -1565,17 +1652,63 @@ public class CollectorForensicTools {
 					list.add(String.valueOf(item).trim());
 				}
 			}
-		} else {
-			String single = String.valueOf(val).trim();
-			if (!single.isEmpty()) {
-				for (String part : single.split(",")) {
-					if (!part.isBlank()) {
-						list.add(part.trim());
-					}
+			return list.isEmpty() ? null : list;
+		}
+
+		String single = String.valueOf(val).trim();
+		if (single.isEmpty()) {
+			return null;
+		}
+		// Coerce JSON-encoded string arrays emitted by OpenAI/XML bridge wrappers (e.g. "[\"node-01\"]")
+		if (single.startsWith("[") || single.endsWith("]")) {
+			JsonNode arrayNode;
+			try {
+				arrayNode = JSON_PARSER.readTree(single);
+			} catch (Exception e) {
+				throw new IllegalArgumentException("Malformed JSON array argument: " + single);
+			}
+			if (arrayNode == null || !arrayNode.isArray()) {
+				throw new IllegalArgumentException("Expected a JSON array of strings, got: " + single);
+			}
+			for (JsonNode item : arrayNode) {
+				if (item == null || item.isNull()) {
+					continue;
 				}
+				if (item.isContainerNode()) {
+					throw new IllegalArgumentException("Array argument elements must be scalar strings, got: " + item);
+				}
+				String s = item.asText().trim();
+				if (!s.isEmpty()) {
+					list.add(s);
+				}
+			}
+			return list.isEmpty() ? null : list;
+		}
+
+		for (String part : single.split(",")) {
+			if (!part.isBlank()) {
+				list.add(part.trim());
 			}
 		}
 		return list.isEmpty() ? null : list;
+	}
+
+	private static List<String> asEnumStringList(Object val, List<String> allowedValues, String paramName) {
+		List<String> parsed = asStringList(val);
+		if (parsed == null) {
+			return null;
+		}
+		List<String> normalized = new ArrayList<>(parsed.size());
+		for (String item : parsed) {
+			String upper = item.toUpperCase(Locale.ROOT);
+			if (!allowedValues.contains(upper)) {
+				throw new IllegalArgumentException(
+						"Invalid value '" + item + "' for '" + paramName + "'. Allowed values: "
+								+ String.join(", ", allowedValues));
+			}
+			normalized.add(upper);
+		}
+		return normalized;
 	}
 
 	private static <E extends Enum<E>> E parseEnum(Object raw, Class<E> enumType) {

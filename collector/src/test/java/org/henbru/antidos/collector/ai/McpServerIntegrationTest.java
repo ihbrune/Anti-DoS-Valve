@@ -1119,4 +1119,126 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(content().string(containsString("counters and activity history have been reset")));
 	}
+
+	@Test
+	void supportsOverviewScopingAndGenericStringifiedJsonArguments() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		subnetRollupRepository.batchUpsert(List.of(
+				new ClientSubnetRollup(
+						0L, now.minus(1, ChronoUnit.HOURS), now, 60,
+						"edge-node-01", "Production-Web-Valve", "198.51.100.0/24",
+						1400L, 1100L, 300L, 0L, 10, 2, 20, 40, 2,
+						64512L, "Example Transit A", "DE", ClientType.DATACENTER,
+						now, 0L, 1400L, 0L, 1400L, 0L
+				),
+				new ClientSubnetRollup(
+						0L, now.minus(1, ChronoUnit.HOURS), now, 60,
+						"edge-node-02", "Api-Gateway-Valve", "203.0.113.0/24",
+						600L, 500L, 100L, 0L, 5, 1, 10, 20, 1,
+						64513L, "Example Transit B", "DE", ClientType.RESIDENTIAL,
+						now, 0L, 600L, 0L, 600L, 0L
+				)
+		));
+		slotSnapshotRepository.upsert(new SlotSnapshot(
+				0L, "edge-node-01", "Production-Web-Valve", 201L,
+				now.minus(5, ChronoUnit.MINUTES), now,
+				1400L, 10, 300, 0, true, now
+		));
+		slotSnapshotRepository.upsert(new SlotSnapshot(
+				0L, "edge-node-02", "Api-Gateway-Valve", 202L,
+				now.minus(5, ChronoUnit.MINUTES), now,
+				600L, 5, 100, 0, true, now
+		));
+
+		// 1. Native servers & valves filtering on get_collector_overview
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":80,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"servers":["edge-node-01"],"detail":"summary"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalRequests").value(1400))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalBlockedRequests").value(300))
+				.andExpect(jsonPath("$.result.structuredContent.appliedScope.servers[0]").value("edge-node-01"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":81,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"servers":["non-existent-node"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalRequests").value(0));
+
+		// 2. Stringified JSON array parameter ("servers": "[\"edge-node-01\"]") coerced cleanly across tools
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":82,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":3,"servers":"[\\"edge-node-01\\"]","detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalRequests").value(1400))
+				.andExpect(jsonPath("$.result.structuredContent.appliedScope.servers[0]").value("edge-node-01"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":83,"method":"tools/call","params":{"name":"query_subnet_rollups","arguments":{"hours":24,"servers":"[\\"edge-node-02\\",\\"other-node\\"]","clientTypes":"[\\"residential\\"]","limit":""}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.returnedCount").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.rollups[0].subnetGroup").value("203.0.113.0/24"));
+
+		// Empty stringified array "[]" acts as unfiltered
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":84,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"servers":"[]"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalRequests").value(2000));
+
+		// 3. Malformed bracketed JSON array rejects explicitly instead of passing brackets to SQL
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":85,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"servers":"[\\"unclosed"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Malformed JSON array")));
+
+		// 4. Stringified outer 'arguments' JSON object is unwrapped cleanly
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":86,"method":"tools/call","params":{"name":"get_collector_overview","arguments":"{\\"hours\\":24,\\"servers\\":[\\"edge-node-01\\"]}"}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.totalRequests").value(1400));
+
+		// 5. Structural exception guidance on query_subnet_profiles and compare_traffic_windows
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":87,"method":"tools/call","params":{"name":"query_subnet_profiles","arguments":{"servers":["edge-node-01"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("query_subnet_rollups")));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":88,"method":"tools/call","params":{"name":"compare_traffic_windows","arguments":{"hours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("recentHours")));
+	}
 }
