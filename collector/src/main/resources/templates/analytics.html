@@ -185,7 +185,7 @@
                 <div style="display: flex; align-items: center; gap: 12px;">
                     <button th:unless="${systemAdminReadOnly}" type="button" class="btn"
                         hx-post="/api/v1/rollups/subnets/aggregate?hours=24" hx-swap="none"
-                        hx-on::after-request="htmx.ajax('GET', '/fragments/analytics-overview?hours=24', '#analytics-container')"
+                        data-refresh-after="/fragments/analytics-overview?hours=24" data-refresh-target="#analytics-container"
                         title="Force immediate rollup aggregation catch-up across all nodes">
                         <span>&#x26A1;</span> Refresh Subnet Rollups
                     </button>

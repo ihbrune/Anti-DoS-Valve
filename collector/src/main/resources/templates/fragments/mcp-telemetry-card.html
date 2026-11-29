@@ -20,6 +20,9 @@
                 <span class="badge badge-purple" th:text="'Profile: ' + ${mcpConfig.toolProfile}">Profile: full</span>
                 <span th:if="${mcpSqlEffective}" class="badge badge-success">SQL Sandbox: Read-Only</span>
                 <span th:unless="${mcpSqlEffective}" class="badge badge-secondary">SQL Sandbox: Disabled</span>
+                <span th:if="${mcpSqlEffective and mcpConfig.sqlRolesRestricted}" class="badge badge-warning"
+                    th:text="'SQL Roles: ' + ${#strings.listJoin(mcpConfig.sqlAllowedRoles, ', ')}">SQL Roles: ADMIN</span>
+                <span th:if="${mcpSqlEffective and !mcpConfig.sqlRolesRestricted}" class="badge badge-secondary">SQL Roles: all</span>
 
                 <button th:unless="${mcpAutoRefresh == true}" type="button" class="btn btn-sm"
                     style="font-size: 11px; padding: 3px 9px;"

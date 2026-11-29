@@ -667,7 +667,15 @@ public class CollectorProperties {
 		private int authLockoutSeconds = 300;
 		private List<TokenEntry> tokens = new ArrayList<>();
 		private AiGuardrailsConfig aiGuardrails = new AiGuardrailsConfig();
+		private HeadersConfig headers = new HeadersConfig();
 
+		public HeadersConfig getHeaders() {
+			if (headers == null) {
+				headers = new HeadersConfig();
+			}
+			return headers;
+		}
+		public void setHeaders(HeadersConfig headers) { this.headers = headers != null ? headers : new HeadersConfig(); }
 		public boolean isRequireAuthForRead() { return requireAuthForRead; }
 		public void setRequireAuthForRead(boolean requireAuthForRead) { this.requireAuthForRead = requireAuthForRead; }
 		public boolean isApiEnabled() { return apiEnabled; }
@@ -689,6 +697,29 @@ public class CollectorProperties {
 		public void setAiGuardrails(AiGuardrailsConfig aiGuardrails) {
 			this.aiGuardrails = aiGuardrails != null ? aiGuardrails : new AiGuardrailsConfig();
 		}
+	}
+
+	/**
+	 * Browser security response headers (CSP, framing, MIME sniffing, referrer policy).
+	 */
+	public static class HeadersConfig {
+
+		public enum CspMode {
+			/** Send {@code Content-Security-Policy}: violations are blocked. */
+			ENFORCE,
+			/** Send {@code Content-Security-Policy-Report-Only}: violations are only logged in the browser console. */
+			REPORT_ONLY,
+			/** Do not send any CSP header. */
+			OFF
+		}
+
+		private boolean enabled = true;
+		private CspMode cspMode = CspMode.REPORT_ONLY;
+
+		public boolean isEnabled() { return enabled; }
+		public void setEnabled(boolean enabled) { this.enabled = enabled; }
+		public CspMode getCspMode() { return cspMode != null ? cspMode : CspMode.REPORT_ONLY; }
+		public void setCspMode(CspMode cspMode) { this.cspMode = cspMode != null ? cspMode : CspMode.REPORT_ONLY; }
 	}
 
 	/**
@@ -864,7 +895,35 @@ public class CollectorProperties {
 		private int sqlMaxResultBytes = 1_048_576;
 		private int maxConcurrentRequests = 2;
 		private String toolProfile = "full";
+		private List<CollectorTokenRole> sqlAllowedRoles = defaultSqlAllowedRoles();
 		private McpDatasourceConfig datasource = new McpDatasourceConfig();
+
+		private static List<CollectorTokenRole> defaultSqlAllowedRoles() {
+			return List.of(CollectorTokenRole.values());
+		}
+
+		/**
+		 * Token roles that may use {@code execute_forensic_sql}. The default is every role (open).
+		 * Requests without an authenticated principal (loopback access while no tokens are
+		 * configured) are not role-restricted.
+		 */
+		public List<CollectorTokenRole> getSqlAllowedRoles() {
+			return sqlAllowedRoles;
+		}
+
+		public void setSqlAllowedRoles(List<CollectorTokenRole> sqlAllowedRoles) {
+			this.sqlAllowedRoles = (sqlAllowedRoles == null || sqlAllowedRoles.isEmpty())
+					? defaultSqlAllowedRoles()
+					: List.copyOf(new java.util.LinkedHashSet<>(sqlAllowedRoles));
+		}
+
+		public boolean isSqlAllowedForRole(CollectorTokenRole role) {
+			return role == null || sqlAllowedRoles.contains(role);
+		}
+
+		public boolean isSqlRolesRestricted() {
+			return sqlAllowedRoles.size() < CollectorTokenRole.values().length;
+		}
 
 		public boolean isEnabled() {
 			return enabled;

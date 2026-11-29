@@ -139,7 +139,7 @@
             </div>
             <button th:unless="${systemAdminReadOnly}" type="button" class="btn btn-primary"
                 hx-post="/api/v1/rollups/subnets/aggregate?hours=24" hx-swap="none"
-                hx-on::after-request="htmx.ajax('GET', '/fragments/analytics-overview?hours=24', '#analytics-container')">
+                data-refresh-after="/fragments/analytics-overview?hours=24" data-refresh-target="#analytics-container">
                 <span>&#x26A1;</span> Trigger Rollup Catch-Up
             </button>
         </div>

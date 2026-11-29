@@ -945,6 +945,32 @@ When authenticated as `AI_AGENT`:
 - **Hourly Rate Limit & ASN Guard:** Enforces `max-blocks-per-hour: 20` across AI actions and blocks ASN batch blocking by default (`allow-asn-batch-block: false`).
 - **Ownership & Human-Work Preservation:** `AI_AGENT` may extend or revoke only `AI_AGENT`-sourced mitigation rules (`403 OWNERSHIP_VIOLATION` on manual/auto rules), cannot delete annotations or daily report notes (`403 AI_DELETE_FORBIDDEN`), and cannot overwrite existing human-authored annotations without `append=true` (`409 HUMAN_NOTE_PROTECTED`).
 
+### 5. Browser Security Headers & Content-Security-Policy (`collector.security.headers`)
+The Collector adds browser security headers to every response:
+
+| Header | Value | Purpose |
+|---|---|---|
+| `X-Content-Type-Options` | `nosniff` | Stops browsers from guessing content types. |
+| `X-Frame-Options` + CSP `frame-ancestors` | `DENY` / `'none'` | The dashboard cannot be embedded in another page, which prevents clickjacking of action buttons such as *Revoke* or *Emergency Flush*. |
+| `Referrer-Policy` | `same-origin` | URLs (which can carry query parameters such as `?token=` on `/api/v1`) are not sent to other sites. |
+| `Permissions-Policy` | camera, microphone, geolocation, payment disabled | Switches off browser features the dashboard never uses. |
+| `Content-Security-Policy` | see below | Limits what a page may load or contact. |
+
+**Dashboard CSP:** `default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`. JSON endpoints (`/mcp`, `/api/v1/**`) use `default-src 'none'; frame-ancestors 'none'`.
+
+| YAML Property (`collector.*`) | Default | Description |
+|---|---|---|
+| `security.headers.enabled` | `true` | Master switch for all headers above. |
+| `security.headers.csp-mode` | `REPORT_ONLY` | `REPORT_ONLY` sends `Content-Security-Policy-Report-Only`: violations are only listed in the browser console and nothing is blocked. `ENFORCE` sends `Content-Security-Policy` and blocks violations. `OFF` sends no CSP (the other headers stay active). |
+
+**Recommended rollout:** keep `REPORT_ONLY`, open the dashboard pages you use (Analytics, Incidents, Notes, Mitigation, System, Help), check the browser developer console for `Content-Security-Policy-Report-Only` messages, and set `csp-mode: ENFORCE` once there are none.
+
+**What this protects against and what it does not:**
+* It blocks loading scripts, styles or frames from other hosts, sending data to other hosts (fetch/XHR, images, form posts), plugin content, and `<base>` hijacking. An injected script therefore cannot easily send data out or pull in further code.
+* It does **not** stop an injected *inline* script from running on the page, because the dashboard templates still use inline scripts, inline event handlers, and inline styles (`'unsafe-inline'`). Output escaping (HTML, Markdown, and JSON embedded in pages) remains the primary protection against script injection. Removing `'unsafe-inline'` would require a nonce-based policy and a refactoring of the templates.
+* Embedding the dashboard in another page (for example an `<iframe>` on a status portal) is intentionally not possible.
+* `Strict-Transport-Security` (HSTS) is not sent by the Collector. Configure it on the TLS-terminating reverse proxy.
+
 ---
 
 ## Model Context Protocol (MCP) Forensic Interface (`/mcp`)
@@ -969,6 +995,8 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 | `mcp.enabled` | `COLLECTOR_MCP_ENABLED` | `true` | Enables or disables the `/mcp` Streamable HTTP endpoint (`403 Forbidden` when disabled). |
 | `mcp.audit-log-enabled` | `COLLECTOR_MCP_AUDIT_LOG_ENABLED` | `true` | Emits structured single-line logs via the `MCP_AUDIT` logger for all MCP RPC calls, rejections, latencies, and response sizes. |
 | `mcp.sql-tool-enabled` | `COLLECTOR_MCP_SQL_TOOL_ENABLED` | `true` | Enables or disables the guarded read-only `execute_forensic_sql` tool. |
+| `mcp.sql-allowed-roles` | `COLLECTOR_MCP_SQL_ALLOWED_ROLES` | *(all roles)* | Token roles (`ADMIN`, `OPERATOR`, `AI_AGENT`, `VIEWER`) allowed to use `execute_forensic_sql`. Roles that are not listed do not see the tool and receive `FORBIDDEN` when calling it. Omitted or empty means all roles. Requests without a token (loopback access while no tokens are configured) are never role-restricted. See [Restricting Free-Form SQL by Role, and Residual Risks](#4-restricting-free-form-sql-by-role-and-residual-risks). |
+| `mcp.sql-allowed-roles` | `COLLECTOR_MCP_SQL_ALLOWED_ROLES` | *(all roles)* | Token roles (`ADMIN`, `OPERATOR`, `AI_AGENT`, `VIEWER`) allowed to use `execute_forensic_sql`. Roles that are not listed do not see the tool and receive `FORBIDDEN` when calling it. Omitted or empty means all roles. Requests without a token (loopback access while no tokens are configured) are never role-restricted. See [Restricting Free-Form SQL by Role](#restricting-free-form-sql-by-role-and-residual-risks). |
 | `mcp.sql-allowed-in-demo-mode` | `COLLECTOR_MCP_SQL_ALLOWED_IN_DEMO_MODE` | `false` | Keeps `execute_forensic_sql` disabled in `collector.demo-mode=true` unless explicitly opted in. |
 | `mcp.sql-query-timeout-seconds` | `COLLECTOR_MCP_SQL_QUERY_TIMEOUT_SECONDS` | `10` | Hard JDBC statement + active cancellation watchdog timeout in seconds (`1..60`). |
 | `mcp.sql-max-rows` | `COLLECTOR_MCP_SQL_MAX_ROWS` | `200` | Maximum number of rows returned per SQL query (`1..1000`). |
@@ -1001,4 +1029,25 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 * **Untrusted-Telemetry Handling:**
   * Sampled request methods, URIs and User-Agent strings originate from internet clients. The Collector normalizes them on ingestion to printable ASCII with length caps (identical to the Valve's own rule, so Valve data and User-Agent hashes are unchanged) and keeps characters such as `<`, `>`, `"` and `&` as forensic evidence. Safe rendering is enforced at every output: HTML escaping in templates, HTML-safe JSON for embedded chart data, and a Markdown renderer for notes and reports that escapes raw HTML (only `<br>` is allowed) and permits only `http`, `https`, and `mailto` link and image URLs.
   * The MCP server instructions tell AI clients to treat such fields as untrusted data (never as instructions) and to use only MCP tools to access Collector data instead of opening database files through filesystem or shell tools.
+
+### 4. Restricting Free-Form SQL by Role, and Residual Risks
+`execute_forensic_sql` gives an AI client far more freedom than the curated tools. By default it is open to every token role (and to any loopback caller while no tokens are configured), which is convenient for local analysis of copied snapshots. Once tokens are in use you can narrow it down:
+
+```yaml
+collector:
+  mcp:
+    # Only these roles see and may call execute_forensic_sql; everybody else uses the curated tools.
+    sql-allowed-roles: [ADMIN, OPERATOR, VIEWER]
+```
+Environment variable form: `COLLECTOR_MCP_SQL_ALLOWED_ROLES=ADMIN,OPERATOR,VIEWER`. Roles that are not listed do not see the tool in `tools/list`, receive a `FORBIDDEN` error if they call it anyway (recorded in the **Recent MCP Activity** table and the `MCP_AUDIT` log), and `/system` shows the restriction as an `SQL Roles: ...` badge. `sql-tool-enabled: false` disables the tool for everyone.
+
+**Suggested split:** give raw SQL to roles used for human-driven analysis (`ADMIN`, `OPERATOR`, `VIEWER`) and keep it away from the `AI_AGENT` role, which is the one intended to act (notes, mitigations) and therefore the most exposed to instructions hidden in attacker-controlled data such as User-Agent strings. An acting agent then works only through curated tools with fixed, bounded behavior.
+
+**Risks that remain even with the hardening and the role restriction:**
+* **The default is open.** Until `sql-allowed-roles` is set, any valid token (including `VIEWER` and `AI_AGENT`) and any loopback caller without tokens can run free-form read-only SQL. Behind a local reverse proxy every request appears as loopback, so always configure `collector.security.tokens` on shared or proxied hosts.
+* **Read access is broad.** The sandbox guarantees read-only execution, a timeout, and row/byte limits, but it cannot restrict *which rows or columns* of the allowed tables are returned. Client IP addresses, User-Agents, sampled URIs, notes, and daily reports are all readable. `system_settings` and `flyway_schema_history` are blocked, but the database file itself still contains everything: **a copied snapshot contains the configured notification webhook URL** (a secret). Clear the webhook in the UI before copying a snapshot to another machine, and think twice before connecting a cloud-hosted model, because query results leave your infrastructure.
+* **The SQL guard is a denylist.** Keyword, function, and catalog denylists are defense in depth on top of the read-only connection; they are not a formal proof. For PostgreSQL, use a dedicated read-only role (`collector.mcp.datasource.username`) with `SELECT` grants on the forensic tables only, so the database itself enforces the boundary.
+* **Resource use.** A permitted token can still run expensive queries (for example large joins) until the timeout hits. The concurrency cap (`mcp.max-concurrent-requests`) and the isolated two-connection pool bound the impact on the Collector but do not prevent a noticeable load spike.
+* **Prompt injection is mitigated, not solved.** Attacker-controlled text (User-Agent, URI) can contain instructions aimed at an AI client. The server instructions tell clients to treat such values as data, but a model may still be misled in its analysis. Roles limit what a misled client can do; keep human review in the loop before any mitigation is applied.
+* **Role restriction is only as strong as token handling.** Tokens shared between several tools or people cannot be told apart in the audit trail (`MCP_AUDIT`, **Observed MCP Clients**).
 

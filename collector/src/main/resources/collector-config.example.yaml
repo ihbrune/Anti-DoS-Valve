@@ -354,6 +354,34 @@ collector:
       min-ipv4-prefix: 24
       min-ipv6-prefix: 48
 
+    # Browser security response headers (X-Content-Type-Options, X-Frame-Options, Referrer-Policy,
+    # Permissions-Policy and a Content-Security-Policy). The dashboard cannot be embedded in other pages.
+    headers:
+      enabled: true
+      # REPORT_ONLY (default): the CSP is only reported in the browser console, nothing is blocked.
+      #   Click through the dashboard once and check the console for "Content-Security-Policy-Report-Only"
+      #   violations, then switch to ENFORCE.
+      # ENFORCE: blocks external scripts, external connections/form targets, plugins and <base> changes.
+      # OFF: no CSP header (the other headers stay active).
+      csp-mode: REPORT_ONLY
+
+  # ---------------------------------------------------------------------------
+  # Model Context Protocol (MCP) Interface for AI Clients (/mcp)
+  # ---------------------------------------------------------------------------
+  # mcp:
+  #   enabled: true
+  #   # Structured single-line audit log of every MCP call (logger name: MCP_AUDIT)
+  #   audit-log-enabled: true
+  #   # Free-form read-only SQL for AI clients. Disable completely with sql-tool-enabled: false.
+  #   sql-tool-enabled: true
+  #   # Restrict which token roles may use execute_forensic_sql. Default (omitted or empty): all roles.
+  #   # Other roles do not see the tool in tools/list and get a FORBIDDEN error if they call it.
+  #   # Requests without a token (loopback access while no tokens are configured) are not restricted.
+  #   # Recommended once tokens are in use: keep raw SQL away from the role that may later act on
+  #   # prompt-injected content, and use only curated tools for it:
+  #   # sql-allowed-roles: [ADMIN, OPERATOR, VIEWER]
+  #   # Environment variable form: COLLECTOR_MCP_SQL_ALLOWED_ROLES=ADMIN,OPERATOR,VIEWER
+
   # ---------------------------------------------------------------------------
   # Collector Self-Protection (Embedded Tomcat AntiDoSValve)
   # ---------------------------------------------------------------------------

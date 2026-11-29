@@ -115,6 +115,7 @@ class McpServerIntegrationTest {
 		properties.getMcp().setSqlToolEnabled(true);
 		properties.getMcp().setSqlAllowedInDemoMode(false);
 		properties.getMcp().setToolProfile("full");
+		properties.getMcp().setSqlAllowedRoles(null);
 		properties.getMcp().setMaxConcurrentRequests(2);
 		securityService.clearAllFailures();
 		knowledgeProvider.invalidateCacheForTest();
@@ -995,6 +996,72 @@ class McpServerIntegrationTest {
 				.andExpect(content().string(containsString("SQL Fallback Share")))
 				.andExpect(content().string(containsString("execute_forensic_sql")))
 				.andExpect(content().string(containsString("DROP TABLE client_events")));
+	}
+
+	@Test
+	void restrictsFreeFormSqlToConfiguredRolesWhileKeepingCuratedToolsAvailable() throws Exception {
+		String agentToken = "ee55".repeat(16);
+		String analystToken = "ff66".repeat(16);
+		properties.getSecurity().setTokens(List.of(
+				new CollectorProperties.TokenEntry("triage-bot", CollectorTokenRole.AI_AGENT, agentToken, true),
+				new CollectorProperties.TokenEntry("analyst", CollectorTokenRole.VIEWER, analystToken, true)
+		));
+		properties.getMcp().setSqlAllowedRoles(List.of(
+				CollectorTokenRole.ADMIN, CollectorTokenRole.OPERATOR, CollectorTokenRole.VIEWER));
+		telemetryService.reset();
+		String sqlCall = "{\"jsonrpc\":\"2.0\",\"id\":80,\"method\":\"tools/call\",\"params\":{\"name\":\"execute_forensic_sql\",\"arguments\":{\"sql\":\"SELECT 1 AS one\"}}}";
+
+		// AI_AGENT: tool hidden, call refused, curated tools still work
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":79,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("execute_forensic_sql"))))
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("get_collector_overview")));
+
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(sqlCall))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("Forbidden")))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("sql-allowed-roles")));
+
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + agentToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":81,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{\"hours\":24}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false));
+
+		assertTrue(telemetryService.snapshot().recentActivities().stream()
+				.anyMatch(a -> "FORBIDDEN".equals(a.outcome()) && "execute_forensic_sql".equals(a.targetName())));
+		assertTrue(telemetryService.snapshot().recentSqlQueries().isEmpty());
+
+		// VIEWER (listed): tool visible and usable
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + analystToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":82,\"method\":\"tools/list\",\"params\":{}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("execute_forensic_sql")));
+
+		mockMvc.perform(post("/mcp")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + analystToken)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(sqlCall))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false));
+
+		// Without configured tokens (local loopback) the role list does not apply
+		properties.getSecurity().setTokens(List.of());
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(sqlCall))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false));
 	}
 
 	@Test

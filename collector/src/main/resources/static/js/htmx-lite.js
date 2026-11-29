@@ -62,4 +62,20 @@
 
     document.addEventListener('DOMContentLoaded', () => initHtmxElements(document));
     window.initHtmxElements = initHtmxElements;
+
+    /**
+     * CSP-friendly replacement for hx-on::after-request="htmx.ajax(...)".
+     * An element with data-refresh-after="<url>" and data-refresh-target="<selector>" reloads the target
+     * from the given URL once its own HTMX request has finished. No attribute-defined JavaScript is
+     * evaluated, so the page does not need 'unsafe-eval'.
+     */
+    document.addEventListener('htmx:afterRequest', function(e) {
+        const el = e.target;
+        if (!el || !el.getAttribute || !window.htmx || !window.htmx.ajax) return;
+        const url = el.getAttribute('data-refresh-after');
+        const target = el.getAttribute('data-refresh-target');
+        if (url && target && url.startsWith('/')) {
+            window.htmx.ajax('GET', url, target);
+        }
+    });
 })();

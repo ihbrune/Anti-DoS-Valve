@@ -575,6 +575,11 @@ public class ForensicSqlExecutor {
 					: "Forensic SQL tool is disabled via configuration (collector.mcp.sql-tool-enabled=false).";
 			throw new IllegalStateException(reason);
 		}
+		CollectorAuthContext.AuthPrincipal caller = CollectorAuthContext.get();
+		if (caller != null && !properties.getMcp().isSqlAllowedForRole(caller.role())) {
+			throw new IllegalStateException("Forensic SQL is not permitted for token role '" + caller.role()
+					+ "' (collector.mcp.sql-allowed-roles).");
+		}
 		long startNanos = System.nanoTime();
 		String actor = CollectorAuthContext.getEffectiveActor("loopback");
 		try {

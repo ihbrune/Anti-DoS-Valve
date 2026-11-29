@@ -89,6 +89,27 @@ class ForensicSqlExecutorTest {
 	}
 
 	@Test
+	void enforcesRoleRestrictionInsideExecutorAsDefenseInDepth() {
+		properties.getMcp().setSqlAllowedRoles(List.of(
+				org.henbru.antidos.collector.config.CollectorTokenRole.ADMIN));
+		try {
+			org.henbru.antidos.collector.security.CollectorAuthContext.set(
+					new org.henbru.antidos.collector.security.CollectorAuthContext.AuthPrincipal(
+							"triage-bot", org.henbru.antidos.collector.config.CollectorTokenRole.AI_AGENT, true, false));
+			IllegalStateException denied = assertThrows(IllegalStateException.class,
+					() -> executor.executeQuery("SELECT COUNT(*) FROM test_events", 5));
+			assertTrue(denied.getMessage().contains("sql-allowed-roles"), denied.getMessage());
+
+			org.henbru.antidos.collector.security.CollectorAuthContext.set(
+					new org.henbru.antidos.collector.security.CollectorAuthContext.AuthPrincipal(
+							"soc-admin", org.henbru.antidos.collector.config.CollectorTokenRole.ADMIN, true, false));
+			assertEquals(1, executor.executeQuery("SELECT COUNT(*) AS cnt FROM test_events", 5).rowCount());
+		} finally {
+			org.henbru.antidos.collector.security.CollectorAuthContext.clear();
+		}
+	}
+
+	@Test
 	void rejectsPragmaTableFunctionsInEverySpellingToProtectDatabasePath() {
 		String[] attempts = {
 				"SELECT file FROM pragma_database_list",

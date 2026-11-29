@@ -1,0 +1,109 @@
+package org.henbru.antidos.collector.security;
+
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.startsWith;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.config.CollectorProperties.HeadersConfig.CspMode;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@SuppressWarnings("null")
+class SecurityHeadersTest {
+
+	@Autowired
+	private MockMvc mockMvc;
+
+	@Autowired
+	private CollectorProperties properties;
+
+	@BeforeEach
+	@AfterEach
+	void resetHeaderConfig() {
+		properties.getSecurity().getHeaders().setEnabled(true);
+		properties.getSecurity().getHeaders().setCspMode(CspMode.REPORT_ONLY);
+	}
+
+	@Test
+	void dashboardPagesCarryBaselineHeadersAndReportOnlyCspByDefault() throws Exception {
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+				.andExpect(header().string("X-Frame-Options", "DENY"))
+				.andExpect(header().string("Referrer-Policy", "same-origin"))
+				.andExpect(header().exists("Permissions-Policy"))
+				.andExpect(header().doesNotExist("Content-Security-Policy"))
+				.andExpect(header().string("Content-Security-Policy-Report-Only",
+						containsString("default-src 'self'")))
+				.andExpect(header().string("Content-Security-Policy-Report-Only",
+						containsString("connect-src 'self'")))
+				.andExpect(header().string("Content-Security-Policy-Report-Only",
+						containsString("object-src 'none'")))
+				.andExpect(header().string("Content-Security-Policy-Report-Only",
+						containsString("frame-ancestors 'none'")));
+	}
+
+	@Test
+	void enforceModeSendsBlockingCspHeader() throws Exception {
+		properties.getSecurity().getHeaders().setCspMode(CspMode.ENFORCE);
+
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("Content-Security-Policy", startsWith("default-src 'self'")))
+				.andExpect(header().doesNotExist("Content-Security-Policy-Report-Only"));
+	}
+
+	@Test
+	void offModeKeepsBaselineHeadersButSendsNoCsp() throws Exception {
+		properties.getSecurity().getHeaders().setCspMode(CspMode.OFF);
+
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+				.andExpect(header().doesNotExist("Content-Security-Policy"))
+				.andExpect(header().doesNotExist("Content-Security-Policy-Report-Only"));
+	}
+
+	@Test
+	void disabledHeadersSendNothing() throws Exception {
+		properties.getSecurity().getHeaders().setEnabled(false);
+
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(header().doesNotExist("X-Content-Type-Options"))
+				.andExpect(header().doesNotExist("X-Frame-Options"))
+				.andExpect(header().doesNotExist("Content-Security-Policy-Report-Only"));
+	}
+
+	@Test
+	void jsonEndpointsGetTheStrictApiPolicy() throws Exception {
+		properties.getSecurity().getHeaders().setCspMode(CspMode.ENFORCE);
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+				.andExpect(header().string("Content-Security-Policy",
+						"default-src 'none'; frame-ancestors 'none'"));
+	}
+
+	@Test
+	void staticAssetsAreCoveredToo() throws Exception {
+		mockMvc.perform(get("/js/htmx-lite.js"))
+				.andExpect(status().isOk())
+				.andExpect(header().string("X-Content-Type-Options", "nosniff"));
+	}
+}
