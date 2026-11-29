@@ -602,9 +602,9 @@ public class CollectorPollerService {
 							returning,
 							authenticated,
 							uaMismatch,
-							c.sampleMethod(),
-							c.sampleUri(),
-							c.sampleUserAgent(),
+							org.henbru.antidos.collector.util.UntrustedText.method(c.sampleMethod()),
+							org.henbru.antidos.collector.util.UntrustedText.uri(c.sampleUri()),
+							org.henbru.antidos.collector.util.UntrustedText.userAgent(c.sampleUserAgent()),
 							c.sampleAuthenticated(),
 							c.sampleReturningVisitor()
 					).withEntityId(entityId));
@@ -655,9 +655,9 @@ public class CollectorPollerService {
 							returning,
 							authenticated,
 							uaMismatch,
-							c.sampleMethod(),
-							c.sampleUri(),
-							c.sampleUserAgent(),
+							org.henbru.antidos.collector.util.UntrustedText.method(c.sampleMethod()),
+							org.henbru.antidos.collector.util.UntrustedText.uri(c.sampleUri()),
+							org.henbru.antidos.collector.util.UntrustedText.userAgent(c.sampleUserAgent()),
 							c.sampleAuthenticated(),
 							c.sampleReturningVisitor()
 					).withEntityId(entityId));

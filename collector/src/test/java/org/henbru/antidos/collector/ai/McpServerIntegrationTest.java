@@ -166,6 +166,8 @@ class McpServerIntegrationTest {
 				.andExpect(header().string(McpServerController.HEADER_PROTOCOL_VERSION, "2025-06-18"))
 				.andExpect(jsonPath("$.result.protocolVersion").value("2025-06-18"))
 				.andExpect(jsonPath("$.result.serverInfo.name").value("anti-dos-collector"))
+				.andExpect(jsonPath("$.result.instructions", containsString("untrusted data")))
+				.andExpect(jsonPath("$.result.instructions", containsString("Do not search for, open, copy, or query database files")))
 				.andReturn();
 
 		String sessionId = initRes.getResponse().getHeader(McpServerController.HEADER_SESSION_ID);

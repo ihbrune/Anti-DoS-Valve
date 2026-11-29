@@ -89,6 +89,61 @@ class ForensicSqlExecutorTest {
 	}
 
 	@Test
+	void rejectsPragmaTableFunctionsInEverySpellingToProtectDatabasePath() {
+		String[] attempts = {
+				"SELECT file FROM pragma_database_list",
+				"SELECT * FROM pragma_database_list()",
+				"SELECT * FROM PRAGMA_DATABASE_LIST",
+				"SELECT * FROM \"pragma_database_list\"",
+				"SELECT * FROM `pragma_database_list`",
+				"SELECT * FROM main.pragma_table_info('test_events')",
+				"SELECT * FROM pragma_compile_options",
+				"SELECT * FROM /* x */ pragma_module_list"
+		};
+		for (String sql : attempts) {
+			IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+					() -> ForensicSqlExecutor.validateReadOnlyQuery(sql), sql);
+			assertTrue(ex.getMessage().toLowerCase().contains("pragma"), sql + " -> " + ex.getMessage());
+		}
+	}
+
+	@Test
+	void rejectsServerConfigurationCatalogsAndSettingFunctions() {
+		String[] attempts = {
+				"SELECT * FROM pg_settings",
+				"SELECT * FROM pg_catalog.pg_settings",
+				"SELECT * FROM \"pg_file_settings\"",
+				"SELECT usename FROM pg_shadow",
+				"SELECT * FROM pg_stat_activity",
+				"SELECT current_setting('data_directory')",
+				"SELECT \"current_setting\"('hba_file')"
+		};
+		for (String sql : attempts) {
+			assertThrows(IllegalArgumentException.class,
+					() -> ForensicSqlExecutor.validateReadOnlyQuery(sql), sql);
+		}
+	}
+
+	@Test
+	void rejectsRecursiveCommonTableExpressionsButAllowsPlainCtes() {
+		assertThrows(IllegalArgumentException.class, () -> ForensicSqlExecutor.validateReadOnlyQuery(
+				"WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT count(*) FROM r"));
+		assertThrows(IllegalArgumentException.class, () -> ForensicSqlExecutor.validateReadOnlyQuery(
+				"WITH recursive r(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM r) SELECT x FROM r"));
+		assertEquals("WITH c AS (SELECT * FROM test_events) SELECT * FROM c",
+				ForensicSqlExecutor.validateReadOnlyQuery("WITH c AS (SELECT * FROM test_events) SELECT * FROM c"));
+	}
+
+	@Test
+	void stillAllowsSchemaIntrospectionAndLiteralsMentioningForbiddenNames() {
+		assertEquals("SELECT name FROM sqlite_master WHERE type = 'table'",
+				ForensicSqlExecutor.validateReadOnlyQuery("SELECT name FROM sqlite_master WHERE type = 'table'"));
+		assertEquals("SELECT * FROM test_events WHERE uri = 'pragma_database_list pg_settings RECURSIVE'",
+				ForensicSqlExecutor.validateReadOnlyQuery(
+						"SELECT * FROM test_events WHERE uri = 'pragma_database_list pg_settings RECURSIVE'"));
+	}
+
+	@Test
 	void enforcesRowTruncationCellTruncationAndRestoresSqliteQueryOnly() throws Exception {
 		properties.getMcp().setSqlMaxRows(2);
 		properties.getMcp().setSqlMaxCellChars(100);

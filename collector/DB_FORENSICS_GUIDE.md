@@ -122,7 +122,7 @@ ORDER BY retention_tier;
 ### 2.4 Manual Differential Purge & Vacuum Guidelines (SQLite)
 
 > [!NOTE]
-> **Operator-Only DBA Maintenance:** The `PRAGMA`, `DELETE`, and `VACUUM` statements below are for direct command-line DBA maintenance only and are intentionally rejected by the read-only `/mcp` forensic SQL sandbox.
+> **Operator-Only DBA Maintenance:** The `PRAGMA`, `DELETE`, and `VACUUM` statements below are for direct command-line DBA maintenance only and are intentionally rejected by the read-only `/mcp` forensic SQL sandbox. The same applies to SQLite `pragma_*` table-valued functions (such as `pragma_database_list`), PostgreSQL server-configuration catalogs (such as `pg_settings`), and `WITH RECURSIVE`. For table and column discovery over `/mcp`, use `get_forensic_reference(topic="schema")` or query `sqlite_master`.
 
 When operating with SQLite, deleting rows does not automatically shrink file size on disk unless `VACUUM` or auto-vacuum is run. Long-running transactions should never block WAL checkpoints.
 

@@ -57,7 +57,24 @@ public class ForensicSqlExecutor {
 			"GRANT", "REVOKE", "COPY", "CALL", "MERGE", "INTO", "LOAD_EXTENSION",
 			"DO", "SET", "RESET", "SHOW", "LISTEN", "NOTIFY", "UNLISTEN",
 			"LOCK", "PREPARE", "EXECUTE", "DEALLOCATE", "DISCARD",
-			"IMPORT", "EXPORT", "RETURNING", "SHARE", "NOWAIT"
+			"IMPORT", "EXPORT", "RETURNING", "SHARE", "NOWAIT", "RECURSIVE"
+	);
+
+	/**
+	 * Identifier prefix of SQLite's pragma table-valued functions ({@code pragma_database_list},
+	 * {@code pragma_table_info}, ...). They can be queried like tables, with or without parentheses,
+	 * and would reveal the database file path and server configuration.
+	 */
+	private static final String FORBIDDEN_IDENTIFIER_PREFIX = "PRAGMA_";
+
+	/**
+	 * Server-configuration and credential catalogs that are never needed for forensic analysis and
+	 * would disclose file paths, authentication rules, or other sessions' queries.
+	 */
+	private static final Set<String> FORBIDDEN_RELATIONS = Set.of(
+			"PG_SETTINGS", "PG_FILE_SETTINGS", "PG_HBA_FILE_RULES", "PG_IDENT_FILE_MAPPINGS",
+			"PG_SHADOW", "PG_AUTHID", "PG_USER_MAPPINGS", "PG_STAT_ACTIVITY", "PG_STAT_SSL",
+			"PG_STAT_GSSAPI", "PG_STAT_REPLICATION", "PG_CONFIG", "PG_BACKEND_MEMORY_CONTEXTS"
 	);
 
 	private static final Set<String> FORBIDDEN_FUNCTIONS = Set.of(
@@ -76,7 +93,8 @@ public class ForensicSqlExecutor {
 			"LO_UNLINK", "LO_IMPORT", "LO_EXPORT", "LO_FROM_BYTEA", "LO_GET",
 			"DBLINK", "DBLINK_EXEC", "DBLINK_CONNECT", "DBLINK_CONNECT_U",
 			"ZEROBLOB", "RANDOMBLOB", "LOAD_EXTENSION", "FTS3_TOKENIZER",
-			"PRINTF", "REPEAT"
+			"PRINTF", "REPEAT",
+			"CURRENT_SETTING", "PG_SHOW_ALL_SETTINGS", "PG_CURRENT_LOGFILE", "PG_CONF_LOAD_TIME"
 	);
 
 	public record SqlQueryResult(
@@ -425,8 +443,9 @@ public class ForensicSqlExecutor {
 				if (!closed) {
 					throw new IllegalArgumentException("Unclosed quoted identifier in SQL query.");
 				}
+				String upperIdent = ident.toString().trim().toUpperCase(Locale.ROOT);
+				rejectForbiddenIdentifier(upperIdent);
 				if (peekNextNonCommentChar(rawSql, i) == '(') {
-					String upperIdent = ident.toString().trim().toUpperCase(Locale.ROOT);
 					if (FORBIDDEN_FUNCTIONS.contains(upperIdent)) {
 						throw new IllegalArgumentException(
 								"Forbidden SQL function '" + upperIdent + "' is not permitted in read-only forensic queries.");
@@ -443,6 +462,7 @@ public class ForensicSqlExecutor {
 					i++;
 				}
 				String upperToken = rawSql.substring(start, i).toUpperCase(Locale.ROOT);
+				rejectForbiddenIdentifier(upperToken);
 				if (peekNextNonCommentChar(rawSql, i) == '(' && FORBIDDEN_FUNCTIONS.contains(upperToken)) {
 					throw new IllegalArgumentException(
 							"Forbidden SQL function '" + upperToken + "' is not permitted in read-only forensic queries.");
@@ -490,6 +510,18 @@ public class ForensicSqlExecutor {
 
 		String cleaned = firstSemicolonIndex >= 0 ? rawSql.substring(0, firstSemicolonIndex) : rawSql;
 		return cleaned.trim();
+	}
+
+	private static void rejectForbiddenIdentifier(String upperIdentifier) {
+		if (upperIdentifier.startsWith(FORBIDDEN_IDENTIFIER_PREFIX)) {
+			throw new IllegalArgumentException(
+					"SQLite pragma functions ('" + upperIdentifier
+							+ "') are not permitted in read-only forensic queries; use get_forensic_reference(topic=\"schema\") instead.");
+		}
+		if (FORBIDDEN_RELATIONS.contains(upperIdentifier)) {
+			throw new IllegalArgumentException(
+					"Server configuration catalog '" + upperIdentifier + "' is not permitted in read-only forensic queries.");
+		}
 	}
 
 	private static boolean isSqlWhitespace(char c) {
