@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+
+<body>
+
+    <!-- Fragment: mcpTelemetryCard -->
+    <div th:if="${mcpConfig != null}" th:fragment="mcpTelemetryCard" class="sys-card" id="mcp-telemetry-card"
+        style="margin-bottom: 28px;"
+        th:attr="hx-get=${mcpAutoRefresh == true ? '/system/mcp-telemetry?autoRefresh=true' : null}, hx-trigger=${mcpAutoRefresh == true ? 'every 5s' : null}, hx-target=${mcpAutoRefresh == true ? 'this' : null}, hx-swap=${mcpAutoRefresh == true ? 'outerHTML' : null}">
+        <div class="sys-card-header" style="gap: 12px; flex-wrap: wrap;">
+            <div class="sys-card-title">
+                <span>&#x1F916;</span> Model Context Protocol (MCP) &amp; AI Forensics Telemetry
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span th:if="${mcpConfig.enabled}" class="badge badge-success">MCP Enabled</span>
+                <span th:unless="${mcpConfig.enabled}" class="badge badge-secondary">MCP Disabled</span>
+                <span th:if="${mcpConfig.auditLogEnabled}" class="badge badge-info">Audit Log: ON</span>
+                <span th:unless="${mcpConfig.auditLogEnabled}" class="badge badge-secondary">Audit Log: OFF</span>
+                <span class="badge badge-info">Protocol: 2026-07-28 (Stateless + Legacy)</span>
+                <span class="badge badge-purple" th:text="'Profile: ' + ${mcpConfig.toolProfile}">Profile: full</span>
+                <span th:if="${mcpSqlEffective}" class="badge badge-success">SQL Sandbox: Read-Only</span>
+                <span th:unless="${mcpSqlEffective}" class="badge badge-secondary">SQL Sandbox: Disabled</span>
+
+                <button th:unless="${mcpAutoRefresh == true}" type="button" class="btn btn-sm"
+                    style="font-size: 11px; padding: 3px 9px;"
+                    hx-get="/system/mcp-telemetry?autoRefresh=true"
+                    hx-target="#mcp-telemetry-card" hx-swap="outerHTML"
+                    title="Enable automatic 5-second live polling of MCP activity">
+                    Live (5s): OFF
+                </button>
+                <button th:if="${mcpAutoRefresh == true}" type="button" class="btn btn-sm btn-primary"
+                    style="font-size: 11px; padding: 3px 9px;"
+                    hx-get="/system/mcp-telemetry?autoRefresh=false"
+                    hx-target="#mcp-telemetry-card" hx-swap="outerHTML"
+                    title="Pause automatic 5-second live polling">
+                    &#x25CF; Live (5s): ON
+                </button>
+
+                <button type="button" class="btn btn-sm" style="font-size: 11px; padding: 3px 9px;"
+                    th:hx-get="@{/system/mcp-telemetry(autoRefresh=${mcpAutoRefresh == true})}"
+                    hx-target="#mcp-telemetry-card" hx-swap="outerHTML"
+                    title="Refresh MCP telemetry immediately">
+                    &#x21BB; Refresh
+                </button>
+
+                <button th:if="${canResetMcpTelemetry == true}" type="button" class="btn btn-sm"
+                    style="font-size: 11px; padding: 3px 9px;"
+                    th:hx-post="@{/system/mcp-telemetry/reset(autoRefresh=${mcpAutoRefresh == true})}"
+                    hx-target="#mcp-telemetry-card" hx-swap="outerHTML"
+                    hx-confirm="Reset in-memory MCP telemetry counters and activity history?"
+                    title="Clear in-memory MCP counters, seen clients, and activity ring-buffers">
+                    Reset Counters
+                </button>
+            </div>
+        </div>
+
+        <div th:if="${mcpActionMessage != null}"
+            th:class="${mcpActionSuccess == true ? 'alert alert-success' : 'alert alert-danger'}"
+            style="margin-bottom: 14px; padding: 10px 14px; font-size: 12px; border-radius: var(--radius-sm); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+            <span th:text="${mcpActionMessage}">Telemetry updated</span>
+            <button type="button" class="btn" style="padding: 2px 7px; font-size: 10px;"
+                onclick="this.closest('.alert').remove()">&#x2715;</button>
+        </div>
+
+        <div th:if="${mcpTelemetry != null}" class="sys-prop-grid" style="margin-bottom: 16px;">
+            <div class="sys-stat-chip">
+                <span class="sys-prop-key" style="font-size: 11.5px;">RPC Traffic</span>
+                <span class="sys-prop-val"
+                    style="font-size: 12.5px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                    th:text="${mcpTelemetry.totalRpcRequests} + ' RPC (' + ${mcpTelemetry.initializeCalls} + ' init / ' + ${mcpTelemetry.resourceReads} + ' res / ' + ${mcpTelemetry.promptGets} + ' prompt)'">
+                    0 RPC (0 init / 0 res / 0 prompt)
+                </span>
+            </div>
+            <div class="sys-stat-chip">
+                <span class="sys-prop-key" style="font-size: 11.5px;">Total Tool Calls</span>
+                <span class="sys-prop-val"
+                    style="font-size: 13px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                    th:text="${mcpTelemetry.totalToolCalls} + ' (' + ${mcpTelemetry.curatedToolCalls} + ' curated / ' + ${mcpTelemetry.sqlToolCalls} + ' SQL)'">
+                    0 (0 curated / 0 SQL)
+                </span>
+            </div>
+            <div class="sys-stat-chip">
+                <span class="sys-prop-key" style="font-size: 11.5px;">SQL Fallback Share</span>
+                <span class="sys-prop-val" style="font-size: 13px; font-weight: 700; text-align: left;"
+                    th:classappend="${mcpTelemetry.highSqlFallbackWarning ? 'text-warning' : 'text-success'}"
+                    th:text="${mcpTelemetry.sqlFallbackPercent} + '%'">0.0%</span>
+            </div>
+            <div class="sys-stat-chip">
+                <span class="sys-prop-key" style="font-size: 11.5px;">Errors / Timeouts / Truncated</span>
+                <span class="sys-prop-val"
+                    style="font-size: 13px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                    th:text="${mcpTelemetry.rejectedOrErrorCalls + ' / ' + mcpTelemetry.timedOutCalls + ' / ' + mcpTelemetry.truncatedToolCalls + (mcpTelemetry.busyRejections > 0 ? ' (busy: ' + mcpTelemetry.busyRejections + ')' : '')}">
+                    0 / 0 / 0
+                </span>
+            </div>
+            <div class="sys-stat-chip">
+                <span class="sys-prop-key" style="font-size: 11.5px;">Forensic DB Pool</span>
+                <span class="sys-prop-val"
+                    style="font-size: 12px; font-weight: 700; color: var(--text-primary); text-align: left;"
+                    th:text="${mcpPool != null ? (mcpPool.poolMode + ' (' + mcpPool.activeConnections + '/' + mcpPool.maxPoolSize + ')') : 'N/A'}">
+                    PRIMARY_SHARED
+                </span>
+            </div>
+        </div>
+
+        <div th:if="${mcpTelemetry != null and mcpTelemetry.activeClients != null and !mcpTelemetry.activeClients.isEmpty()}"
+            style="margin-bottom: 14px;">
+            <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 6px;">
+                Observed MCP Clients:
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                <div th:each="c : ${mcpTelemetry.activeClients}"
+                    style="padding: 6px 10px; background: rgba(125,125,125,0.08); border: 1px solid var(--border-color); border-radius: var(--radius-sm); font-size: 11.5px; display: flex; align-items: center; gap: 8px;">
+                    <span style="font-family: ui-monospace, monospace; font-weight: 700; color: var(--text-primary);"
+                        th:text="${c.clientName}">unsloth-local/0.5.0</span>
+                    <span class="badge badge-secondary" style="font-size: 10px; padding: 1px 6px;"
+                        th:text="${c.actor}">loopback</span>
+                    <span th:if="${c.protocolVersion != null}" class="badge badge-info"
+                        style="font-size: 10px; padding: 1px 6px;" th:text="${c.protocolVersion}">2025-11-25</span>
+                    <span style="color: var(--text-secondary);"
+                        th:text="${c.calls + ' calls · last ' + #temporals.format(c.lastSeenAt, 'HH:mm:ss') + ' UTC'}">
+                        1 calls
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <div th:if="${mcpTelemetry != null and mcpTelemetry.highSqlFallbackWarning}"
+            style="margin-bottom: 14px; padding: 10px 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-sm); font-size: 12.5px; color: var(--text-primary);">
+            <strong>High SQL Fallback Ratio:</strong>
+            AI clients are frequently falling back to custom SQL (<span th:text="${mcpTelemetry.sqlFallbackPercent}">0</span>%).
+            Inspect the activity and SQL tables below to see whether an additional curated forensic tool or filter would help.
+        </div>
+
+        <div th:if="${mcpTelemetry != null}" style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">
+            MCP Tool Invocation Statistics:
+        </div>
+        <div th:if="${mcpTelemetry != null}" class="table-container" style="margin-bottom: 16px;">
+            <table class="table" style="font-size: 12px; width: 100%;">
+                <thead>
+                    <tr>
+                        <th>Tool Name</th>
+                        <th>Calls</th>
+                        <th>Errors / Timeouts</th>
+                        <th>Truncated</th>
+                        <th>Avg / Max Payload</th>
+                        <th>Avg / Max Latency</th>
+                        <th>Last Used (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr th:each="stat : ${mcpTelemetry.toolStats}">
+                        <td style="font-family: ui-monospace, monospace; font-weight: 600;" th:text="${stat.toolName}">get_collector_overview</td>
+                        <td th:text="${stat.calls}">1</td>
+                        <td th:text="${stat.errors} + ' / ' + ${stat.timeouts}">0 / 0</td>
+                        <td>
+                            <span th:if="${stat.truncatedCalls > 0}" class="badge badge-warning"
+                                style="font-size: 10px; padding: 1px 6px;" th:text="${stat.truncatedCalls}">1</span>
+                            <span th:if="${stat.truncatedCalls == 0}" style="color: var(--text-muted);">0</span>
+                        </td>
+                        <td th:text="${stat.formattedAvgBytes()} + ' / ' + ${stat.formattedMaxBytes()}">1.2 KB / 2.4 KB</td>
+                        <td th:text="${stat.avgDurationMs} + ' ms / ' + ${stat.maxDurationMs} + ' ms'">1.0 ms / 1 ms</td>
+                        <td style="color: var(--text-secondary);"
+                            th:text="${stat.lastCalledAt != null ? #temporals.format(stat.lastCalledAt, 'yyyy-MM-dd HH:mm:ss') : 'N/A'}">N/A</td>
+                    </tr>
+                    <tr th:if="${mcpTelemetry.toolStats == null or mcpTelemetry.toolStats.isEmpty()}">
+                        <td colspan="7" style="text-align: center; color: var(--text-muted); padding: 12px;">
+                            No MCP tool invocations recorded since Collector startup.
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div th:if="${mcpTelemetry != null and mcpTelemetry.recentActivities != null and !mcpTelemetry.recentActivities.isEmpty()}"
+            style="margin-bottom: 16px;">
+            <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">
+                Recent MCP Activity (Last 50 RPC Calls):
+            </div>
+            <div class="table-container" style="max-height: 320px; overflow-y: auto;">
+                <table class="table" style="font-size: 11.5px; width: 100%;">
+                    <thead>
+                        <tr>
+                            <th style="width: 140px;">Time (UTC)</th>
+                            <th style="width: 165px;">Client / Actor</th>
+                            <th style="width: 210px;">Method &amp; Target</th>
+                            <th style="width: 95px;">Outcome</th>
+                            <th style="width: 100px;">Payload</th>
+                            <th style="width: 75px;">Latency</th>
+                            <th>Arguments / Detail</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr th:each="act : ${mcpTelemetry.recentActivities}">
+                            <td style="color: var(--text-secondary);"
+                                th:text="${#temporals.format(act.timestamp, 'yyyy-MM-dd HH:mm:ss')}">2026-11-29 09:00:00</td>
+                            <td>
+                                <div style="font-family: ui-monospace, monospace; font-weight: 600;" th:text="${act.clientName}">unknown-client</div>
+                                <div style="font-size: 10.5px; color: var(--text-muted);" th:text="${act.actor}">loopback</div>
+                            </td>
+                            <td>
+                                <div style="font-weight: 600;" th:text="${act.method}">tools/call</div>
+                                <div style="font-family: ui-monospace, monospace; font-size: 10.5px; color: var(--text-secondary); word-break: break-all;"
+                                    th:text="${act.targetName}">get_collector_overview</div>
+                            </td>
+                            <td>
+                                <span class="badge"
+                                    th:classappend="${act.outcome == 'OK' ? 'badge-success' : ((act.outcome == 'TIMEOUT' or act.outcome == 'BUSY') ? 'badge-warning' : 'badge-danger')}"
+                                    style="font-size: 10px; padding: 2px 6px;" th:text="${act.outcome}">OK</span>
+                            </td>
+                            <td>
+                                <span th:text="${act.formattedResponseBytes()}">1.2 KB</span>
+                                <span th:if="${act.truncated}" class="badge badge-warning"
+                                    style="font-size: 9px; padding: 1px 4px; margin-left: 4px;"
+                                    title="Response payload or row set was truncated">TRUNC</span>
+                            </td>
+                            <td th:text="${act.durationMs} + ' ms'">2 ms</td>
+                            <td style="font-family: ui-monospace, monospace; word-break: break-all;">
+                                <div th:if="${act.argsPreview != null and !act.argsPreview.isEmpty()}"
+                                    style="color: var(--text-secondary);" th:text="${act.argsPreview}">{}</div>
+                                <div th:if="${act.detailMessage != null}"
+                                    style="color: var(--danger-color, #ef4444); margin-top: 2px;"
+                                    th:text="${act.detailMessage}">Error detail</div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div th:if="${mcpTelemetry != null and !mcpTelemetry.recentSqlQueries.isEmpty()}">
+            <div style="font-size: 12px; font-weight: 700; color: var(--text-primary); margin-bottom: 8px;">
+                Recent Forensic SQL Executions (Last 25):
+            </div>
+            <div class="table-container">
+                <table class="table" style="font-size: 11.5px; width: 100%;">
+                    <thead>
+                        <tr>
+                            <th style="width: 145px;">Time (UTC)</th>
+                            <th style="width: 120px;">Actor</th>
+                            <th style="width: 90px;">Outcome</th>
+                            <th style="width: 60px;">Rows</th>
+                            <th style="width: 80px;">Latency</th>
+                            <th>SQL Preview</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr th:each="q : ${mcpTelemetry.recentSqlQueries}">
+                            <td style="color: var(--text-secondary);"
+                                th:text="${#temporals.format(q.timestamp, 'yyyy-MM-dd HH:mm:ss')}">2026-11-28 15:00:00</td>
+                            <td style="font-family: ui-monospace, monospace; color: var(--text-secondary);"
+                                th:text="${q.actor}">loopback</td>
+                            <td>
+                                <span class="badge"
+                                    th:classappend="${q.outcome == 'OK' ? 'badge-success' : (q.outcome == 'TIMEOUT' ? 'badge-warning' : 'badge-danger')}"
+                                    style="font-size: 10px; padding: 2px 6px;" th:text="${q.outcome}">OK</span>
+                            </td>
+                            <td th:text="${q.rowCount}">1</td>
+                            <td th:text="${q.durationMs} + ' ms'">2 ms</td>
+                            <td style="font-family: ui-monospace, monospace; word-break: break-all;" th:text="${q.sqlPreview}">SELECT ...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+</body>
+
+</html>

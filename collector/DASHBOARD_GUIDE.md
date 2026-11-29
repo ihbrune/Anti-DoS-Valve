@@ -26,7 +26,7 @@ The Collector interface is built around high-throughput, real-time observability
   * **Operational Reports (`/reports`):** Permanent daily executive summaries & normalized peak performance metrics, generated at 01:00 AM before data retention cleanups.
   * **Event Log (`/poll-log`):** Background collection audit trail, latency tracking, and automatic recovery events.
   * **Crawlers & Bots (`/crawlers`):** Official search engine and AI scraper IP ranges with synchronization metrics.
-  * **System & Config (`/system`):** Retention policies, database internals, polling cascades, and manual maintenance triggers.
+  * **System & Config (`/system`):** Retention policies, database internals, polling cascades, live MCP & AI forensics telemetry, and manual maintenance triggers.
   * **Help & Guide (`/help`):** Full offline documentation repository.
 
 ---
@@ -921,24 +921,32 @@ Admins can trigger asynchronous maintenance actions directly from the web interf
 * **Reset Demo Data (Demo Mode Only):** Re-seeds the demo database with clean, realistic 7-day telemetry curves.
 
 ### 6. Model Context Protocol (MCP) & AI Forensics Telemetry
-When MCP support is enabled (or configured), `/system` displays a full-width **Model Context Protocol (MCP) & AI Forensics Telemetry** card summarizing active protocol capabilities, read-only database isolation, and live in-memory usage metrics for `/mcp`:
-* **Header Status Badges:**
+When MCP support is enabled (or configured), `/system` displays a full-width **Model Context Protocol (MCP) & AI Forensics Telemetry** card summarizing active protocol capabilities, read-only database isolation, observed AI clients, and live in-memory usage metrics for `/mcp`:
+* **Header Status Badges & Interactive Live Controls:**
   * `MCP Enabled` / `MCP Disabled` (`collector.mcp.enabled`)
+  * `Audit Log: ON` / `Audit Log: OFF` (`collector.mcp.audit-log-enabled`) — indicates whether structured single-line RPC events are emitted to the `MCP_AUDIT` logger.
   * `Protocol: 2026-07-28 (Stateless + Legacy)` — indicates support for the stateless `2026-07-28` revision (including `server/discover` and `resultType`/`cacheScope` envelopes) alongside legacy `2025-11-25` through `2024-11-05` MCP revisions.
   * `Profile: full` / `Profile: compact` (`collector.mcp.tool-profile`) — `compact` limits `tools/list` to a token-lean 7-tool core subset suited for local LLMs with smaller context windows.
   * `SQL Sandbox: Read-Only` / `SQL Sandbox: Disabled` — shows whether `execute_forensic_sql` is effectively active (automatically disabled in Demo Mode unless explicitly enabled).
+  * **Live (5s): OFF / ON:** Toggles automatic 5-second HTMX partial polling (`GET /system/mcp-telemetry?autoRefresh=true`) of the MCP telemetry card without reloading `/system`.
+  * **Refresh:** Fetches an immediate partial snapshot (`GET /system/mcp-telemetry`) of the telemetry card.
+  * **Reset Counters (`POST /system/mcp-telemetry/reset`):** Clears volatile in-memory counters, observed client records, and activity ring-buffers (permitted in local zero-token `VIEWER` snapshot sessions; restricted to `ADMIN` / `OPERATOR` sessions when `collector.security.tokens` are configured).
 * **KPI Summary Chips:**
-  * **Total Tool Calls:** Total MCP tool invocations recorded since Collector startup, broken down into curated forensic tool calls vs. raw `execute_forensic_sql` calls.
+  * **RPC Traffic:** Total JSON-RPC messages handled since startup (or last reset), broken down into `initialize`, `resources/read`, and `prompts/get` calls.
+  * **Total Tool Calls:** Total `tools/call` invocations recorded since Collector startup, broken down into curated forensic tool calls vs. raw `execute_forensic_sql` calls.
   * **SQL Fallback Share:** Percentage of tool calls hitting `execute_forensic_sql`. Highlighted in amber with a **High SQL Fallback Ratio** advisory banner once at least 5 tool calls have been recorded and the SQL share reaches `>= 35%`, helping operators spot recurring ad-hoc queries that may warrant a new curated tool or filter.
-  * **Errors / Timeouts / Busy:** Cumulative counts of rejected or failed calls (such as argument validation errors or read-only SQL guardrail blocks), watchdog statement timeouts, and concurrency-cap (`Server busy`) rejections.
+  * **Errors / Timeouts / Truncated:** Cumulative counts of rejected or failed calls (argument validation errors, header mismatches, or read-only SQL guardrail blocks), watchdog statement timeouts, and truncated/paginated tool responses (`truncated: true` or `hasMore: true`), plus concurrency-cap (`busy`) rejections when slots are saturated.
   * **Forensic DB Pool:** Active isolation mode (`SQLITE_OPEN_READONLY`, `POSTGRES_DEDICATED_RO_ROLE`, `POSTGRES_READONLY_POOL`, or `PRIMARY_SHARED`) alongside current `active/max` connections.
+* **Observed MCP Clients Strip:**
+  * Displays active and recent MCP client identities extracted from `initialize` / `server/discover` `clientInfo` (`name/version`, falling back to HTTP `User-Agent`), authenticated actor (`loopback`, `AI_AGENT:<name>`, etc.), negotiated protocol revision, call count, and last-seen UTC timestamp.
 * **Diagnostic Tables (In-Memory):**
-  * **MCP Tool Invocation Statistics:** Per-tool call count, error count, timeout count, average/maximum latency (ms), and last invocation timestamp (UTC).
-  * **Recent Forensic SQL Executions (Last 25):** Displayed once at least one SQL query has been executed, showing timestamp (UTC), outcome badge (`OK`, `TIMEOUT`, or `REJECTED`), returned row count, latency, and a single-line SQL preview. All MCP telemetry is held strictly in memory with zero database write overhead.
+  * **MCP Tool Invocation Statistics:** Per-tool call count, `Errors / Timeouts`, `Truncated` response count, formatted `Avg / Max Payload` byte sizes, `Avg / Max Latency` (ms), and `Last Used (UTC)`.
+  * **Recent MCP Activity (Last 50 RPC Calls):** Chronological ring-buffer across all MCP methods (curated tools, custom SQL, resource reads, prompt fetches, handshakes, and transport/validation rejections) showing timestamp (UTC), `Client / Actor`, `Method & Target`, `Outcome` badge (`OK`, `INVALID_ARGS`, `HEADER_MISMATCH`, `TIMEOUT`, `BUSY`, `FORBIDDEN`, `REJECTED`, `ERROR`), response `Payload` size (with a `TRUNC` badge when truncated), `Latency`, and sanitized `Arguments / Detail`.
+  * **Recent Forensic SQL Executions (Last 25):** Displayed once at least one SQL query has been executed, showing timestamp (UTC), `Actor`, `Outcome` badge (`OK`, `TIMEOUT`, or `REJECTED`), returned `Rows`, `Latency`, and a sanitized single-line `SQL Preview`. All MCP telemetry is held strictly in memory with zero database write overhead.
 * For `/mcp` endpoint configuration, bearer token authentication, tool profiles, and dedicated read-only PostgreSQL role settings, see the [Setup Guide](SETUP_GUIDE.md).
 
 > [!NOTE]
-> * **Read-Only Viewer Mode (`collector.mode=VIEWER`):** Every dashboard page displays a prominent `READ-ONLY VIEWER MODE` banner, all maintenance actions, note editors, crawler sync buttons, report generation triggers, and active mitigation controls are hidden or disabled in the UI, and mutating endpoints reject requests with HTTP `403 Forbidden`.
+> * **Read-Only Viewer Mode (`collector.mode=VIEWER`):** Every dashboard page displays a prominent `READ-ONLY VIEWER MODE` banner, all database-mutating maintenance actions, note editors, crawler sync buttons, report generation triggers, and active mitigation controls are hidden or disabled in the UI, and mutating endpoints reject requests with HTTP `403 Forbidden`. (Resetting volatile in-memory MCP telemetry counters on `/system` remains available during local zero-token snapshot analysis.)
 > * **Operator Mode (`collector.mode=OPERATOR`):** Displays an `OPERATOR MODE` banner and enables network note management, daily report commenting/regeneration, and creating, extending, or revoking dynamic mitigation rules, while disabling background pollers and system/admin maintenance triggers (`VACUUM`, retention cleanup, rollup catch-up, crawler feed sync, valve deletion, auto-mitigation configuration, direct fleet sync) with HTTP `403 Forbidden`.
 > * The **Configuration Summary** card on `/system` displays the active **Mode** (`FULL`, `OPERATOR`, or `VIEWER`).
 

@@ -855,6 +855,7 @@ public class CollectorProperties {
 	 */
 	public static class McpConfig {
 		private boolean enabled = true;
+		private boolean auditLogEnabled = true;
 		private boolean sqlToolEnabled = true;
 		private boolean sqlAllowedInDemoMode = false;
 		private int sqlQueryTimeoutSeconds = 10;
@@ -871,6 +872,14 @@ public class CollectorProperties {
 
 		public void setEnabled(boolean enabled) {
 			this.enabled = enabled;
+		}
+
+		public boolean isAuditLogEnabled() {
+			return auditLogEnabled;
+		}
+
+		public void setAuditLogEnabled(boolean auditLogEnabled) {
+			this.auditLogEnabled = auditLogEnabled;
 		}
 
 		public boolean isSqlToolEnabled() {

@@ -994,4 +994,127 @@ class McpServerIntegrationTest {
 				.andExpect(content().string(containsString("execute_forensic_sql")))
 				.andExpect(content().string(containsString("DROP TABLE client_events")));
 	}
+
+	@Test
+	void tracksClientIdentityUnifiedActivityTruncationsAndLiveSystemReset() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		subnetRollupRepository.batchUpsert(List.of(
+				new ClientSubnetRollup(
+						0L, now.minus(1, ChronoUnit.HOURS), now, 60,
+						"edge-node-01", "Production-Web-Valve", "198.51.100.0/24",
+						1200L, 1000L, 200L, 0L, 10, 2, 20, 40, 2,
+						64512L, "Example Transit A", "DE", ClientType.DATACENTER,
+						now, 0L, 1200L, 0L, 1200L, 0L
+				),
+				new ClientSubnetRollup(
+						0L, now.minus(1, ChronoUnit.HOURS), now, 60,
+						"edge-node-01", "Production-Web-Valve", "203.0.113.0/24",
+						900L, 700L, 200L, 0L, 8, 1, 10, 30, 1,
+						64513L, "Example Transit B", "DE", ClientType.DATACENTER,
+						now, 0L, 900L, 0L, 900L, 0L
+				)
+		));
+		telemetryService.reset();
+
+		// 1. Initialize with clientInfo -> binds client identity to session
+		MvcResult initRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{
+								  "jsonrpc": "2.0",
+								  "id": 70,
+								  "method": "initialize",
+								  "params": {
+								    "protocolVersion": "2025-11-25",
+								    "capabilities": {},
+								    "clientInfo": {"name": "unsloth-local", "version": "0.5.0"}
+								  }
+								}
+								"""))
+				.andExpect(status().isOk())
+				.andReturn();
+		String sessionId = initRes.getResponse().getHeader(McpServerController.HEADER_SESSION_ID);
+		assertNotNull(sessionId);
+
+		// 2. Curated tool with limit=1 triggers hasMore=true -> counted as truncated with non-zero payload bytes
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_SESSION_ID, sessionId)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":71,"method":"tools/call","params":{"name":"query_subnet_rollups","arguments":{"hours":24,"limit":1}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false));
+
+		// 3. Invalid arguments rejection + header mismatch rejection
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_SESSION_ID, sessionId)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":72,"method":"tools/call","params":{"name":"query_subnet_rollups","arguments":{"unknownArg":123}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true));
+
+		mockMvc.perform(post("/mcp")
+						.header(McpServerController.HEADER_SESSION_ID, sessionId)
+						.header(McpServerController.HEADER_MCP_METHOD, "tools/call")
+						.header(McpServerController.HEADER_MCP_NAME, "wrong_tool_name")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":73,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{}}}
+								"""))
+				.andExpect(status().isBadRequest());
+
+		McpTelemetryService.McpTelemetrySnapshot snap = telemetryService.snapshot();
+		assertEquals(1L, snap.truncatedToolCalls());
+		assertTrue(snap.activeClients().stream()
+				.anyMatch(c -> "unsloth-local/0.5.0".equals(c.clientName()) && "2025-11-25".equals(c.protocolVersion())));
+		assertTrue(snap.toolStats().stream()
+				.anyMatch(t -> "query_subnet_rollups".equals(t.toolName())
+						&& t.truncatedCalls() == 1L
+						&& t.maxResponseBytes() > 0L));
+		assertTrue(snap.recentActivities().stream()
+				.anyMatch(a -> "tools/call".equals(a.method())
+						&& "query_subnet_rollups".equals(a.targetName())
+						&& "OK".equals(a.outcome())
+						&& a.truncated()
+						&& "unsloth-local/0.5.0".equals(a.clientName())));
+		assertTrue(snap.recentActivities().stream()
+				.anyMatch(a -> "INVALID_ARGS".equals(a.outcome()) && "unsloth-local/0.5.0".equals(a.clientName())));
+		assertTrue(snap.recentActivities().stream()
+				.anyMatch(a -> "HEADER_MISMATCH".equals(a.outcome()) && "unsloth-local/0.5.0".equals(a.clientName())));
+
+		// 4. HTMX partial endpoint renders live refresh attributes & activity table
+		mockMvc.perform(get("/system/mcp-telemetry?autoRefresh=true"))
+				.andExpect(status().isOk())
+				.andExpect(content().string(containsString("unsloth-local/0.5.0")))
+				.andExpect(content().string(containsString("Recent MCP Activity")))
+				.andExpect(content().string(containsString("every 5s")))
+				.andExpect(content().string(containsString("INVALID_ARGS")));
+
+		// 5. Local zero-token VIEWER mode may reset in-memory telemetry counters
+		properties.setMode(CollectorMode.VIEWER);
+		mockMvc.perform(post("/system/mcp-telemetry/reset"))
+				.andExpect(status().isOk())
+				.andExpect(content().string(containsString("counters and activity history have been reset")));
+		assertEquals(0L, telemetryService.snapshot().totalRpcRequests());
+
+		// 6. When tokens are configured, VIEWER token is rejected (403) while ADMIN token succeeds
+		String adminToken = "aa11".repeat(16);
+		properties.setMode(CollectorMode.FULL);
+		properties.getSecurity().setTokens(List.of(
+				new CollectorProperties.TokenEntry("viewer-user", CollectorTokenRole.VIEWER, VIEWER_TOKEN, true),
+				new CollectorProperties.TokenEntry("admin-user", CollectorTokenRole.ADMIN, adminToken, true)
+		));
+
+		mockMvc.perform(post("/system/mcp-telemetry/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + VIEWER_TOKEN))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/system/mcp-telemetry/reset")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+				.andExpect(status().isOk())
+				.andExpect(content().string(containsString("counters and activity history have been reset")));
+	}
 }

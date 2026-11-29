@@ -111,7 +111,7 @@ public class McpServerController {
 	private final CollectorForensicTools forensicTools;
 	private final ObjectMapper objectMapper;
 	private final McpTelemetryService telemetryService;
-	private final ConcurrentHashMap<String, Instant> activeSessions = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<String, SessionState> activeSessions = new ConcurrentHashMap<>();
 	private final ReentrantLock concurrencyLock = new ReentrantLock();
 	private final Condition slotAvailable = concurrencyLock.newCondition();
 	private int activeHeavyCalls = 0;
@@ -149,18 +149,24 @@ public class McpServerController {
 			@RequestHeader(value = HEADER_MCP_METHOD, required = false) String headerMcpMethod,
 			@RequestHeader(value = HEADER_MCP_NAME, required = false) String headerMcpName) {
 
+		String actor = CollectorAuthContext.getEffectiveActor("loopback");
+		String httpClientName = extractHttpUserAgent(request);
+
 		byte[] rawBody;
 		try {
 			rawBody = readLimitedBody(request.getInputStream(), MAX_REQUEST_BODY_BYTES);
 		} catch (PayloadTooLargeException e) {
+			recordTransportRejection(actor, httpClientName, "http/post", "-", "PAYLOAD_TOO_LARGE", e.getMessage());
 			return jsonResponse(request, HttpStatus.PAYLOAD_TOO_LARGE, null, null,
 					jsonRpcError(null, ERR_INVALID_REQUEST, e.getMessage()));
 		} catch (IOException e) {
+			recordTransportRejection(actor, httpClientName, "http/post", "-", "IO_ERROR", "Failed to read request body.");
 			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Failed to read request body."));
 		}
 
 		if (rawBody.length == 0) {
+			recordTransportRejection(actor, httpClientName, "http/post", "-", "PARSE_ERROR", "Empty JSON-RPC request body.");
 			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Empty JSON-RPC request body."));
 		}
@@ -169,6 +175,7 @@ public class McpServerController {
 		try {
 			root = objectMapper.readTree(rawBody);
 		} catch (Exception e) {
+			recordTransportRejection(actor, httpClientName, "http/post", "-", "PARSE_ERROR", "Invalid JSON payload.");
 			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_PARSE, "Invalid JSON payload."));
 		}
@@ -185,31 +192,45 @@ public class McpServerController {
 
 		Object topLevelId = (root.isObject() && root.has("id")) ? extractId(root.get("id")) : null;
 		if (trimmedHeaderVer != null && !SUPPORTED_PROTOCOL_VERSIONS.contains(trimmedHeaderVer)) {
+			recordTransportRejection(actor, httpClientName,
+					trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post",
+					trimmedHeaderName != null ? trimmedHeaderName : "-",
+					"UNSUPPORTED_VERSION",
+					"Unsupported MCP-Protocol-Version header: " + trimmedHeaderVer);
 			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
 					unsupportedProtocolVersionError(topLevelId, trimmedHeaderVer));
 		}
 
-		if (incomingSessionId != null && !incomingSessionId.isBlank()) {
-			touchSession(incomingSessionId.trim());
-		}
+		String effectiveSessionId = (incomingSessionId != null && !incomingSessionId.isBlank())
+				? incomingSessionId.trim()
+				: null;
+		SessionState touchedSession = effectiveSessionId != null ? touchSession(effectiveSessionId) : null;
+		String resolvedClientName = (touchedSession != null && touchedSession.clientName() != null && !touchedSession.clientName().isBlank())
+				? touchedSession.clientName()
+				: httpClientName;
 
-		ResponseHeadersHolder headersHolder = new ResponseHeadersHolder(
-				incomingSessionId != null && !incomingSessionId.isBlank() ? incomingSessionId.trim() : null);
+		ResponseHeadersHolder headersHolder = new ResponseHeadersHolder(effectiveSessionId, actor, resolvedClientName);
 		if (trimmedHeaderVer != null) {
 			headersHolder.protocolVersion = trimmedHeaderVer;
 		}
 
 		if (root.isArray()) {
 			if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+						"JSON-RPC batching is not supported in stateless MCP 2026-07-28.");
 				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
 						jsonRpcError(null, ERR_INVALID_REQUEST,
 								"JSON-RPC batching is not supported in stateless MCP 2026-07-28."));
 			}
 			if (root.isEmpty()) {
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+						"JSON-RPC batch array must not be empty.");
 				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
 			}
 			if (root.size() > MAX_BATCH_SIZE) {
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+						"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages.");
 				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
 						jsonRpcError(null, ERR_INVALID_REQUEST,
 								"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages."));
@@ -229,6 +250,12 @@ public class McpServerController {
 			Optional<Map<String, Object>> headerError = validateTransportHeaders(
 					root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
 			if (headerError.isPresent()) {
+				String reqMethod = root.has("method") && root.get("method").isTextual()
+						? root.get("method").asText().trim()
+						: (trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post");
+				String errMsg = extractJsonRpcErrorMessage(headerError.get());
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, reqMethod,
+						trimmedHeaderName != null ? trimmedHeaderName : "-", "HEADER_MISMATCH", errMsg);
 				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
 			}
 			Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
@@ -238,6 +265,8 @@ public class McpServerController {
 			return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
 		}
 
+		recordTransportRejection(headersHolder.actor, headersHolder.clientName, "http/post", "-", "INVALID_REQUEST",
+				"Expected a JSON-RPC 2.0 object or batch array.");
 		return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 				jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
 	}
@@ -275,6 +304,8 @@ public class McpServerController {
 
 	private Optional<Map<String, Object>> processSingleMessage(JsonNode msg, ResponseHeadersHolder headersHolder) {
 		if (msg == null || !msg.isObject()) {
+			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "rpc", "-", "INVALID_REQUEST",
+					"Invalid JSON-RPC message object.");
 			return Optional.of(jsonRpcError(null, ERR_INVALID_REQUEST, "Invalid JSON-RPC message object."));
 		}
 
@@ -283,11 +314,15 @@ public class McpServerController {
 		Object idValue = hasId ? extractId(msg.get("id")) : null;
 
 		if (jsonrpcNode == null || !"2.0".equals(jsonrpcNode.asText())) {
+			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "rpc", "-", "INVALID_REQUEST",
+					"Missing or unsupported jsonrpc version (expected '2.0').");
 			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing or unsupported jsonrpc version (expected '2.0')."));
 		}
 
 		JsonNode methodNode = msg.get("method");
 		if (methodNode == null || !methodNode.isTextual() || methodNode.asText().isBlank()) {
+			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "rpc", "-", "INVALID_REQUEST",
+					"Missing JSON-RPC 'method' string.");
 			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing JSON-RPC 'method' string."));
 		}
 
@@ -299,16 +334,20 @@ public class McpServerController {
 		}
 
 		if (!hasId) {
+			recordActivity(headersHolder.actor, headersHolder.clientName, method,
+					extractTargetName(method, paramsNode), extractArgsPreview(method, paramsNode),
+					0L, 0L, false, "OK", null);
 			return Optional.empty();
 		}
 
+		long rpcStartNanos = System.nanoTime();
 		try {
 			Object result = switch (method) {
-				case "server/discover" -> handleServerDiscover(headersHolder);
+				case "server/discover" -> handleServerDiscover(paramsNode, headersHolder);
 				case "initialize" -> handleInitialize(paramsNode, headersHolder);
 				case "ping" -> Map.of();
 				case "tools/list" -> handleToolsList();
-				case "tools/call" -> handleToolsCall(paramsNode);
+				case "tools/call" -> handleToolsCall(paramsNode, headersHolder);
 				case "resources/list" -> handleResourcesList();
 				case "resources/templates/list" -> handleResourceTemplatesList();
 				case "resources/read" -> handleResourcesRead(paramsNode);
@@ -318,17 +357,40 @@ public class McpServerController {
 			};
 
 			if (result == null) {
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, method, "-",
+						"UNSUPPORTED_METHOD", "Unsupported MCP method: " + method);
 				return Optional.of(jsonRpcError(idValue, ERR_METHOD_NOT_FOUND, "Unsupported MCP method: " + method));
 			}
 			boolean stateless2026 = PROTOCOL_2026_07_28.equals(headersHolder.protocolVersion);
 			Object finalResult = result instanceof Map<?, ?> resultMap
 					? applyProtocolEnvelope(method, resultMap, stateless2026)
 					: result;
+			if (!"tools/call".equals(method)) {
+				long elapsedMs = (System.nanoTime() - rpcStartNanos) / 1_000_000L;
+				long responseBytes = measureResponseBytes(finalResult);
+				recordActivity(headersHolder.actor, headersHolder.clientName, method,
+						extractTargetName(method, paramsNode), extractArgsPreview(method, paramsNode),
+						elapsedMs, responseBytes, false, "OK", null);
+			}
 			return Optional.of(jsonRpcSuccess(idValue, finalResult));
 		} catch (McpRpcException rpcEx) {
+			long elapsedMs = (System.nanoTime() - rpcStartNanos) / 1_000_000L;
+			if ("BUSY".equals(rpcEx.outcome)) {
+				recordActivity(headersHolder.actor, headersHolder.clientName, method,
+						extractTargetName(method, paramsNode), extractArgsPreview(method, paramsNode),
+						elapsedMs, 0L, false, "BUSY", rpcEx.getMessage());
+			} else {
+				recordTransportRejection(headersHolder.actor, headersHolder.clientName, method,
+						extractTargetName(method, paramsNode), rpcEx.outcome, rpcEx.getMessage());
+			}
 			return Optional.of(jsonRpcError(idValue, rpcEx.code, rpcEx.getMessage()));
 		} catch (Exception ex) {
+			long elapsedMs = (System.nanoTime() - rpcStartNanos) / 1_000_000L;
 			log.warn("Unhandled MCP JSON-RPC error on method '{}': {}", method, ex.getMessage(), ex);
+			if (telemetryService != null) {
+				telemetryService.recordTransportRejection(headersHolder.actor, headersHolder.clientName, method,
+						extractTargetName(method, paramsNode), "ERROR", sanitizeErrorMessage(ex.getMessage()));
+			}
 			return Optional.of(jsonRpcError(idValue, ERR_INTERNAL, "Internal MCP server error."));
 		}
 	}
@@ -461,12 +523,19 @@ public class McpServerController {
 		return false;
 	}
 
-	private Map<String, Object> handleServerDiscover(ResponseHeadersHolder headersHolder) {
+	private Map<String, Object> handleServerDiscover(JsonNode params, ResponseHeadersHolder headersHolder) {
 		if (headersHolder.protocolVersion == null
 				|| !SUPPORTED_PROTOCOL_VERSIONS.contains(headersHolder.protocolVersion)) {
 			headersHolder.protocolVersion = PROTOCOL_2026_07_28;
 		}
 		headersHolder.sessionId = null;
+		String discoveredClient = extractClientInfoName(params);
+		if (discoveredClient != null) {
+			headersHolder.clientName = discoveredClient;
+		}
+		if (telemetryService != null) {
+			telemetryService.recordClientSeen(headersHolder.clientName, headersHolder.actor, headersHolder.protocolVersion);
+		}
 
 		Map<String, Object> serverInfo = Map.of(
 				"name", "anti-dos-collector",
@@ -493,12 +562,20 @@ public class McpServerController {
 				? requestedVersion
 				: "2025-11-25";
 
+		String initClientName = extractClientInfoName(params);
+		if (initClientName != null) {
+			headersHolder.clientName = initClientName;
+		}
+
 		if (PROTOCOL_2026_07_28.equals(negotiatedVersion)) {
 			headersHolder.sessionId = null;
 		} else {
-			headersHolder.sessionId = createSession();
+			headersHolder.sessionId = createSession(headersHolder.clientName);
 		}
 		headersHolder.protocolVersion = negotiatedVersion;
+		if (telemetryService != null) {
+			telemetryService.recordClientSeen(headersHolder.clientName, headersHolder.actor, negotiatedVersion);
+		}
 
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("protocolVersion", negotiatedVersion);
@@ -539,7 +616,7 @@ public class McpServerController {
 		return Map.of("tools", toolDefs);
 	}
 
-	private Map<String, Object> handleToolsCall(JsonNode params) {
+	private Map<String, Object> handleToolsCall(JsonNode params, ResponseHeadersHolder headersHolder) {
 		if (params == null || !params.isObject()) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "tools/call requires a JSON object in 'params'.");
 		}
@@ -551,17 +628,6 @@ public class McpServerController {
 		ToolSpec spec = forensicTools.findTool(toolName)
 				.orElseThrow(() -> new McpRpcException(ERR_INVALID_PARAMS, "Unknown MCP tool: " + toolName));
 
-		if (spec.mutating()) {
-			CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
-			if (!securityService.hasConfiguredTokens()
-					|| principal == null
-					|| principal.role() == null
-					|| principal.role().isViewer()
-					|| !properties.canModifyOperationalData()) {
-				return toolTextResult("Forbidden: mutating MCP tools require an authenticated operational token and writable Collector mode.", true);
-			}
-		}
-
 		Map<String, Object> args = Map.of();
 		JsonNode argsNode = params.get("arguments");
 		if (argsNode != null && !argsNode.isNull()) {
@@ -570,61 +636,105 @@ public class McpServerController {
 			}
 			args = objectMapper.convertValue(argsNode, new TypeReference<>() {});
 		}
+		String argsPreview = formatArgsPreview(args);
+
+		if (spec.mutating()) {
+			CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
+			if (!securityService.hasConfiguredTokens()
+					|| principal == null
+					|| principal.role() == null
+					|| principal.role().isViewer()
+					|| !properties.canModifyOperationalData()) {
+				String errText = "Forbidden: mutating MCP tools require an authenticated operational token and writable Collector mode.";
+				long errBytes = errText.getBytes(StandardCharsets.UTF_8).length;
+				if (telemetryService != null) {
+					telemetryService.recordToolExecution(toolName, 0L, errBytes, false, true, false);
+					telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+							"tools/call", toolName, argsPreview, 0L, errBytes, false, "FORBIDDEN", errText);
+				}
+				return toolTextResult(errText, true);
+			}
+		}
 
 		try {
 			forensicTools.validateToolArguments(spec, args);
 		} catch (IllegalArgumentException ex) {
+			String errText = "Error: " + ex.getMessage();
+			long errBytes = errText.getBytes(StandardCharsets.UTF_8).length;
 			if (telemetryService != null) {
-				telemetryService.recordToolExecution(toolName, 0L, true, false);
+				telemetryService.recordToolExecution(toolName, 0L, errBytes, false, true, false);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, 0L, errBytes, false, "INVALID_ARGS", ex.getMessage());
 			}
-			return toolTextResult("Error: " + ex.getMessage(), true);
+			return toolTextResult(errText, true);
 		}
 
 		if (!tryAcquireConcurrencySlot()) {
+			String busyMsg = "Server busy: maximum concurrent MCP requests ("
+					+ properties.getMcp().getMaxConcurrentRequests()
+					+ ") reached. Retry shortly.";
+			long busyBytes = busyMsg.getBytes(StandardCharsets.UTF_8).length;
 			if (telemetryService != null) {
 				telemetryService.recordBusyRejection();
-				telemetryService.recordToolExecution(toolName, 0L, true, false);
+				telemetryService.recordToolExecution(toolName, 0L, busyBytes, false, false, false);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, 0L, busyBytes, false, "BUSY", busyMsg);
 			}
-			return toolTextResult(
-					"Server busy: maximum concurrent MCP requests ("
-							+ properties.getMcp().getMaxConcurrentRequests()
-							+ ") reached. Retry shortly.",
-					true);
+			return toolTextResult(busyMsg, true);
 		}
 
 		long startNanos = System.nanoTime();
 		try {
 			Object output = spec.handler().apply(args);
 			String jsonText = objectMapper.writeValueAsString(output);
-			Object structured = objectMapper.readValue(jsonText, Object.class);
+			long responseBytes = jsonText.getBytes(StandardCharsets.UTF_8).length;
+			JsonNode structuredNode = objectMapper.readTree(jsonText);
+			boolean truncated = isPayloadTruncated(structuredNode);
+			Object structured = objectMapper.treeToValue(structuredNode, Object.class);
+			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 			if (telemetryService != null) {
-				telemetryService.recordToolExecution(
-						toolName, (System.nanoTime() - startNanos) / 1_000_000L, false, false);
+				telemetryService.recordToolExecution(toolName, elapsedMs, responseBytes, truncated, false, false);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, elapsedMs, responseBytes, truncated, "OK", null);
 			}
 			return toolSuccessResult(jsonText, structured);
 		} catch (IllegalArgumentException | IllegalStateException ex) {
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 			String msg = sanitizeErrorMessage(ex.getMessage());
 			boolean timedOut = msg.toLowerCase(java.util.Locale.ROOT).contains("timed out");
+			String outcome = timedOut ? "TIMEOUT" : "ERROR";
+			String errText = "Error: " + msg;
+			long errBytes = errText.getBytes(StandardCharsets.UTF_8).length;
 			if (telemetryService != null) {
-				telemetryService.recordToolExecution(toolName, elapsedMs, true, timedOut);
+				telemetryService.recordToolExecution(toolName, elapsedMs, errBytes, false, true, timedOut);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, elapsedMs, errBytes, false, outcome, msg);
 			}
-			return toolTextResult("Error: " + msg, true);
+			return toolTextResult(errText, true);
 		} catch (DataAccessException ex) {
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
-			if (telemetryService != null) {
-				telemetryService.recordToolExecution(toolName, elapsedMs, true, false);
-			}
 			Throwable cause = ex.getMostSpecificCause();
-			String detail = cause != null ? cause.getMessage() : ex.getMessage();
-			return toolTextResult("Database query error: " + sanitizeErrorMessage(detail), true);
+			String detail = sanitizeErrorMessage(cause != null ? cause.getMessage() : ex.getMessage());
+			String errText = "Database query error: " + detail;
+			long errBytes = errText.getBytes(StandardCharsets.UTF_8).length;
+			if (telemetryService != null) {
+				telemetryService.recordToolExecution(toolName, elapsedMs, errBytes, false, true, false);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, elapsedMs, errBytes, false, "DB_ERROR", detail);
+			}
+			return toolTextResult(errText, true);
 		} catch (Exception ex) {
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+			String errText = "Unexpected tool execution error.";
+			long errBytes = errText.getBytes(StandardCharsets.UTF_8).length;
 			if (telemetryService != null) {
-				telemetryService.recordToolExecution(toolName, elapsedMs, true, false);
+				telemetryService.recordToolExecution(toolName, elapsedMs, errBytes, false, true, false);
+				telemetryService.recordActivity(headersHolder.actor, headersHolder.clientName,
+						"tools/call", toolName, argsPreview, elapsedMs, errBytes, false, "ERROR",
+						sanitizeErrorMessage(ex.getMessage()));
 			}
 			log.warn("Unexpected MCP tool execution error on '{}': {}", toolName, ex.getMessage(), ex);
-			return toolTextResult("Unexpected tool execution error.", true);
+			return toolTextResult(errText, true);
 		} finally {
 			releaseConcurrencySlot();
 		}
@@ -662,7 +772,10 @@ public class McpServerController {
 		}
 		String uri = params.get("uri").asText();
 		if (!tryAcquireConcurrencySlot()) {
-			throw new McpRpcException(ERR_INTERNAL,
+			if (telemetryService != null) {
+				telemetryService.recordBusyRejection();
+			}
+			throw new McpRpcException(ERR_INTERNAL, "BUSY",
 					"Server busy: maximum concurrent MCP requests ("
 							+ properties.getMcp().getMaxConcurrentRequests()
 							+ ") reached. Retry shortly.");
@@ -675,7 +788,7 @@ public class McpServerController {
 			entry.put("text", content.text());
 			return Map.of("contents", List.of(entry));
 		} catch (IllegalArgumentException ex) {
-			throw new McpRpcException(ERR_INVALID_PARAMS, ex.getMessage());
+			throw new McpRpcException(ERR_INVALID_PARAMS, "REJECTED", ex.getMessage());
 		} finally {
 			releaseConcurrencySlot();
 		}
@@ -861,11 +974,11 @@ public class McpServerController {
 		}
 	}
 
-	private String createSession() {
+	private String createSession(String clientName) {
 		Instant now = Instant.now();
 		if (activeSessions.size() >= MAX_SESSIONS) {
 			Instant cutoff = now.minus(SESSION_TTL);
-			activeSessions.entrySet().removeIf(e -> e.getValue().isBefore(cutoff));
+			activeSessions.entrySet().removeIf(e -> e.getValue().lastSeenAt().isBefore(cutoff));
 			if (activeSessions.size() >= MAX_SESSIONS) {
 				String firstKey = activeSessions.keys().nextElement();
 				if (firstKey != null) {
@@ -874,12 +987,149 @@ public class McpServerController {
 			}
 		}
 		String id = UUID.randomUUID().toString();
-		activeSessions.put(id, now);
+		activeSessions.put(id, new SessionState(now, clientName));
 		return id;
 	}
 
-	private void touchSession(String sessionId) {
-		activeSessions.computeIfPresent(sessionId, (k, v) -> Instant.now());
+	private SessionState touchSession(String sessionId) {
+		return activeSessions.computeIfPresent(sessionId,
+				(k, v) -> new SessionState(Instant.now(), v.clientName()));
+	}
+
+	private void recordTransportRejection(
+			String actor,
+			String clientName,
+			String method,
+			String targetName,
+			String outcome,
+			String detail) {
+		if (telemetryService != null) {
+			telemetryService.recordTransportRejection(actor, clientName, method, targetName, outcome, detail);
+		}
+	}
+
+	private void recordActivity(
+			String actor,
+			String clientName,
+			String method,
+			String targetName,
+			String argsPreview,
+			long durationMs,
+			long responseBytes,
+			boolean truncated,
+			String outcome,
+			String detail) {
+		if (telemetryService != null) {
+			telemetryService.recordActivity(
+					actor, clientName, method, targetName, argsPreview,
+					durationMs, responseBytes, truncated, outcome, detail);
+		}
+	}
+
+	private long measureResponseBytes(Object finalResult) {
+		if (finalResult == null) {
+			return 0L;
+		}
+		try {
+			return objectMapper.writeValueAsBytes(finalResult).length;
+		} catch (Exception e) {
+			return 0L;
+		}
+	}
+
+	private static boolean isPayloadTruncated(JsonNode node) {
+		if (node == null || !node.isObject()) {
+			return false;
+		}
+		return node.path("truncated").asBoolean(false) || node.path("hasMore").asBoolean(false);
+	}
+
+	private String formatArgsPreview(Map<String, Object> args) {
+		if (args == null || args.isEmpty()) {
+			return "{}";
+		}
+		try {
+			return objectMapper.writeValueAsString(args);
+		} catch (Exception e) {
+			return args.toString();
+		}
+	}
+
+	private static String extractHttpUserAgent(HttpServletRequest request) {
+		if (request == null) {
+			return null;
+		}
+		String ua = request.getHeader(HttpHeaders.USER_AGENT);
+		return ua != null && !ua.isBlank() ? McpTelemetryService.sanitizeSingleLine(ua, 80) : null;
+	}
+
+	private static String extractClientInfoName(JsonNode params) {
+		if (params == null || !params.isObject()) {
+			return null;
+		}
+		JsonNode clientInfo = params.get("clientInfo");
+		if (clientInfo == null || !clientInfo.isObject()) {
+			clientInfo = params.path("_meta").path("clientInfo");
+		}
+		if (clientInfo == null || !clientInfo.isObject()) {
+			return null;
+		}
+		JsonNode nameNode = clientInfo.get("name");
+		if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
+			return null;
+		}
+		String name = nameNode.asText().trim();
+		JsonNode verNode = clientInfo.get("version");
+		if (verNode != null && verNode.isTextual() && !verNode.asText().isBlank()) {
+			name = name + "/" + verNode.asText().trim();
+		}
+		return McpTelemetryService.sanitizeSingleLine(name, 80);
+	}
+
+	private static String extractTargetName(String method, JsonNode paramsNode) {
+		if (paramsNode != null && paramsNode.isObject()) {
+			if ("tools/call".equals(method) || "prompts/get".equals(method)) {
+				JsonNode n = paramsNode.get("name");
+				if (n != null && n.isTextual() && !n.asText().isBlank()) {
+					return n.asText().trim();
+				}
+			} else if ("resources/read".equals(method)) {
+				JsonNode u = paramsNode.get("uri");
+				if (u != null && u.isTextual() && !u.asText().isBlank()) {
+					return u.asText().trim();
+				}
+			}
+		}
+		return "-";
+	}
+
+	private String extractArgsPreview(String method, JsonNode paramsNode) {
+		if (paramsNode == null || !paramsNode.isObject()) {
+			return "{}";
+		}
+		if ("tools/call".equals(method) || "prompts/get".equals(method)) {
+			JsonNode argsNode = paramsNode.get("arguments");
+			if (argsNode != null && argsNode.isObject() && !argsNode.isEmpty()) {
+				return argsNode.toString();
+			}
+		} else if ("initialize".equals(method)) {
+			JsonNode pv = paramsNode.get("protocolVersion");
+			if (pv != null && pv.isTextual()) {
+				return "{\"protocolVersion\":\"" + pv.asText() + "\"}";
+			}
+		}
+		return "{}";
+	}
+
+	private static String extractJsonRpcErrorMessage(Map<String, Object> jsonRpcErrorEnvelope) {
+		if (jsonRpcErrorEnvelope == null) {
+			return "Rejected request";
+		}
+		Object errObj = jsonRpcErrorEnvelope.get("error");
+		if (errObj instanceof Map<?, ?> errMap && errMap.get("message") != null) {
+			return String.valueOf(errMap.get("message"));
+		}
+		return "Rejected request";
 	}
 
 	private boolean tryAcquireConcurrencySlot() {
@@ -943,21 +1193,33 @@ public class McpServerController {
 		}
 	}
 
+	private record SessionState(Instant lastSeenAt, String clientName) {}
+
 	private static final class ResponseHeadersHolder {
 		String sessionId;
 		String protocolVersion;
+		String actor;
+		String clientName;
 
-		ResponseHeadersHolder(String sessionId) {
+		ResponseHeadersHolder(String sessionId, String actor, String clientName) {
 			this.sessionId = sessionId;
+			this.actor = actor;
+			this.clientName = clientName;
 		}
 	}
 
 	private static final class McpRpcException extends RuntimeException {
 		final int code;
+		final String outcome;
 
 		McpRpcException(int code, String message) {
+			this(code, "REJECTED", message);
+		}
+
+		McpRpcException(int code, String outcome, String message) {
 			super(message);
 			this.code = code;
+			this.outcome = outcome != null ? outcome : "REJECTED";
 		}
 	}
 }

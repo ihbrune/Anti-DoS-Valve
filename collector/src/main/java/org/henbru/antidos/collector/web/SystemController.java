@@ -6,6 +6,8 @@ import org.henbru.antidos.collector.ai.McpTelemetryService;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.enrichment.EntityResolver;
 import org.henbru.antidos.collector.poller.CollectorScheduler;
+import org.henbru.antidos.collector.security.CollectorAuthContext;
+import org.henbru.antidos.collector.security.CollectorSecurityService;
 import org.henbru.antidos.collector.system.SystemStatusDto;
 import org.henbru.antidos.collector.system.SystemStatusService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +18,7 @@ import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 
 import jakarta.servlet.http.HttpServletResponse;
 
@@ -35,6 +38,20 @@ public class SystemController {
 	private final CollectorProperties properties;
 	private final McpTelemetryService mcpTelemetryService;
 	private final ForensicSqlExecutor forensicSqlExecutor;
+	private final CollectorSecurityService securityService;
+
+	public SystemController(
+			SystemStatusService systemStatusService,
+			CollectorScheduler collectorScheduler,
+			RollupAggregationService rollupAggregationService,
+			EntityResolver entityResolver,
+			org.henbru.antidos.collector.system.DatabaseMaintenanceService databaseMaintenanceService,
+			CollectorProperties properties,
+			McpTelemetryService mcpTelemetryService,
+			ForensicSqlExecutor forensicSqlExecutor) {
+		this(systemStatusService, collectorScheduler, rollupAggregationService, entityResolver,
+				databaseMaintenanceService, properties, mcpTelemetryService, forensicSqlExecutor, null);
+	}
 
 	@Autowired
 	public SystemController(
@@ -45,7 +62,8 @@ public class SystemController {
 			@Autowired(required = false) org.henbru.antidos.collector.system.DatabaseMaintenanceService databaseMaintenanceService,
 			CollectorProperties properties,
 			@Autowired(required = false) McpTelemetryService mcpTelemetryService,
-			@Autowired(required = false) ForensicSqlExecutor forensicSqlExecutor) {
+			@Autowired(required = false) ForensicSqlExecutor forensicSqlExecutor,
+			@Autowired(required = false) CollectorSecurityService securityService) {
 		this.systemStatusService = systemStatusService;
 		this.collectorScheduler = collectorScheduler;
 		this.rollupAggregationService = rollupAggregationService;
@@ -54,6 +72,7 @@ public class SystemController {
 		this.properties = properties;
 		this.mcpTelemetryService = mcpTelemetryService;
 		this.forensicSqlExecutor = forensicSqlExecutor;
+		this.securityService = securityService;
 	}
 
 	@ModelAttribute("demoMode")
@@ -150,6 +169,56 @@ public class SystemController {
 		return "fragments/retention-card :: retentionCard";
 	}
 
+	@GetMapping("/system/mcp-telemetry")
+	public String mcpTelemetryFragment(
+			@RequestParam(name = "autoRefresh", defaultValue = "false") boolean autoRefresh,
+			Model model) {
+		populateMcpModel(model, autoRefresh);
+		return "fragments/mcp-telemetry-card :: mcpTelemetryCard";
+	}
+
+	@PostMapping("/system/mcp-telemetry/reset")
+	public String resetMcpTelemetry(
+			@RequestParam(name = "autoRefresh", defaultValue = "false") boolean autoRefresh,
+			HttpServletResponse response,
+			Model model) {
+		if (!canResetMcpTelemetry()) {
+			response.setStatus(HttpStatus.FORBIDDEN.value());
+			model.addAttribute("mcpActionSuccess", false);
+			model.addAttribute("mcpActionMessage",
+					"Resetting MCP telemetry requires an ADMIN or OPERATOR session when token authentication is enabled.");
+			populateMcpModel(model, autoRefresh);
+			return "fragments/mcp-telemetry-card :: mcpTelemetryCard";
+		}
+		if (mcpTelemetryService != null) {
+			mcpTelemetryService.reset();
+		}
+		model.addAttribute("mcpActionSuccess", true);
+		model.addAttribute("mcpActionMessage", "In-memory MCP telemetry counters and activity history have been reset.");
+		populateMcpModel(model, autoRefresh);
+		return "fragments/mcp-telemetry-card :: mcpTelemetryCard";
+	}
+
+	private boolean canResetMcpTelemetry() {
+		if (securityService == null || !securityService.hasConfiguredTokens()) {
+			return true;
+		}
+		CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
+		return principal != null
+				&& principal.role() != null
+				&& !principal.role().isViewer()
+				&& !principal.role().isAiAgent();
+	}
+
+	private void populateMcpModel(Model model, boolean autoRefresh) {
+		model.addAttribute("mcpConfig", properties.getMcp());
+		model.addAttribute("mcpSqlEffective", properties.isMcpSqlToolEffectivelyEnabled());
+		model.addAttribute("mcpTelemetry", mcpTelemetryService != null ? mcpTelemetryService.snapshot() : null);
+		model.addAttribute("mcpPool", forensicSqlExecutor != null ? forensicSqlExecutor.getPoolDiagnostics() : null);
+		model.addAttribute("mcpAutoRefresh", autoRefresh);
+		model.addAttribute("canResetMcpTelemetry", canResetMcpTelemetry());
+	}
+
 	private boolean rejectViewerMaintenance(HttpServletResponse response, Model model, String actionName) {
 		if (!properties.canPerformSystemAdmin()) {
 			response.setStatus(HttpStatus.FORBIDDEN.value());
@@ -164,9 +233,6 @@ public class SystemController {
 	private void populateModel(Model model) {
 		SystemStatusDto status = systemStatusService.getSystemStatus();
 		model.addAttribute("status", status);
-		model.addAttribute("mcpConfig", properties.getMcp());
-		model.addAttribute("mcpSqlEffective", properties.isMcpSqlToolEffectivelyEnabled());
-		model.addAttribute("mcpTelemetry", mcpTelemetryService != null ? mcpTelemetryService.snapshot() : null);
-		model.addAttribute("mcpPool", forensicSqlExecutor != null ? forensicSqlExecutor.getPoolDiagnostics() : null);
+		populateMcpModel(model, false);
 	}
 }

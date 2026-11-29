@@ -101,6 +101,8 @@ class DocumentationServiceTest {
 		assertTrue(systemSectionHtml.contains("Operational Maintenance Triggers"));
 		assertTrue(systemSectionHtml.contains("Model Context Protocol"));
 		assertTrue(systemSectionHtml.contains("SQL Fallback Share"));
+		assertTrue(systemSectionHtml.contains("Observed MCP Clients"));
+		assertTrue(systemSectionHtml.contains("Recent MCP Activity"));
 
 		// Extract section for Server Node Detail View
 		String serverSectionHtml = service.getSectionHtml(DocumentationService.DOC_UI, "server-node-detail-view");
