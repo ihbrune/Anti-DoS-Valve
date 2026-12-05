@@ -20,7 +20,6 @@ import org.henbru.antidos.collector.model.ServerResourceCorrelationDto;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
 import org.henbru.antidos.collector.model.SystemMetricsDto;
 import org.henbru.antidos.collector.model.SystemWindowDto;
-import org.henbru.antidos.collector.model.TimelinePoint;
 import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -727,8 +726,10 @@ public class ServerResourceService {
 			return map;
 		}
 
+		Set<String> pureMitigationKeys = loadPureMitigationValveKeys(servers);
+
 		StringBuilder slotSql = new StringBuilder(
-				"SELECT start_time, total_requests, blocked_counters, COALESCE(marked_counters, 0) AS marked_counters "
+				"SELECT server_id, valve_name, start_time, total_requests, blocked_counters, COALESCE(marked_counters, 0) AS marked_counters "
 				+ "FROM slot_snapshots WHERE start_time >= ? AND start_time < ? ");
 		List<Object> slotParams = new ArrayList<>();
 		slotParams.add(Timestamp.from(from));
@@ -738,6 +739,7 @@ public class ServerResourceService {
 
 		Set<Instant> slotCoveredBuckets = new HashSet<>();
 		Instant[] earliestSlotBucket = {null};
+		Map<Instant, Map<String, Map<String, Long>>> slotServerValveReqs = new TreeMap<>();
 		jdbcTemplate.query(slotSql.toString(), rs -> {
 			Timestamp ts = rs.getTimestamp("start_time");
 			if (ts != null) {
@@ -746,12 +748,23 @@ public class ServerResourceService {
 				if (earliestSlotBucket[0] == null || aligned.isBefore(earliestSlotBucket[0])) {
 					earliestSlotBucket[0] = aligned;
 				}
+				String serverId = rs.getString("server_id");
+				String valveName = rs.getString("valve_name");
+				long reqs = rs.getLong("total_requests");
+				slotServerValveReqs
+						.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
+						.computeIfAbsent(serverId != null ? serverId : "", k -> new LinkedHashMap<>())
+						.merge(valveName != null ? valveName : "", reqs, Long::sum);
 				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
-				acc.totalRequests += rs.getLong("total_requests");
 				acc.slotBlockedCounters += rs.getInt("blocked_counters");
 				acc.slotMarkedCounters += rs.getInt("marked_counters");
 			}
 		}, slotParams.toArray());
+
+		for (Map.Entry<Instant, Map<String, Map<String, Long>>> entry : slotServerValveReqs.entrySet()) {
+			TrafficBucketAcc acc = map.computeIfAbsent(entry.getKey(), k -> new TrafficBucketAcc());
+			acc.totalRequests += deduplicateServerValveRequests(entry.getValue(), pureMitigationKeys);
+		}
 
 		StringBuilder eventSql = new StringBuilder(
 				"SELECT slot_time, status, SUM(request_count) AS req_count "
@@ -778,37 +791,109 @@ public class ServerResourceService {
 			}
 		}, eventParams.toArray());
 
-		boolean needsRollupBackfill = subnetRollupRepository != null
-				&& (slotCoveredBuckets.isEmpty()
-						|| from.isBefore(earliestSlotBucket[0].plus(stepMinutes, ChronoUnit.MINUTES)));
+		boolean needsRollupBackfill = slotCoveredBuckets.isEmpty()
+				|| from.isBefore(earliestSlotBucket[0].plus(stepMinutes, ChronoUnit.MINUTES));
 		if (needsRollupBackfill) {
-			List<TimelinePoint> rollupTimeline = subnetRollupRepository.findTimeline(servers, valves, from, to);
-			Map<Instant, long[]> rollupByBucket = new TreeMap<>();
-			for (TimelinePoint tp : rollupTimeline) {
-				Instant aligned = alignToBucket(tp.bucketStart(), stepMinutes);
-				long[] rAcc = rollupByBucket.computeIfAbsent(aligned, k -> new long[3]);
-				rAcc[0] += tp.totalRequests();
-				rAcc[1] += tp.blockedRequests();
-				rAcc[2] += tp.markedRequests();
-			}
-			for (Map.Entry<Instant, long[]> entry : rollupByBucket.entrySet()) {
-				Instant bucket = entry.getKey();
-				long[] rAcc = entry.getValue();
-				if (!slotCoveredBuckets.contains(bucket)) {
-					TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
-					acc.totalRequests += rAcc[0];
-					acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, rAcc[1]);
-					acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, rAcc[2]);
-				} else if (bucket.equals(earliestSlotBucket[0])) {
-					TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
-					acc.totalRequests = Math.max(acc.totalRequests, rAcc[0]);
-					acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, rAcc[1]);
-					acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, rAcc[2]);
+			try {
+				StringBuilder rollupSql = new StringBuilder(
+						"SELECT bucket_start, server_id, valve_name, "
+						+ "SUM(total_requests) AS total_reqs, "
+						+ "SUM(blocked_requests) AS blocked_reqs, "
+						+ "SUM(COALESCE(marked_requests, 0)) AS marked_reqs "
+						+ "FROM client_subnet_rollups WHERE bucket_start >= ? AND bucket_start < ? ");
+				List<Object> rollupParams = new ArrayList<>();
+				rollupParams.add(Timestamp.from(from));
+				rollupParams.add(Timestamp.from(to));
+				appendInFilter(rollupSql, rollupParams, "server_id", servers);
+				appendInFilter(rollupSql, rollupParams, "valve_name", valves);
+				rollupSql.append("GROUP BY bucket_start, server_id, valve_name");
+
+				Map<Instant, Map<String, Map<String, Long>>> rollupServerValveReqs = new TreeMap<>();
+				Map<Instant, long[]> rollupStatusByBucket = new TreeMap<>();
+				jdbcTemplate.query(rollupSql.toString(), rs -> {
+					Timestamp ts = rs.getTimestamp("bucket_start");
+					if (ts != null) {
+						Instant aligned = alignToBucket(ts.toInstant(), stepMinutes);
+						String serverId = rs.getString("server_id");
+						String valveName = rs.getString("valve_name");
+						rollupServerValveReqs
+								.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
+								.computeIfAbsent(serverId != null ? serverId : "", k -> new LinkedHashMap<>())
+								.merge(valveName != null ? valveName : "", rs.getLong("total_reqs"), Long::sum);
+						long[] rAcc = rollupStatusByBucket.computeIfAbsent(aligned, k -> new long[2]);
+						rAcc[0] += rs.getLong("blocked_reqs");
+						rAcc[1] += rs.getLong("marked_reqs");
+					}
+				}, rollupParams.toArray());
+
+				for (Map.Entry<Instant, Map<String, Map<String, Long>>> entry : rollupServerValveReqs.entrySet()) {
+					Instant bucket = entry.getKey();
+					long rollupTotal = deduplicateServerValveRequests(entry.getValue(), pureMitigationKeys);
+					long[] stAcc = rollupStatusByBucket.getOrDefault(bucket, new long[2]);
+					if (!slotCoveredBuckets.contains(bucket)) {
+						TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+						acc.totalRequests += rollupTotal;
+						acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, stAcc[0]);
+						acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, stAcc[1]);
+					} else if (bucket.equals(earliestSlotBucket[0])) {
+						TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+						acc.totalRequests = Math.max(acc.totalRequests, rollupTotal);
+						acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, stAcc[0]);
+						acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, stAcc[1]);
+					}
 				}
+			} catch (Exception ignored) {
 			}
 		}
 
 		return map;
+	}
+
+	private Set<String> loadPureMitigationValveKeys(List<String> servers) {
+		try {
+			StringBuilder sql = new StringBuilder(
+					"SELECT server_id, valve_name FROM monitored_valves "
+					+ "WHERE dynamic_mitigation_enabled = TRUE "
+					+ "AND (relevant_paths IS NULL OR TRIM(relevant_paths) = '') ");
+			List<Object> params = new ArrayList<>();
+			appendInFilter(sql, params, "server_id", servers);
+			Set<String> keys = new HashSet<>();
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String serverId = rs.getString("server_id");
+				String valveName = rs.getString("valve_name");
+				if (serverId != null && valveName != null) {
+					keys.add(serverId + "\u0000" + valveName);
+				}
+			}, params.toArray());
+			return keys;
+		} catch (Exception ignored) {
+			return Set.of();
+		}
+	}
+
+	private static long deduplicateServerValveRequests(
+			Map<String, Map<String, Long>> perServerValves,
+			Set<String> pureMitigationKeys
+	) {
+		if (perServerValves == null || perServerValves.isEmpty()) {
+			return 0L;
+		}
+		long total = 0L;
+		for (Map.Entry<String, Map<String, Long>> serverEntry : perServerValves.entrySet()) {
+			String serverId = serverEntry.getKey();
+			long maxRegular = 0L;
+			long sumPureMitigation = 0L;
+			for (Map.Entry<String, Long> valveEntry : serverEntry.getValue().entrySet()) {
+				long reqs = valveEntry.getValue();
+				if (pureMitigationKeys.contains(serverId + "\u0000" + valveEntry.getKey())) {
+					sumPureMitigation += reqs;
+				} else {
+					maxRegular = Math.max(maxRegular, reqs);
+				}
+			}
+			total += maxRegular + sumPureMitigation;
+		}
+		return total;
 	}
 
 	private Instant resolveViewerSnapshotHorizon(List<String> servers) {

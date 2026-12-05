@@ -146,6 +146,7 @@ class McpServerIntegrationTest {
 		jdbcTemplate.update("DELETE FROM dim_user_agent");
 		jdbcTemplate.update("DELETE FROM network_annotations");
 		jdbcTemplate.update("DELETE FROM mitigation_rules");
+		jdbcTemplate.update("DELETE FROM mitigation_ua_rules");
 		jdbcTemplate.update("DELETE FROM daily_reports");
 	}
 
@@ -1843,5 +1844,160 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("full"))
 				.andExpect(jsonPath("$.result.structuredContent.correlation.points.length()").value(60));
+	}
+
+	@Test
+	void enforcesRollupWindowBoundarySortOrderUtcCreatedAtEndpointUaVisibilityAndSnapshotMitigations() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant snapHour = now.minus(Duration.ofDays(5));
+
+		// 1. Rollups at T-2h (largest), T-1h (with SQLite CURRENT_TIMESTAMP UTC text), and T (must be excluded when referenceTime=T)
+		subnetRollupRepository.batchUpsert(List.of(
+				new ClientSubnetRollup(
+						0L, snapHour.minus(2, ChronoUnit.HOURS), snapHour.minus(1, ChronoUnit.HOURS), 60,
+						"edge-node-01", "RATE-LIMITER", "198.51.100.0/24",
+						9000L, 8900L, 100L, 0L, 10, 1, 5, 100, 4,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						snapHour.minus(2, ChronoUnit.HOURS), 0L, 9000L, 0L, 9000L, 0L),
+				new ClientSubnetRollup(
+						0L, snapHour.minus(1, ChronoUnit.HOURS), snapHour, 60,
+						"edge-node-01", "RATE-LIMITER", "203.0.113.0/24",
+						300L, 250L, 50L, 0L, 3, 1, 5, 25, 2,
+						64513L, "Example Hosting", "DE", ClientType.DATACENTER,
+						snapHour.minus(1, ChronoUnit.HOURS), 0L, 300L, 0L, 300L, 0L),
+				new ClientSubnetRollup(
+						0L, snapHour, snapHour.plus(1, ChronoUnit.HOURS), 60,
+						"edge-node-01", "RATE-LIMITER", "192.0.2.0/24",
+						12000L, 12000L, 0L, 0L, 15, 2, 10, 200, 6,
+						64514L, "Example Backbone", "DE", ClientType.DATACENTER,
+						snapHour, 0L, 12000L, 0L, 12000L, 0L)
+		));
+		jdbcTemplate.update(
+				"UPDATE client_subnet_rollups SET created_at = '2026-12-03 06:02:20' WHERE subnet_group = '203.0.113.0/24'");
+
+		// query_subnet_rollups defaults to sortBy=REQUESTS and excludes bucket_start == referenceTime
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 111, "method", "tools/call",
+								"params", Map.of("name", "query_subnet_rollups", "arguments", Map.of(
+										"hours", 2,
+										"referenceTime", snapHour.toString()))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.sortBy").value("REQUESTS"))
+				.andExpect(jsonPath("$.result.structuredContent.totalCount").value(2))
+				.andExpect(jsonPath("$.result.structuredContent.rollups[0].subnetGroup").value("198.51.100.0/24"))
+				.andExpect(jsonPath("$.result.structuredContent.rollups[1].createdAt").value("2026-12-03T06:02:20Z"));
+
+		// sortBy=RECENT returns the T-1h bucket first and still parses createdAt as UTC
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 112, "method", "tools/call",
+								"params", Map.of("name", "query_subnet_rollups", "arguments", Map.of(
+										"hours", 2,
+										"referenceTime", snapHour.toString(),
+										"sortBy", "RECENT"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.sortBy").value("RECENT"))
+				.andExpect(jsonPath("$.result.structuredContent.rollups[0].subnetGroup").value("203.0.113.0/24"))
+				.andExpect(jsonPath("$.result.structuredContent.rollups[0].createdAt").value("2026-12-03T06:02:20Z"));
+
+		// 2. analyze_endpoints defaults to excludeAutomated=false (surfaces >=90% internal feed hotspots)
+		endpointRollupRepository.batchUpsert(List.of(
+				new EndpointRollup(
+						null, snapHour.minus(1, ChronoUnit.HOURS), "edge-node-01", "RATE-LIMITER",
+						"/catalog/feed/atom", "GET",
+						10000L, 4000L, 0L, 6000L, 0L, 10000L, 0L, 5, 1, 1, 0, 0),
+				new EndpointRollup(
+						null, snapHour.minus(1, ChronoUnit.HOURS), "edge-node-01", "RATE-LIMITER",
+						"/api/v1/search", "GET",
+						1200L, 50L, 0L, 1150L, 0L, 0L, 0L, 8, 2, 2, 0, 0)
+		));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 113, "method", "tools/call",
+								"params", Map.of("name", "analyze_endpoints", "arguments", Map.of(
+										"hours", 2,
+										"referenceTime", snapHour.toString(),
+										"servers", List.of("edge-node-01")))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.excludeAutomated").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints.length()").value(2))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints[0].cleanEndpoint").value("/catalog/feed/atom"))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints[0].isAutomatedService").value(true));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 114, "method", "tools/call",
+								"params", Map.of("name", "analyze_endpoints", "arguments", Map.of(
+										"hours", 2,
+										"referenceTime", snapHour.toString(),
+										"servers", List.of("edge-node-01"),
+										"excludeAutomated", true))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.excludeAutomated").value(true))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints.length()").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.excludedAutomatedEndpoints").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.excludedAutomatedRequests").value(10000))
+				.andExpect(jsonPath("$.result.structuredContent.note", containsString("10000 requests")));
+
+		// 3. Historical analyze_user_agents with suspiciousOnly=true exposes hidden non-suspicious/internal UA totals
+		jdbcTemplate.update(
+				"INSERT INTO dim_user_agent (user_agent_hash, ua_hash_32, raw_user_agent, browser_family, auto_verdict, auto_pillar, manual_override) "
+						+ "VALUES ('hash-internal-poller', 54321, 'InternalPoller/1.0', 'BOT_OTHER', 'IMMUNE_INTERNAL', 'PILLAR_2', 'AUTO')");
+		Long uaId = jdbcTemplate.queryForObject(
+				"SELECT id FROM dim_user_agent WHERE user_agent_hash = 'hash-internal-poller'", Long.class);
+		jdbcTemplate.update(
+				"INSERT INTO user_agent_hourly_rollups (bucket_start, bucket_end, ua_id, total_requests, event_count, blocked_requests, marked_requests, incident_events, internal_requests, distinct_subnets, distinct_asns, evaluated_verdict) "
+						+ "VALUES (?, ?, ?, 7500, 10, 1200, 0, 10, 7500, 1, 1, 'IMMUNE_INTERNAL')",
+				Timestamp.from(snapHour.minus(1, ChronoUnit.HOURS)),
+				Timestamp.from(snapHour),
+				uaId);
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 115, "method", "tools/call",
+								"params", Map.of("name", "analyze_user_agents", "arguments", Map.of(
+										"hours", 2,
+										"referenceTime", snapHour.toString(),
+										"suspiciousOnly", true))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.dataSource").value("user_agent_hourly_rollups"))
+				.andExpect(jsonPath("$.result.structuredContent.excludedNonSuspiciousSummary.totalRequests").value(7500))
+				.andExpect(jsonPath("$.result.structuredContent.excludedNonSuspiciousSummary.blockedRequests").value(1200))
+				.andExpect(jsonPath("$.result.structuredContent.confidenceMessage", containsString("suspiciousOnly=false")));
+
+		// 4. Historical snapshot get_collector_overview evaluates active dynamic rules against snapshot time instead of wall-clock now
+		Instant snapshotEventTime = snapHour.minus(2, ChronoUnit.MINUTES);
+		clientEventRepository.batchUpsert(List.of(new ClientEvent(
+				null, "edge-node-01", "RATE-LIMITER", 9001L, snapshotEventTime, "198.51.100.42",
+				4, 32, 3325256746L, 3325256746L, null, null, "198.51.100.0/24",
+				50, 0, false, ClientEvent.STATUS_BLOCKED, true, snapshotEventTime,
+				64512L, "Example Transit", "DE", ClientType.DATACENTER,
+				EnrichmentStatus.ENRICHED, null, 1, 1, 0, 0, 0,
+				"GET", "/api/v1/search", "ScraperBot/1.0", false, false)));
+		jdbcTemplate.update(
+				"INSERT INTO mitigation_ua_rules (user_agent_hash, ua_hash_32, raw_user_agent, browser_family, target_scope, status, source, reason, created_at, updated_at, expires_at) "
+						+ "VALUES ('hash-ua-snap', 98765, 'ScraperBot/1.0', 'BOT_OTHER', 'ALL', 'ACTIVE', 'AUTO', 'snapshot active rule', ?, ?, ?)",
+				Timestamp.from(snapshotEventTime.minus(1, ChronoUnit.HOURS)),
+				Timestamp.from(snapshotEventTime.minus(1, ChronoUnit.HOURS)),
+				Timestamp.from(snapHour.plus(30, ChronoUnit.MINUTES)));
+		properties.setMode(CollectorMode.VIEWER);
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 116, "method", "tools/call",
+								"params", Map.of("name", "get_collector_overview", "arguments", Map.of("hours", 24))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.historicalSnapshot").value(true))
+				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.activeUaRulesCount").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.evaluatedAt").isNotEmpty());
 	}
 }

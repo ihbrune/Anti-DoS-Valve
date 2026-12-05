@@ -70,6 +70,7 @@ class ServerResourceServiceTest {
 		jdbcTemplate.update("DELETE FROM client_events WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM client_subnet_rollups WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM poll_event_log WHERE server_id = ?", TEST_SERVER);
+		jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id = ?", TEST_SERVER);
 	}
 
 	@Test
@@ -296,6 +297,72 @@ class ServerResourceServiceTest {
 				.orElseThrow();
 		assertEquals(1500L, newerPoint.totalRequests());
 		assertEquals(200L, newerPoint.blockedRequests());
+	}
+
+	@Test
+	void testCorrelationDeduplicatesStackedValvesAcrossSnapshotsAndRollups() {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant olderHour = now.minus(48, ChronoUnit.HOURS);
+		Instant recentHour = now.minus(1, ChronoUnit.HOURS);
+
+		jdbcTemplate.update(
+				"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, allowed_requests_per_slot, slot_length, number_of_slots, relevant_paths, dynamic_mitigation_enabled, last_updated_at) "
+						+ "VALUES (?, ?, ?, 5000, 120, 10, NULL, FALSE, ?)",
+				TEST_SERVER, "SUBNET-MONITORING", 1, java.sql.Timestamp.from(now));
+		jdbcTemplate.update(
+				"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, allowed_requests_per_slot, slot_length, number_of_slots, relevant_paths, dynamic_mitigation_enabled, last_updated_at) "
+						+ "VALUES (?, ?, ?, 50, 10, 6, NULL, FALSE, ?)",
+				TEST_SERVER, "RATE-LIMITER", 2, java.sql.Timestamp.from(now));
+		jdbcTemplate.update(
+				"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, allowed_requests_per_slot, slot_length, number_of_slots, relevant_paths, dynamic_mitigation_enabled, last_updated_at) "
+						+ "VALUES (?, ?, ?, 1000, 30, 6, NULL, TRUE, ?)",
+				TEST_SERVER, "MITIGATION-VALVE", 0, java.sql.Timestamp.from(now));
+
+		resourceRollupRepository.batchUpsert(List.of(
+				makeRollup(olderHour, 25.0, 70.0, 20.0, 60.0, 40, 600, 2_000L, 3_600_000L),
+				makeRollup(recentHour, 20.0, 50.0, 18.0, 55.0, 20, 600, 1_500L, 3_600_000L)
+		));
+
+		subnetRollupRepository.batchUpsert(List.of(
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, olderHour, olderHour.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "SUBNET-MONITORING", "198.51.100.0/24",
+						6000L, 6000L, 0L, 0L, 12, 1, 10, 500, 10,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						olderHour, 0L, 6000L, 0L, 6000L, 0L),
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, olderHour, olderHour.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "RATE-LIMITER", "198.51.100.0/24",
+						2500L, 0L, 2500L, 0L, 8, 1, 10, 300, 8,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						olderHour, 0L, 2500L, 0L, 2500L, 0L)
+		));
+
+		slotSnapshotRepository.batchUpsert(List.of(
+				new SlotSnapshot(null, TEST_SERVER, "SUBNET-MONITORING", 4001L,
+						recentHour, recentHour.plusSeconds(120), 6100L, 30, 0, 0, true, recentHour),
+				new SlotSnapshot(null, TEST_SERVER, "RATE-LIMITER", 4002L,
+						recentHour, recentHour.plusSeconds(10), 5700L, 20, 40, 0, true, recentHour),
+				new SlotSnapshot(null, TEST_SERVER, "MITIGATION-VALVE", 4003L,
+						recentHour, recentHour.plusSeconds(30), 60L, 5, 60, 0, true, recentHour)
+		));
+
+		ServerResourceCorrelationDto dto = serverResourceService.getCorrelation(
+				72, olderHour, now.plus(1, ChronoUnit.HOURS), List.of(TEST_SERVER), null, null);
+		assertEquals(12160L, dto.totalRequests());
+
+		ResourceCorrelationPoint olderPoint = dto.points().stream()
+				.filter(p -> p.bucketStart().equals(olderHour))
+				.findFirst()
+				.orElseThrow();
+		assertEquals(6000L, olderPoint.totalRequests());
+		assertEquals(2500L, olderPoint.blockedRequests());
+
+		ResourceCorrelationPoint recentPoint = dto.points().stream()
+				.filter(p -> p.bucketStart().equals(recentHour))
+				.findFirst()
+				.orElseThrow();
+		assertEquals(6160L, recentPoint.totalRequests());
 	}
 
 	private static ServerResourceRollup makeRollup(

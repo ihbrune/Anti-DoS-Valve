@@ -1,15 +1,24 @@
 package org.henbru.antidos.collector.storage;
 
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.TimeZone;
 import org.henbru.antidos.collector.model.ClientSubnetRollup;
 import org.henbru.antidos.collector.model.ClientType;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
@@ -24,12 +33,22 @@ import org.springframework.stereotype.Repository;
 @Repository
 public class SubnetRollupRepository {
 
+	private static final DateTimeFormatter SQLITE_UTC_TS_FORMATTER = new DateTimeFormatterBuilder()
+			.appendPattern("yyyy-MM-dd HH:mm:ss")
+			.optionalStart()
+			.appendFraction(ChronoField.NANO_OF_SECOND, 0, 9, true)
+			.optionalEnd()
+			.toFormatter(Locale.ROOT);
+
 	private final JdbcTemplate jdbcTemplate;
 	private final boolean isPostgres;
+	@NonNull
+	private final RowMapper<ClientSubnetRollup> rowMapper;
 
 	public SubnetRollupRepository(JdbcTemplate jdbcTemplate) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.isPostgres = checkIsPostgres(jdbcTemplate);
+		this.rowMapper = (rs, rowNum) -> mapRow(rs, this.isPostgres);
 	}
 
 	private static boolean checkIsPostgres(JdbcTemplate jdbcTemplate) {
@@ -45,8 +64,7 @@ public class SubnetRollupRepository {
 		return false;
 	}
 
-	@NonNull
-	private static final RowMapper<ClientSubnetRollup> ROW_MAPPER = (rs, rowNum) -> {
+	private static ClientSubnetRollup mapRow(ResultSet rs, boolean isPostgres) throws SQLException {
 		Long asn = rs.getObject("asn") != null ? rs.getLong("asn") : null;
 		String rawClientType = rs.getString("client_type");
 		ClientType clientType = rawClientType != null ? ClientType.valueOf(rawClientType) : ClientType.UNKNOWN;
@@ -114,14 +132,70 @@ public class SubnetRollupRepository {
 				rs.getString("as_org"),
 				rs.getString("country_code"),
 				clientType,
-				rs.getTimestamp("created_at").toInstant(),
+				parseCreatedAtInstant(rs, "created_at", isPostgres),
 				returningRequests,
 				returningTrackedRequests,
 				authenticatedRequests,
 				authenticatedTrackedRequests,
 				uaMismatchRequests
 		);
-	};
+	}
+
+	/**
+	 * Parses {@code created_at} as UTC, guarding against SQLite {@code CURRENT_TIMESTAMP}
+	 * strings ({@code yyyy-MM-dd HH:mm:ss}) otherwise interpreted in the JVM default timezone.
+	 */
+	private static Instant parseCreatedAtInstant(ResultSet rs, String column, boolean isPostgres) throws SQLException {
+		if (isPostgres) {
+			Timestamp ts = rs.getTimestamp(column);
+			return ts != null ? ts.toInstant() : Instant.EPOCH;
+		}
+		Object raw = rs.getObject(column);
+		if (raw == null) {
+			return Instant.EPOCH;
+		}
+		if (raw instanceof Number n) {
+			return Instant.ofEpochMilli(n.longValue());
+		}
+		if (raw instanceof Timestamp ts) {
+			return ts.toInstant();
+		}
+		String s = String.valueOf(raw).trim();
+		if (s.isEmpty()) {
+			return Instant.EPOCH;
+		}
+		if (isSignedInteger(s)) {
+			try {
+				return Instant.ofEpochMilli(Long.parseLong(s));
+			} catch (NumberFormatException ignored) {
+			}
+		}
+		if (s.indexOf('T') >= 0) {
+			try {
+				return Instant.parse(s);
+			} catch (Exception ignored) {
+			}
+		}
+		try {
+			return LocalDateTime.parse(s, SQLITE_UTC_TS_FORMATTER).toInstant(ZoneOffset.UTC);
+		} catch (Exception ignored) {
+		}
+		Timestamp ts = rs.getTimestamp(column, Calendar.getInstance(TimeZone.getTimeZone("UTC")));
+		return ts != null ? ts.toInstant() : Instant.EPOCH;
+	}
+
+	private static boolean isSignedInteger(String s) {
+		int start = (s.charAt(0) == '-') ? 1 : 0;
+		if (start >= s.length()) {
+			return false;
+		}
+		for (int i = start; i < s.length(); i++) {
+			if (!Character.isDigit(s.charAt(i))) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	public void batchUpsert(List<ClientSubnetRollup> rollups) {
 		if (rollups == null || rollups.isEmpty()) {
@@ -215,16 +289,38 @@ public class SubnetRollupRepository {
 			int limit,
 			int offset
 	) {
+		return findRollupsFiltered(servers, valves, from, to, subnetQuery, asn, asOrg, clientTypes, "RECENT", limit, offset);
+	}
+
+	public List<ClientSubnetRollup> findRollupsFiltered(
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			String subnetQuery,
+			Long asn,
+			String asOrg,
+			List<String> clientTypes,
+			String sortBy,
+			int limit,
+			int offset
+	) {
 		StringBuilder sql = new StringBuilder("SELECT * FROM client_subnet_rollups WHERE 1=1 ");
 		List<Object> params = new ArrayList<>();
 
 		appendFilterConditions(sql, params, servers, valves, from, to, subnetQuery, asn, asOrg, clientTypes);
 
-		sql.append(" ORDER BY bucket_start DESC, total_requests DESC LIMIT ? OFFSET ?");
+		String normalizedSort = sortBy != null ? sortBy.trim().toUpperCase(Locale.ROOT) : "RECENT";
+		String orderBy = switch (normalizedSort) {
+			case "REQUESTS" -> " ORDER BY total_requests DESC, bucket_start DESC";
+			case "BLOCKED" -> " ORDER BY blocked_requests DESC, total_requests DESC, bucket_start DESC";
+			default -> " ORDER BY bucket_start DESC, total_requests DESC";
+		};
+		sql.append(orderBy).append(" LIMIT ? OFFSET ?");
 		params.add(limit);
 		params.add(offset);
 
-		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), ROW_MAPPER, params.toArray());
+		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), rowMapper, params.toArray());
 	}
 
 	public List<ClientSubnetRollup> findRollupsFiltered(
@@ -238,7 +334,22 @@ public class SubnetRollupRepository {
 			int limit,
 			int offset
 	) {
-		return findRollupsFiltered(servers, valves, from, to, subnetQuery, asn, null, clientTypes, limit, offset);
+		return findRollupsFiltered(servers, valves, from, to, subnetQuery, asn, null, clientTypes, "RECENT", limit, offset);
+	}
+
+	public List<ClientSubnetRollup> findRollupsFiltered(
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			String subnetQuery,
+			Long asn,
+			List<String> clientTypes,
+			String sortBy,
+			int limit,
+			int offset
+	) {
+		return findRollupsFiltered(servers, valves, from, to, subnetQuery, asn, null, clientTypes, sortBy, limit, offset);
 	}
 
 	public long countRollupsFiltered(
@@ -739,7 +850,7 @@ public class SubnetRollupRepository {
 			params.add(Timestamp.from(from));
 		}
 		if (to != null) {
-			sql.append(" AND bucket_start <= ?");
+			sql.append(" AND bucket_start < ?");
 			params.add(Timestamp.from(to));
 		}
 		if (subnetQuery != null && !subnetQuery.trim().isEmpty()) {

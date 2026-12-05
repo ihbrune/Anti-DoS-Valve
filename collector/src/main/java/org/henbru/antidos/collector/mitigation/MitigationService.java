@@ -448,10 +448,17 @@ public class MitigationService {
 	 * Pure read-only lookup of active User-Agent rules without triggering housekeeping writes.
 	 */
 	public List<MitigationUaRule> peekActiveUaRules() {
+		return peekActiveUaRules(Instant.now());
+	}
+
+	/**
+	 * Pure read-only lookup of active User-Agent rules evaluated at the specified instant.
+	 */
+	public List<MitigationUaRule> peekActiveUaRules(Instant asOf) {
 		if (uaRuleRepository == null) {
 			return List.of();
 		}
-		return uaRuleRepository.findActiveRules(Instant.now());
+		return uaRuleRepository.findActiveRules(asOf != null ? asOf : Instant.now());
 	}
 
 	// =========================================================================
@@ -1867,7 +1874,14 @@ public class MitigationService {
 	 * Pure read-only lookup of active CIDR rules without triggering housekeeping writes.
 	 */
 	public List<MitigationRule> peekActiveRules() {
-		return ruleRepository.findActiveRules(Instant.now());
+		return peekActiveRules(Instant.now());
+	}
+
+	/**
+	 * Pure read-only lookup of active CIDR rules evaluated at the specified instant.
+	 */
+	public List<MitigationRule> peekActiveRules(Instant asOf) {
+		return ruleRepository.findActiveRules(asOf != null ? asOf : Instant.now());
 	}
 
 	// =========================================================================

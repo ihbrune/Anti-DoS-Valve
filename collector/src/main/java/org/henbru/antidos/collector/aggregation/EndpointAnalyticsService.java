@@ -90,8 +90,25 @@ public class EndpointAnalyticsService {
 			int lookbackHours,
 			boolean excludeInternal,
 			boolean excludeAutomated,
-			String statusFilter
+			String statusFilter,
+			int excludedAutomatedEndpoints,
+			long excludedAutomatedRequests
 	) {
+		public EndpointAnalyticsDashboard(
+				List<EndpointHotspotDto> endpoints,
+				long totalSampledRequests,
+				long totalInternalRequests,
+				long totalBlockedRequests,
+				int distinctTargetEndpoints,
+				int lookbackHours,
+				boolean excludeInternal,
+				boolean excludeAutomated,
+				String statusFilter
+		) {
+			this(endpoints, totalSampledRequests, totalInternalRequests, totalBlockedRequests,
+					distinctTargetEndpoints, lookbackHours, excludeInternal, excludeAutomated, statusFilter, 0, 0L);
+		}
+
 		public double overallInternalPct() {
 			return totalSampledRequests > 0 ? Math.round((totalInternalRequests * 1000.0) / totalSampledRequests) / 10.0 : 0.0;
 		}
@@ -232,14 +249,15 @@ public class EndpointAnalyticsService {
 		String effStatus = (statusFilter != null && !statusFilter.isBlank()) ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
 
 		List<EndpointRollupRepository.EndpointSummary> rawSummaries;
+		int fetchLimit = excludeAutomated ? Math.max(limit * 4, 100) : limit * 2;
 		if (safeHours <= 24 && isWindowCoveredByClientEvents(fromTime)) {
 			// Query live from client_events when full window is retained there
-			rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
+			rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
 		} else {
 			// Query from endpoint_rollups for longer or historical windows
-			rawSummaries = endpointRollupRepository.findTopEndpoints(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
+			rawSummaries = endpointRollupRepository.findTopEndpoints(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
 			if (rawSummaries.isEmpty() && safeHours <= 24 && clientEventsOverlapWindow(fromTime, now)) {
-				rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
+				rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
 			}
 		}
 
@@ -247,10 +265,20 @@ public class EndpointAnalyticsService {
 		long sumTotal = 0L;
 		long sumInternal = 0L;
 		long sumBlocked = 0L;
+		int excludedAutoCount = 0;
+		long excludedAutoRequests = 0L;
 
 		for (EndpointRollupRepository.EndpointSummary s : rawSummaries) {
 			boolean isAutomated = isAutomatedServicePath(s.cleanEndpoint()) || s.internalRatioPct() >= getInternalThresholdPercent();
 			if (excludeAutomated && isAutomated) {
+				excludedAutoCount++;
+				excludedAutoRequests += s.totalRequests();
+				continue;
+			}
+			if (dtoList.size() >= limit) {
+				if (!excludeAutomated) {
+					break;
+				}
 				continue;
 			}
 			dtoList.add(new EndpointHotspotDto(
@@ -273,10 +301,6 @@ public class EndpointAnalyticsService {
 			sumTotal += s.totalRequests();
 			sumInternal += s.internalRequests();
 			sumBlocked += s.blockedRequests();
-
-			if (dtoList.size() >= limit) {
-				break;
-			}
 		}
 
 		return new EndpointAnalyticsDashboard(
@@ -288,7 +312,9 @@ public class EndpointAnalyticsService {
 				safeHours,
 				excludeInternal,
 				excludeAutomated,
-				effStatus
+				effStatus,
+				excludedAutoCount,
+				excludedAutoRequests
 		);
 	}
 

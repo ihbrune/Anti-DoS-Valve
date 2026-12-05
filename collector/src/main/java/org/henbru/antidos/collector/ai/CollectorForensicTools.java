@@ -74,8 +74,10 @@ public class CollectorForensicTools {
 
 	private static final List<String> CLIENT_TYPES = List.of(
 			"DATACENTER", "RESIDENTIAL", "MOBILE", "SEARCH_ENGINE",
-			"AI_CRAWLER", "PRIVACY_RELAY", "TOR_EXIT_NODE", "PRIVATE_NETWORK"
+			"AI_CRAWLER", "PRIVACY_RELAY", "TOR_EXIT_NODE", "PRIVATE_NETWORK",
+			"INTERNAL_NETWORK", "UNKNOWN"
 	);
+	private static final List<String> ROLLUP_SORT_BY = List.of("REQUESTS", "BLOCKED", "RECENT");
 	private static final List<String> DETAIL_LEVELS = List.of("summary", "full");
 	private static final List<String> SUBNET_PATTERNS = List.of(
 			"ALL", "HIGH_SURGE", "DORMANT_BREAKOUT", "RECENT_BLOCKS", "CONSISTENT"
@@ -259,6 +261,7 @@ public class CollectorForensicTools {
 						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
 						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
 						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list."),
+						"sortBy", enumProp(ROLLUP_SORT_BY, "REQUESTS", "Sort order across the window: 'REQUESTS' (highest volume first, default), 'BLOCKED' (most blocked first), or 'RECENT' (newest bucket first)."),
 						"limit", boundedIntProp(1, 200, 50, "Maximum rows to return (default: 50, max: 200)."),
 						"offset", boundedIntProp(0, 100_000, 0, "Pagination offset (default: 0).")
 				), List.of()),
@@ -295,7 +298,7 @@ public class CollectorForensicTools {
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"excludeInternal", boolProp("Exclude internal network traffic."),
-						"excludeAutomated", boolProp("Exclude configured automated health/sync prefixes."),
+						"excludeAutomated", boolProp("Exclude automated health/sync prefixes and endpoints with >=90% internal traffic (default: false in forensic MCP; each returned endpoint carries isAutomatedService=true/false)."),
 						"status", enumProp(EVENT_STATUSES, "ALL", "Event status filter (default: ALL)."),
 						"endpointDrilldown", strProp("Optional specific endpoint path (e.g. /portal/course/catalog) to inspect top originating subnets and User-Agents."),
 						"method", enumProp(HTTP_METHODS, "GET", "HTTP method for endpointDrilldown (default: GET)."),
@@ -557,11 +560,12 @@ public class CollectorForensicTools {
 							&& (valves == null || valves.contains(v.valveName())))
 					.toList();
 		}
+		Instant mitigationAsOf = resolveMitigationReferenceTime(horizon, asString(args.get("referenceTime")));
 		List<MitigationRule> activeCidrRules = mitigationService != null
-				? mitigationService.peekActiveRules()
+				? mitigationService.peekActiveRules(mitigationAsOf)
 				: List.of();
 		List<MitigationUaRule> activeUaRules = mitigationService != null
-				? mitigationService.peekActiveUaRules()
+				? mitigationService.peekActiveUaRules(mitigationAsOf)
 				: List.of();
 
 		int onlineEndpoints = (int) heartbeats.stream().filter(EndpointHeartbeat::online).count();
@@ -637,11 +641,26 @@ public class CollectorForensicTools {
 		out.put("fleetEndpoints", fleetMap);
 		out.put("monitoredValvesCount", monitoredValves.size());
 		out.put("monitoredValves", valveView);
-		out.put("activeMitigationsSummary", Map.of(
-				"activeCidrRulesCount", activeCidrRules.size(),
-				"activeUaRulesCount", activeUaRules.size()
-		));
+		Map<String, Object> activeMitigationsSummary = new LinkedHashMap<>();
+		activeMitigationsSummary.put("activeCidrRulesCount", activeCidrRules.size());
+		activeMitigationsSummary.put("activeUaRulesCount", activeUaRules.size());
+		if (horizon.historicalSnapshot() || args.get("referenceTime") != null) {
+			activeMitigationsSummary.put("evaluatedAt", mitigationAsOf);
+		}
+		out.put("activeMitigationsSummary", activeMitigationsSummary);
 		return out;
+	}
+
+	private static Instant resolveMitigationReferenceTime(DatasetHorizon horizon, String explicitRefRaw) {
+		if (explicitRefRaw != null) {
+			return parseInstantFlexible(explicitRefRaw);
+		}
+		if (horizon != null && horizon.historicalSnapshot()) {
+			return horizon.latestEventSlotTime() != null
+					? horizon.latestEventSlotTime()
+					: horizon.recommendedReferenceTime();
+		}
+		return Instant.now();
 	}
 
 	private Object executeAdvisor(Map<String, Object> args) {
@@ -742,17 +761,24 @@ public class CollectorForensicTools {
 		String subnetQuery = asString(args.get("subnetQuery"));
 		Long asn = asLong(args.get("asn"));
 		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
+		String rawSortBy = asStringOrDefault(args.get("sortBy"), "REQUESTS");
+		String sortBy = rawSortBy.toUpperCase(Locale.ROOT);
+		if (!ROLLUP_SORT_BY.contains(sortBy)) {
+			throw new IllegalArgumentException(
+					"Invalid value '" + rawSortBy + "' for 'sortBy'. Allowed values: " + String.join(", ", ROLLUP_SORT_BY));
+		}
 		int limit = boundedInt(args.get("limit"), 50, 1, 200);
 		int offset = boundedInt(args.get("offset"), 0, 0, 100_000);
 
 		List<ClientSubnetRollup> rollups = subnetRollupRepository.findRollupsFiltered(
-				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes, limit, offset);
+				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes, sortBy, limit, offset);
 		long totalCount = subnetRollupRepository.countRollupsFiltered(
 				servers, valves, win.from(), win.to(), subnetQuery, asn, clientTypes);
 		boolean hasMore = (long) offset + rollups.size() < totalCount;
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("analysisWindow", win);
+		out.put("sortBy", sortBy);
 		out.put("totalCount", totalCount);
 		out.put("returnedCount", rollups.size());
 		out.put("limit", limit);
@@ -1186,9 +1212,7 @@ public class CollectorForensicTools {
 			return out;
 		}
 
-		boolean effExcludeAutomated = args.get("excludeAutomated") != null
-				? asBoolean(args.get("excludeAutomated"), true)
-				: properties.getEndpointAnalytics().isDefaultExcludeAutomated();
+		boolean effExcludeAutomated = asBoolean(args.get("excludeAutomated"), false);
 		boolean effExcludeInternal = args.get("excludeInternal") != null
 				? asBoolean(args.get("excludeInternal"), false)
 				: properties.getEndpointAnalytics().isDefaultExcludeInternal();
@@ -1205,6 +1229,11 @@ public class CollectorForensicTools {
 				"Endpoint hotspots (%dh, status=%s): %d endpoints returned.",
 				win.hours(), status, endpointCount));
 		out.put("analysisWindow", win);
+		if (effExcludeAutomated && dashboard.excludedAutomatedEndpoints() > 0) {
+			out.put("note", "Note: excludeAutomated=true hid " + dashboard.excludedAutomatedEndpoints()
+					+ " automated/>=90%-internal endpoints (" + dashboard.excludedAutomatedRequests()
+					+ " requests). Pass excludeAutomated=false to inspect internal feed or sync hotspots.");
+		}
 		out.put("dashboard", dashboard);
 		return out;
 	}
@@ -1233,12 +1262,16 @@ public class CollectorForensicTools {
 				|| win.from().isBefore(earliestEvent.minus(5, ChronoUnit.MINUTES));
 
 		List<Map<String, Object>> historicalRollups = List.of();
+		long[] nonSuspHistoricalSummary = null;
 		if (dto.totalSampledRequests() == 0 && windowPrecedesRawRetention) {
 			historicalRollups = queryHistoricalUserAgentRollups(win.from(), win.to(), suspiciousOnly, limit);
+			if (suspiciousOnly) {
+				nonSuspHistoricalSummary = queryHistoricalNonSuspiciousUaSummary(win.from(), win.to());
+			}
 		}
 
 		Map<String, Object> out = new LinkedHashMap<>();
-		if (!historicalRollups.isEmpty()) {
+		if (!historicalRollups.isEmpty() || (suspiciousOnly && nonSuspHistoricalSummary != null && nonSuspHistoricalSummary[1] > 0)) {
 			long rollupReqTotal = 0L;
 			for (Map<String, Object> row : historicalRollups) {
 				Object reqObj = row.get("totalRequests");
@@ -1253,6 +1286,22 @@ public class CollectorForensicTools {
 					+ (earliestEvent != null ? earliestEvent : "N/A")
 					+ ", so fleet-wide hourly User-Agent rollups from user_agent_hourly_rollups were returned instead."
 					+ scopeNote;
+			if (suspiciousOnly && nonSuspHistoricalSummary != null && nonSuspHistoricalSummary[1] > 0) {
+				out.put("excludedNonSuspiciousSummary", Map.of(
+						"distinctUserAgents", nonSuspHistoricalSummary[0],
+						"totalRequests", nonSuspHistoricalSummary[1],
+						"blockedRequests", nonSuspHistoricalSummary[2]
+				));
+				if (historicalRollups.isEmpty()) {
+					msg += " Traffic in this window came from non-suspicious/internal User-Agents ("
+							+ nonSuspHistoricalSummary[1] + " requests, " + nonSuspHistoricalSummary[2]
+							+ " blocked); pass suspiciousOnly=false to inspect them.";
+				} else {
+					msg += " suspiciousOnly=true additionally hid non-suspicious/internal User-Agents ("
+							+ nonSuspHistoricalSummary[1] + " requests, " + nonSuspHistoricalSummary[2]
+							+ " blocked); pass suspiciousOnly=false to inspect them.";
+				}
+			}
 			out.put("summary", String.format(Locale.ROOT,
 					"User-Agent historical rollups (%dh): %d distinct UAs (%d requests across returned items).",
 					win.hours(), historicalRollups.size(), rollupReqTotal));
@@ -1276,6 +1325,32 @@ public class CollectorForensicTools {
 			confidenceMessage = "Outside Raw Event Retention: Requested window (" + win.from() + " .. " + win.to()
 					+ ") precedes the earliest retained client_events record (" + earliestEvent
 					+ "), and no matching user_agent_hourly_rollups rows were found.";
+		} else if (suspiciousOnly && dto.userAgents() != null) {
+			int excludedUas = 0;
+			long excludedReqs = 0L;
+			long excludedBlockedEvents = 0L;
+			for (UserAgentItemSummary item : dto.userAgents()) {
+				if (!item.isSuspicious()) {
+					excludedUas++;
+					excludedReqs += item.totalRequests();
+					excludedBlockedEvents += item.blockedCount();
+				}
+			}
+			if (excludedUas > 0) {
+				out.put("excludedNonSuspiciousSummary", Map.of(
+						"distinctUserAgents", excludedUas,
+						"totalRequests", excludedReqs,
+						"blockedEvents", excludedBlockedEvents
+				));
+				if (excludedBlockedEvents > 0) {
+					String extra = "suspiciousOnly=true hid non-suspicious/internal User-Agents ("
+							+ excludedBlockedEvents + " blocked events, " + excludedReqs
+							+ " requests); pass suspiciousOnly=false to inspect internal or whitelisted clients.";
+					confidenceMessage = (confidenceMessage == null || confidenceMessage.isBlank())
+							? extra
+							: confidenceMessage + " " + extra;
+				}
+			}
 		}
 
 		out.put("summary", String.format(
@@ -1312,7 +1387,7 @@ public class CollectorForensicTools {
 				    COALESCE(MAX(r.distinct_asns), 0) AS max_distinct_asns
 				FROM user_agent_hourly_rollups r
 				JOIN dim_user_agent d ON d.id = r.ua_id
-				WHERE r.bucket_start >= ? AND r.bucket_start <= ?
+				WHERE r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 		if (suspiciousOnly) {
 			sql.append(" AND (d.manual_override = 'ALWAYS_BLOCK' OR d.auto_verdict LIKE 'SUSPICIOUS%' OR r.evaluated_verdict LIKE 'SUSPICIOUS%') ");
@@ -1340,6 +1415,30 @@ public class CollectorForensicTools {
 			}, Timestamp.from(from), Timestamp.from(to), limit);
 		} catch (Exception ignored) {
 			return List.of();
+		}
+	}
+
+	private long[] queryHistoricalNonSuspiciousUaSummary(Instant from, Instant to) {
+		String sql = """
+				SELECT
+				    COUNT(DISTINCT d.id) AS distinct_uas,
+				    COALESCE(SUM(r.total_requests), 0) AS total_requests,
+				    COALESCE(SUM(r.blocked_requests), 0) AS blocked_requests
+				FROM user_agent_hourly_rollups r
+				JOIN dim_user_agent d ON d.id = r.ua_id
+				WHERE r.bucket_start >= ? AND r.bucket_start < ?
+				  AND NOT (COALESCE(d.manual_override, '') = 'ALWAYS_BLOCK'
+				           OR COALESCE(d.auto_verdict, '') LIKE 'SUSPICIOUS%'
+				           OR COALESCE(r.evaluated_verdict, '') LIKE 'SUSPICIOUS%')
+				""";
+		try {
+			return jdbcTemplate.queryForObject(sql, (rs, rowNum) -> new long[] {
+					rs.getLong("distinct_uas"),
+					rs.getLong("total_requests"),
+					rs.getLong("blocked_requests")
+			}, Timestamp.from(from), Timestamp.from(to));
+		} catch (Exception ignored) {
+			return null;
 		}
 	}
 
@@ -1426,8 +1525,9 @@ public class CollectorForensicTools {
 		if (ua != null) {
 			out.put("userAgentPreflight", mitigationService.evaluateUaPreflight(ua));
 		}
-		List<MitigationRule> activeCidrs = mitigationService.peekActiveRules();
-		List<MitigationUaRule> activeUas = mitigationService.peekActiveUaRules();
+		Instant mitigationAsOf = resolveMitigationReferenceTime(knowledgeProvider.resolveDatasetHorizon(), null);
+		List<MitigationRule> activeCidrs = mitigationService.peekActiveRules(mitigationAsOf);
+		List<MitigationUaRule> activeUas = mitigationService.peekActiveUaRules(mitigationAsOf);
 		out.put("activeCidrRulesCount", activeCidrs.size());
 		out.put("activeCidrRules", capList(activeCidrs, 50));
 		out.put("activeUaRulesCount", activeUas.size());
@@ -1550,7 +1650,7 @@ public class CollectorForensicTools {
 		Timestamp recentToTs = Timestamp.from(recentWin.to());
 		Timestamp baseFromTs = Timestamp.from(baselineFrom);
 
-		WindowSummary recentTotals = queryWindowRollupSummary(recentFromTs, recentToTs, true, servers, valves);
+		WindowSummary recentTotals = queryWindowRollupSummary(recentFromTs, recentToTs, false, servers, valves);
 		WindowSummary baseTotals = queryWindowRollupSummary(baseFromTs, recentFromTs, false, servers, valves);
 
 		double recentReqPerHour = round1(recentTotals.totalRequests / (double) recentHours);
@@ -1559,7 +1659,7 @@ public class CollectorForensicTools {
 		double baseBlkPerHour = round1(baseTotals.blockedRequests / (double) baselineHours);
 		Double overallSurge = baseReqPerHour > 0 ? round1(recentReqPerHour / baseReqPerHour) : null;
 
-		Map<Long, AsnBucket> recentAsns = queryAsnBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<Long, AsnBucket> recentAsns = queryAsnBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<Long, AsnBucket> baseAsns = queryAsnBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingAsns = buildWindowMovers(
 				recentAsns, baseAsns, recentHours, baselineHours, limit,
@@ -1580,7 +1680,7 @@ public class CollectorForensicTools {
 					return m;
 				});
 
-		Map<String, SubnetBucket> recentSubnets = querySubnetBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<String, SubnetBucket> recentSubnets = querySubnetBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<String, SubnetBucket> baseSubnets = querySubnetBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingSubnets = buildWindowMovers(
 				recentSubnets, baseSubnets, recentHours, baselineHours, limit,
@@ -1602,7 +1702,7 @@ public class CollectorForensicTools {
 					return m;
 				});
 
-		Map<String, EndpointBucket> recentEndpoints = queryEndpointBuckets(recentFromTs, recentToTs, true, servers, valves);
+		Map<String, EndpointBucket> recentEndpoints = queryEndpointBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<String, EndpointBucket> baseEndpoints = queryEndpointBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingEndpoints = buildWindowMovers(
 				recentEndpoints, baseEndpoints, recentHours, baselineHours, limit,
