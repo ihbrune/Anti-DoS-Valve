@@ -4,8 +4,12 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -71,46 +75,52 @@ public class AdvisorService {
 		Instant anchor = referenceTime != null ? referenceTime : Instant.now();
 		Instant cutoff = anchor.minus(safeHours, ChronoUnit.HOURS);
 		Timestamp cutoffTs = Timestamp.from(cutoff);
+		Timestamp anchorTs = Timestamp.from(anchor);
 
 		List<AdvisorFinding> findings = new ArrayList<>();
 		Set<String> recommendedSubnets = new LinkedHashSet<>();
 
 		try {
 			// 1. Evaluate Authenticated User Collateral Blocks (Critical False Positives)
-			evaluateBlockedAuthenticatedUsers(cutoffTs, servers, valves, findings);
+			evaluateBlockedAuthenticatedUsers(cutoffTs, anchorTs, servers, valves, findings);
 
 			// 2. Evaluate Search Engine Collateral Blocks (Googlebot, Bingbot, Applebot)
-			evaluateSearchEngineCollateral(cutoffTs, servers, valves, findings, recommendedSubnets);
+			evaluateSearchEngineCollateral(cutoffTs, anchorTs, servers, valves, findings, recommendedSubnets);
 
 			// 3. Evaluate Internal / Private Infrastructure Blocks (RFC 1918)
-			evaluateInternalInfrastructure(cutoffTs, servers, valves, findings, recommendedSubnets);
+			evaluateInternalInfrastructure(cutoffTs, anchorTs, servers, valves, findings, recommendedSubnets);
 
 			// 4. Evaluate High-Returning Residential / NAT Clusters (Potential False Positives)
-			evaluateResidentialNatRisks(cutoffTs, servers, valves, findings);
+			evaluateResidentialNatRisks(cutoffTs, anchorTs, servers, valves, findings);
 
 			// 5. Evaluate Massive Datacenter Scraping Waves (Offloading Candidates)
-			evaluateDatacenterScraping(cutoffTs, servers, valves, findings);
+			evaluateDatacenterScraping(cutoffTs, anchorTs, servers, valves, findings);
 
 			// 6. Evaluate Horizontal Stealth Carpet Attacks (Unblocked Distributed Waves)
-			evaluateStealthCarpetAttacks(cutoffTs, servers, valves, findings);
+			evaluateStealthCarpetAttacks(cutoffTs, anchorTs, servers, valves, findings);
 
 			// 7. Evaluate Chameleon User-Agent Rotating Scrapers / Bots
-			evaluateChameleonScrapers(cutoffTs, servers, valves, findings);
+			evaluateChameleonScrapers(cutoffTs, anchorTs, servers, valves, findings);
 
 			// 8. Evaluate Missing Forensic Active Sampling Configuration
 			evaluateMissingActiveSampling(servers, valves, findings);
 
 			// 9. Evaluate Unmitigated Server Resource Pressure (CPU / Threads / GC vs Low Block Rate)
-			evaluateUnmitigatedResourcePressure(cutoffTs, Timestamp.from(anchor), servers, findings);
+			evaluateUnmitigatedResourcePressure(cutoffTs, anchorTs, servers, findings);
 		} catch (Exception e) {
 			log.error("Error evaluating advisor diagnostics: {}", e.getMessage(), e);
 		}
 
-		// Sort findings by severity: CRITICAL first, then WARNING, then INFO, then by blockedRequests DESC, then totalRequests DESC
+		// Sort findings by severity: CRITICAL first, prioritizing server-wide resource saturation within equal severity
 		findings.sort((a, b) -> {
 			int sevComp = a.severity().compareTo(b.severity());
 			if (sevComp != 0) {
 				return sevComp;
+			}
+			boolean aRes = a.category() == AdvisorCategory.RESOURCE_PRESSURE;
+			boolean bRes = b.category() == AdvisorCategory.RESOURCE_PRESSURE;
+			if (aRes != bRes) {
+				return aRes ? -1 : 1;
 			}
 			int blkComp = Long.compare(b.blockedRequests(), a.blockedRequests());
 			if (blkComp != 0) {
@@ -148,6 +158,7 @@ public class AdvisorService {
 
 	private void evaluateBlockedAuthenticatedUsers(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings) {
@@ -167,11 +178,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.authenticated_requests > 0
 				  AND r.blocked_requests > 0
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.subnet_group, r.as_org, r.country_code, r.client_type")).append(" ORDER BY blocked_req DESC LIMIT 10");
 
@@ -235,6 +247,7 @@ public class AdvisorService {
 
 	private void evaluateSearchEngineCollateral(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings,
@@ -253,11 +266,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type = 'SEARCH_ENGINE'
 				  AND r.blocked_requests > 0
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.subnet_group, r.as_org, r.client_type")).append(" ORDER BY blocked_req DESC LIMIT 20");
 
@@ -327,6 +341,7 @@ public class AdvisorService {
 
 	private void evaluateInternalInfrastructure(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings,
@@ -345,11 +360,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type = 'PRIVATE_NETWORK'
 				  AND r.blocked_requests > 0
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.subnet_group, r.as_org, r.client_type")).append(" ORDER BY blocked_req DESC LIMIT 20");
 
@@ -419,6 +435,7 @@ public class AdvisorService {
 
 	private void evaluateResidentialNatRisks(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings) {
@@ -439,11 +456,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type IN ('RESIDENTIAL', 'PRIVACY_RELAY', 'UNKNOWN')
 				  AND r.blocked_requests >= 50
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.subnet_group, r.as_org, r.country_code, r.client_type"))
 				.append(" HAVING ret_pct >= 75.0 ORDER BY blocked_req DESC LIMIT 10");
@@ -515,6 +533,7 @@ public class AdvisorService {
 
 	private void evaluateDatacenterScraping(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings) {
@@ -531,11 +550,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type = 'DATACENTER'
 				  AND r.blocked_requests >= 5000
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.asn, r.as_org")).append(" ORDER BY blocked_req DESC LIMIT 5");
 
@@ -595,6 +615,7 @@ public class AdvisorService {
 
 	private void evaluateStealthCarpetAttacks(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings) {
@@ -616,11 +637,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type NOT IN ('SEARCH_ENGINE', 'PRIVATE_NETWORK', 'INTERNAL_NETWORK')
 				  AND r.asn IS NOT NULL AND r.asn > 0
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.asn, r.as_org, r.country_code"))
 				.append(" HAVING SUM(r.total_requests) >= 5000 ")
@@ -702,6 +724,7 @@ public class AdvisorService {
 
 	private void evaluateChameleonScrapers(
 			Timestamp cutoff,
+			Timestamp anchor,
 			List<String> servers,
 			List<String> valves,
 			List<AdvisorFinding> findings) {
@@ -724,11 +747,12 @@ public class AdvisorService {
 				FROM client_subnet_rollups r
 				WHERE r.client_type NOT IN ('SEARCH_ENGINE', 'PRIVATE_NETWORK', 'INTERNAL_NETWORK')
 				  AND r.distinct_user_agents >= 5
-				  AND r.bucket_start >= ?
+				  AND r.bucket_start >= ? AND r.bucket_start < ?
 				""");
 
 		List<Object> params = new ArrayList<>();
 		params.add(cutoff);
+		params.add(anchor);
 		appendFilterClauses(sql, params, servers, valves);
 		sql.append(" GROUP BY ").append(buildServerValveGroupBy("r.subnet_group, r.as_org, r.country_code, r.client_type"))
 				.append(" HAVING SUM(r.total_requests) >= 300 ")
@@ -921,6 +945,18 @@ public class AdvisorService {
 		}
 	}
 
+	private static final class ResourcePressureAcc {
+		int strainedBuckets;
+		double peakAvgCpu;
+		double peakMaxCpu;
+		double peakThreadPct;
+		int peakBusyThreads;
+		int maxThreads;
+		double peakGcPct;
+		Instant peakBucketStart;
+		double bestScore = -1.0;
+	}
+
 	private void evaluateUnmitigatedResourcePressure(
 			Timestamp cutoffTs,
 			Timestamp anchorTs,
@@ -931,18 +967,16 @@ public class AdvisorService {
 			StringBuilder sql = new StringBuilder("""
 					SELECT
 					    server_id,
-					    COUNT(*) AS total_buckets,
-					    SUM(CASE WHEN max_process_cpu_pct >= 80.0
-					              OR (last_max_threads > 0 AND (max_busy_threads * 100.0 / last_max_threads) >= 80.0)
-					              OR (gc_elapsed_ms > 0 AND (gc_time_delta_ms * 100.0 / gc_elapsed_ms) >= 10.0)
-					         THEN 1 ELSE 0 END) AS strained_buckets,
-					    MAX(max_process_cpu_pct) AS peak_cpu_pct,
-					    MAX(CASE WHEN last_max_threads > 0 THEN (max_busy_threads * 100.0 / last_max_threads) ELSE NULL END) AS peak_thread_pct,
-					    MAX(max_busy_threads) AS peak_busy_threads,
-					    MAX(last_max_threads) AS max_threads,
-					    MAX(CASE WHEN gc_elapsed_ms > 0 THEN (gc_time_delta_ms * 100.0 / gc_elapsed_ms) ELSE NULL END) AS peak_gc_pct
+					    bucket_start,
+					    cpu_samples,
+					    sum_process_cpu_pct,
+					    max_process_cpu_pct,
+					    max_busy_threads,
+					    last_max_threads,
+					    gc_time_delta_ms,
+					    gc_elapsed_ms
 					FROM server_resource_rollups
-					WHERE bucket_start >= ? AND bucket_start <= ?
+					WHERE bucket_start >= ? AND bucket_start < ?
 					""");
 			List<Object> params = new ArrayList<>();
 			params.add(cutoffTs);
@@ -956,52 +990,99 @@ public class AdvisorService {
 				}
 				sql.append(")");
 			}
-			sql.append(" GROUP BY server_id HAVING strained_buckets >= 2");
+			sql.append(" ORDER BY bucket_start ASC");
 
+			Map<String, ResourcePressureAcc> accByServer = new LinkedHashMap<>();
 			jdbcTemplate.query(sql.toString(), rs -> {
 				String serverId = rs.getString("server_id");
-				int strainedBuckets = rs.getInt("strained_buckets");
-				double peakCpu = rs.getDouble("peak_cpu_pct");
-				double peakThreadPct = rs.getDouble("peak_thread_pct");
-				int peakBusyThreads = rs.getInt("peak_busy_threads");
-				int maxThreads = rs.getInt("max_threads");
-				double peakGcPct = rs.getDouble("peak_gc_pct");
-
-				Long totalReqsObj = jdbcTemplate.queryForObject(
-						"SELECT COALESCE(SUM(total_requests), 0) FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time <= ?",
-						Long.class, serverId, cutoffTs, anchorTs);
-				long totalReqs = totalReqsObj != null ? totalReqsObj : 0L;
-
-				Long blockedEvObj = jdbcTemplate.queryForObject(
-						"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE server_id = ? AND status = 'BLOCKED' AND slot_time >= ? AND slot_time <= ?",
-						Long.class, serverId, cutoffTs, anchorTs);
-				long blockedReqs = blockedEvObj != null ? blockedEvObj : 0L;
-				if (blockedReqs == 0L) {
-					Long blockedSlotObj = jdbcTemplate.queryForObject(
-							"SELECT COALESCE(SUM(blocked_counters), 0) FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time <= ?",
-							Long.class, serverId, cutoffTs, anchorTs);
-					blockedReqs = blockedSlotObj != null ? blockedSlotObj : 0L;
-				}
-
-				double blockRatioPct = totalReqs > 0 ? Math.round(((double) blockedReqs / totalReqs) * 1000.0) / 10.0 : 0.0;
-				if (blockRatioPct >= 5.0) {
+				if (serverId == null) {
 					return;
 				}
+				ResourcePressureAcc acc = accByServer.computeIfAbsent(serverId, k -> new ResourcePressureAcc());
+				int cpuSamples = rs.getInt("cpu_samples");
+				double sumCpu = rs.getDouble("sum_process_cpu_pct");
+				double avgCpu = cpuSamples > 0 ? (sumCpu / cpuSamples) : 0.0;
+				double maxCpu = rs.getObject("max_process_cpu_pct") != null ? rs.getDouble("max_process_cpu_pct") : 0.0;
+				int busyThreads = rs.getInt("max_busy_threads");
+				int maxThreads = rs.getInt("last_max_threads");
+				double threadPct = maxThreads > 0 ? (busyThreads * 100.0 / maxThreads) : 0.0;
+				long gcDelta = rs.getLong("gc_time_delta_ms");
+				long gcElapsed = rs.getLong("gc_elapsed_ms");
+				double gcPct = gcElapsed > 0 ? (gcDelta * 100.0 / gcElapsed) : 0.0;
 
-				AdvisorSeverity severity = (peakThreadPct >= 95.0 || peakGcPct >= 20.0 || peakCpu >= 95.0)
+				if (avgCpu >= 70.0 || threadPct >= 80.0 || gcPct >= 10.0) {
+					acc.strainedBuckets++;
+				}
+				acc.peakAvgCpu = Math.max(acc.peakAvgCpu, avgCpu);
+				acc.peakMaxCpu = Math.max(acc.peakMaxCpu, maxCpu);
+				acc.peakThreadPct = Math.max(acc.peakThreadPct, threadPct);
+				acc.peakBusyThreads = Math.max(acc.peakBusyThreads, busyThreads);
+				acc.maxThreads = Math.max(acc.maxThreads, maxThreads);
+				acc.peakGcPct = Math.max(acc.peakGcPct, gcPct);
+
+				double score = threadPct * 2.0 + gcPct * 3.0 + avgCpu;
+				if (acc.peakBucketStart == null || score > acc.bestScore) {
+					acc.bestScore = score;
+					Timestamp bTs = rs.getTimestamp("bucket_start");
+					if (bTs != null) {
+						acc.peakBucketStart = bTs.toInstant();
+					}
+				}
+			}, params.toArray());
+
+			Set<String> pureMitigationKeys = loadPureMitigationValveKeys(servers);
+
+			for (Map.Entry<String, ResourcePressureAcc> entry : accByServer.entrySet()) {
+				String serverId = entry.getKey();
+				ResourcePressureAcc acc = entry.getValue();
+				if (acc.strainedBuckets < 2) {
+					continue;
+				}
+
+				long[] trafficTotals = resolveServerTrafficTotals(serverId, cutoffTs, anchorTs, pureMitigationKeys);
+				long totalReqs = trafficTotals[0];
+				long blockedReqs = trafficTotals[1];
+
+				double blockRatioPct = totalReqs > 0
+						? Math.round((Math.min(blockedReqs, totalReqs) * 1000.0) / totalReqs) / 10.0
+						: 0.0;
+				boolean severeSaturation = acc.peakThreadPct >= 85.0 || acc.peakGcPct >= 20.0 || acc.peakAvgCpu >= 85.0;
+				if (blockRatioPct >= 5.0 && !severeSaturation) {
+					continue;
+				}
+
+				AdvisorSeverity severity = (acc.peakThreadPct >= 95.0 || acc.peakGcPct >= 20.0 || acc.peakAvgCpu >= 85.0)
 						? AdvisorSeverity.CRITICAL : AdvisorSeverity.WARNING;
 
+				String peakAt = acc.peakBucketStart != null ? acc.peakBucketStart.toString() : "N/A";
 				String id = "resource-pressure-" + sanitizeId(serverId);
-				String title = String.format(java.util.Locale.US,
-						"Unmitigated Resource Pressure on '%s' (%d strained buckets, %.1f%% blocked)",
-						serverId, strainedBuckets, blockRatioPct);
-
-				String explanation = String.format(java.util.Locale.US,
-						"Node '%s' experienced %d time buckets of high JVM/Tomcat pressure (Peak CPU: %.1f%%, Peak Busy Threads: %d/%d [%.1f%%], Peak GC Overhead: %.1f%%) " +
-						"while only %.1f%% of requests were rate-limit blocked (%d of %d requests). " +
-						"This pattern typically indicates expensive application endpoints (such as search or catalog queries) or low-frequency distributed scraping operating below current Valve thresholds.",
-						serverId, strainedBuckets, peakCpu, peakBusyThreads, maxThreads, peakThreadPct, peakGcPct,
-						blockRatioPct, blockedReqs, totalReqs);
+				String title;
+				String explanation;
+				if (blockRatioPct < 5.0) {
+					title = String.format(Locale.US,
+							"Unmitigated Resource Pressure on '%s' (%d strained buckets, peak at %s, %.1f%% blocked)",
+							serverId, acc.strainedBuckets, peakAt, blockRatioPct);
+					explanation = String.format(Locale.US,
+							"Node '%s' experienced %d time buckets of high JVM/Tomcat pressure peaking at %s " +
+							"(Peak Sustained CPU: %.1f%% [1s max: %.1f%%], Peak Busy Threads: %d/%d [%.1f%%], Peak GC Overhead: %.1f%%) " +
+							"while only %.1f%% of requests were rate-limit blocked (%d of %d requests). " +
+							"This pattern typically indicates expensive application endpoints (such as search or catalog queries) or low-frequency distributed scraping operating below current Valve thresholds.",
+							serverId, acc.strainedBuckets, peakAt, acc.peakAvgCpu, acc.peakMaxCpu,
+							acc.peakBusyThreads, acc.maxThreads, acc.peakThreadPct, acc.peakGcPct,
+							blockRatioPct, blockedReqs, totalReqs);
+				} else {
+					title = String.format(Locale.US,
+							"Severe Resource Saturation on '%s' Despite Active Blocking (%d strained buckets, peak at %s, %.1f%% blocked)",
+							serverId, acc.strainedBuckets, peakAt, blockRatioPct);
+					explanation = String.format(Locale.US,
+							"Node '%s' experienced %d time buckets of severe JVM/Tomcat saturation peaking at %s " +
+							"(Peak Sustained CPU: %.1f%% [1s max: %.1f%%], Peak Busy Threads: %d/%d [%.1f%%], Peak GC Overhead: %.1f%%) " +
+							"while %.1f%% of requests were rate-limit blocked (%d of %d requests). " +
+							"Unblocked requests reaching the application caused connector thread-pool exhaustion or GC stalls.",
+							serverId, acc.strainedBuckets, peakAt, acc.peakAvgCpu, acc.peakMaxCpu,
+							acc.peakBusyThreads, acc.maxThreads, acc.peakThreadPct, acc.peakGcPct,
+							blockRatioPct, blockedReqs, totalReqs);
+				}
 
 				String recommendation = String.format(
 						"Inspect top target endpoints for '%s' in the Endpoints tab (/analytics?tab=endpoints&servers=%s) and consider adding a tighter path-specific Valve (e.g. targeting /api/v1/search or /catalog/details) or enabling activeSampleThreshold to capture sub-limit scrapers.",
@@ -1014,13 +1095,14 @@ public class AdvisorService {
 						title,
 						serverId,
 						"Host / JVM",
-						String.format(java.util.Locale.US, "CPU %.0f%% | Threads %.0f%% | GC %.1f%%", peakCpu, peakThreadPct, peakGcPct),
+						String.format(Locale.US, "Peak %s | CPU %.0f%% | Threads %.0f%% | GC %.1f%%",
+								peakAt, acc.peakAvgCpu, acc.peakThreadPct, acc.peakGcPct),
 						"Host Resource Telemetry",
 						ClientType.UNKNOWN,
 						totalReqs,
 						blockedReqs,
 						blockRatioPct,
-						strainedBuckets,
+						acc.strainedBuckets,
 						null,
 						null,
 						null,
@@ -1029,10 +1111,154 @@ public class AdvisorService {
 						null,
 						null
 				));
-			}, params.toArray());
+			}
 		} catch (Exception e) {
 			log.debug("Skipping unmitigated resource pressure check: {}", e.getMessage());
 		}
+	}
+
+	private long[] resolveServerTrafficTotals(
+			String serverId,
+			Timestamp cutoffTs,
+			Timestamp anchorTs,
+			Set<String> pureMitigationKeys
+	) {
+		long slotTotalReqs = 0L;
+		long slotBlockedCounters = 0L;
+		Timestamp earliestSlotTs = null;
+		boolean hasSlotRows = false;
+
+		try {
+			Map<String, Long> slotReqsByValve = new LinkedHashMap<>();
+			List<Timestamp> minSlotHold = new ArrayList<>(1);
+			jdbcTemplate.query(
+					"SELECT valve_name, COALESCE(SUM(total_requests), 0) AS tot_reqs, "
+							+ "COALESCE(SUM(blocked_counters), 0) AS blk_cnt, MIN(start_time) AS min_ts "
+							+ "FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time < ? "
+							+ "GROUP BY valve_name",
+					rs -> {
+						String valveName = rs.getString("valve_name");
+						slotReqsByValve.merge(valveName != null ? valveName : "", rs.getLong("tot_reqs"), Long::sum);
+						Timestamp mTs = rs.getTimestamp("min_ts");
+						if (mTs != null && (minSlotHold.isEmpty() || mTs.before(minSlotHold.getFirst()))) {
+							minSlotHold.clear();
+							minSlotHold.add(mTs);
+						}
+					}, serverId, cutoffTs, anchorTs);
+
+			if (!slotReqsByValve.isEmpty()) {
+				hasSlotRows = true;
+				slotTotalReqs = deduplicateServerValves(serverId, slotReqsByValve, pureMitigationKeys);
+				earliestSlotTs = minSlotHold.isEmpty() ? null : minSlotHold.getFirst();
+				Long blkObj = jdbcTemplate.queryForObject(
+						"SELECT COALESCE(SUM(blocked_counters), 0) FROM slot_snapshots WHERE server_id = ? AND start_time >= ? AND start_time < ?",
+						Long.class, serverId, cutoffTs, anchorTs);
+				slotBlockedCounters = blkObj != null ? blkObj : 0L;
+			}
+		} catch (Exception ignored) {
+		}
+
+		long eventBlockedReqs = 0L;
+		try {
+			Long blockedEvObj = jdbcTemplate.queryForObject(
+					"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE server_id = ? AND status = 'BLOCKED' AND slot_time >= ? AND slot_time < ?",
+					Long.class, serverId, cutoffTs, anchorTs);
+			eventBlockedReqs = blockedEvObj != null ? blockedEvObj : 0L;
+		} catch (Exception ignored) {
+		}
+
+		long totalReqs = slotTotalReqs;
+		long blockedReqs = Math.max(eventBlockedReqs, slotBlockedCounters);
+
+		boolean needsRollupFallback = !hasSlotRows
+				|| earliestSlotTs == null
+				|| cutoffTs.toInstant().isBefore(earliestSlotTs.toInstant().minus(1, ChronoUnit.HOURS));
+		if (needsRollupFallback) {
+			try {
+				Map<String, Long> rollupReqsByValve = new LinkedHashMap<>();
+				long[] rollupBlkHold = {0L};
+				jdbcTemplate.query(
+						"SELECT valve_name, COALESCE(SUM(total_requests), 0) AS tot_reqs, "
+								+ "COALESCE(SUM(blocked_requests), 0) AS blk_reqs "
+								+ "FROM client_subnet_rollups WHERE server_id = ? AND bucket_start >= ? AND bucket_start < ? "
+								+ "GROUP BY valve_name",
+						rs -> {
+							String valveName = rs.getString("valve_name");
+							rollupReqsByValve.merge(valveName != null ? valveName : "", rs.getLong("tot_reqs"), Long::sum);
+							rollupBlkHold[0] += rs.getLong("blk_reqs");
+						}, serverId, cutoffTs, anchorTs);
+				if (!rollupReqsByValve.isEmpty()) {
+					long rollupTotalReqs = deduplicateServerValves(serverId, rollupReqsByValve, pureMitigationKeys);
+					totalReqs = Math.max(totalReqs, rollupTotalReqs);
+					blockedReqs = Math.max(blockedReqs, rollupBlkHold[0]);
+				}
+			} catch (Exception ignored) {
+			}
+		}
+
+		return new long[] {totalReqs, blockedReqs};
+	}
+
+	private Set<String> loadPureMitigationValveKeys(List<String> servers) {
+		Set<String> keys = new HashSet<>();
+		if (monitoredValveRepository != null) {
+			try {
+				for (MonitoredValve v : monitoredValveRepository.findAll()) {
+					if (servers != null && !servers.isEmpty() && !servers.contains(v.serverId())) {
+						continue;
+					}
+					if (v.dynamicMitigationEnabled()
+							&& (v.relevantPaths() == null || v.relevantPaths().trim().isEmpty())) {
+						keys.add(v.serverId() + "\u0000" + v.valveName());
+					}
+				}
+				return keys;
+			} catch (Exception ignored) {
+			}
+		}
+		try {
+			StringBuilder sql = new StringBuilder(
+					"SELECT server_id, valve_name FROM monitored_valves "
+							+ "WHERE dynamic_mitigation_enabled = TRUE "
+							+ "AND (relevant_paths IS NULL OR TRIM(relevant_paths) = '') ");
+			List<Object> params = new ArrayList<>();
+			if (servers != null && !servers.isEmpty()) {
+				sql.append(" AND server_id IN (");
+				for (int i = 0; i < servers.size(); i++) {
+					if (i > 0) sql.append(", ");
+					sql.append("?");
+					params.add(servers.get(i));
+				}
+				sql.append(")");
+			}
+			jdbcTemplate.query(sql.toString(), rs -> {
+				String s = rs.getString("server_id");
+				String v = rs.getString("valve_name");
+				if (s != null && v != null) {
+					keys.add(s + "\u0000" + v);
+				}
+			}, params.toArray());
+		} catch (Exception ignored) {
+		}
+		return keys;
+	}
+
+	private static long deduplicateServerValves(
+			String serverId,
+			Map<String, Long> reqsByValve,
+			Set<String> pureMitigationKeys
+	) {
+		long maxRegular = 0L;
+		long sumPureMitigation = 0L;
+		for (Map.Entry<String, Long> e : reqsByValve.entrySet()) {
+			long reqs = e.getValue();
+			if (pureMitigationKeys.contains(serverId + "\u0000" + e.getKey())) {
+				sumPureMitigation += reqs;
+			} else {
+				maxRegular = Math.max(maxRegular, reqs);
+			}
+		}
+		return maxRegular + sumPureMitigation;
 	}
 
 	private void appendFilterClauses(StringBuilder sql, List<Object> params, List<String> servers, List<String> valves) {

@@ -365,6 +365,69 @@ class ServerResourceServiceTest {
 		assertEquals(6160L, recentPoint.totalRequests());
 	}
 
+	@Test
+	void testAdvisorResourcePressureHandlesActiveBlockingHistoricalRollupsPeakTimestampAndIgnoresBriefCpuSpikes() {
+		Instant dayA = Instant.parse("2026-12-02T14:00:00Z");
+		Instant dayB1 = Instant.parse("2026-12-03T06:25:00Z");
+		Instant dayB2 = Instant.parse("2026-12-03T06:35:00Z");
+		Instant dayCHour = Instant.parse("2026-12-04T10:00:00Z");
+
+		// Day A: calm averages (6% avg CPU, 15/600 threads, <1% GC) despite brief 1s max CPU blips (96%) -> must NOT trigger
+		resourceRollupRepository.batchUpsert(List.of(
+				makeRollup(dayA, 6.0, 96.0, 20.0, 50.0, 15, 600, 1_000L, 300_000L),
+				makeRollup(dayA.plus(5, ChronoUnit.MINUTES), 6.0, 96.0, 20.0, 50.0, 15, 600, 1_000L, 300_000L),
+				// Day B: severe thread-pool + GC saturation peaking at 06:35Z (600/600 threads, 88% avg CPU, 70% GC)
+				makeRollup(dayB1, 75.0, 99.0, 35.0, 92.0, 540, 600, 120_000L, 300_000L),
+				makeRollup(dayB2, 88.0, 99.5, 45.0, 96.0, 600, 600, 210_000L, 300_000L)
+		));
+
+		// Day B historical rollups (no slot_snapshots!): 30% blocked (10,000 total, 3,000 blocked across stacked valves)
+		Instant dayBHour = Instant.parse("2026-12-03T06:00:00Z");
+		subnetRollupRepository.batchUpsert(List.of(
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, dayBHour, dayBHour.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "SUBNET-MONITORING", "198.51.100.0/24",
+						10000L, 10000L, 0L, 0L, 10, 1, 10, 500, 10,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						dayBHour, 0L, 10000L, 0L, 10000L, 0L),
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, dayBHour, dayBHour.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "RATE-LIMITER", "198.51.100.0/24",
+						3000L, 0L, 3000L, 0L, 5, 1, 10, 200, 5,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						dayBHour, 0L, 3000L, 0L, 3000L, 0L),
+				// Day C (after anchor!): must be excluded when querying Day B
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, dayCHour, dayCHour.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "RATE-LIMITER", "203.0.113.0/24",
+						400L, 0L, 400L, 0L, 4, 1, 5, 50, 4,
+						64513L, "Future Crawler", "US", ClientType.SEARCH_ENGINE,
+						dayCHour, 0L, 400L, 0L, 400L, 0L)
+		));
+
+		AdvisorReport dayAReport = advisorService.generateReport(
+				24, Instant.parse("2026-12-03T00:00:00Z"), List.of(TEST_SERVER), null);
+		assertTrue(dayAReport.findings().stream().noneMatch(f -> f.category() == AdvisorCategory.RESOURCE_PRESSURE),
+				"Brief 1s CPU spikes with calm averages must not trigger RESOURCE_PRESSURE");
+
+		AdvisorReport dayBReport = advisorService.generateReport(
+				24, Instant.parse("2026-12-04T00:00:00Z"), List.of(TEST_SERVER), null);
+		List<AdvisorFinding> pressureFindings = dayBReport.findings().stream()
+				.filter(f -> f.category() == AdvisorCategory.RESOURCE_PRESSURE)
+				.toList();
+		assertEquals(1, pressureFindings.size());
+		AdvisorFinding finding = pressureFindings.getFirst();
+		assertEquals(org.henbru.antidos.collector.advisor.AdvisorSeverity.CRITICAL, finding.severity());
+		assertEquals(10000L, finding.totalRequests());
+		assertEquals(3000L, finding.blockedRequests());
+		assertTrue(finding.title().contains("Despite Active Blocking"));
+		assertTrue(finding.title().contains("2026-12-03T06:35:00Z"));
+		assertTrue(finding.explanation().contains("2026-12-03T06:35:00Z"));
+
+		assertTrue(dayBReport.findings().stream().noneMatch(f -> "203.0.113.0/24".equals(f.targetSubnet())),
+				"Findings after anchorTs (Day C) must be excluded from Day B report");
+	}
+
 	private static ServerResourceRollup makeRollup(
 			Instant bucketStart,
 			double avgCpu,

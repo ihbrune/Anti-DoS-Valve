@@ -8,6 +8,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -21,6 +22,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.regex.Pattern;
+import org.henbru.antidos.collector.advisor.AdvisorFinding;
 import org.henbru.antidos.collector.advisor.AdvisorReport;
 import org.henbru.antidos.collector.advisor.AdvisorService;
 import org.henbru.antidos.collector.aggregation.AnalyticsService;
@@ -197,8 +199,9 @@ public class CollectorForensicTools {
 				compact
 						? "Returns mode, SQL dialect, snapshot timestamp horizon, window request/block totals, and Valve summary. Call first."
 						: "What is the current traffic volume, mode, and fleet health? Returns Collector runtime mode, SQL dialect, dataset timestamp horizon (auto-anchoring historical snapshots), monitored server heartbeats, Valve configurations, window totals, and active mitigation counts. Use first before any investigation.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp (e.g. 2026-11-22T15:00:00Z). Defaults to latest dataset timestamp on historical snapshots or current UTC time on live instances."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -212,10 +215,11 @@ public class CollectorForensicTools {
 				"run_advisor_diagnostics",
 				"Expert Rate-Limit & Threat Advisor",
 				compact
-						? "Runs 8 expert rules to detect false positives, blocked auth/crawlers, internal subnets, and stealth botnet waves."
-						: "Are legitimate users, crawlers, or internal subnets being blocked, or are stealth attacks happening? Evaluates telemetry against 8 expert rules (authenticated user lockouts, crawler collateral, RFC 1918 misses, NAT vs. scrapers, datacenter waves, stealth carpet attacks, missing sampling).",
-				objectSchema(Map.of(
+						? "Runs expert rules to detect false positives, blocked auth/crawlers, internal subnets, stealth botnet waves, and host CPU/thread/GC saturation."
+						: "Are legitimate users, crawlers, or internal subnets being blocked, are stealth attacks happening, or are nodes hitting CPU/thread/GC saturation? Evaluates telemetry against expert rules (authenticated user lockouts, crawler collateral, RFC 1918 misses, NAT vs. scrapers, datacenter waves, stealth carpet attacks, missing sampling, resource saturation).",
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -231,11 +235,12 @@ public class CollectorForensicTools {
 				compact
 						? "Diagnoses why an IP/CIDR, User-Agent, or URL path was blocked or bypassed across all 6 Valve/mitigation stages."
 						: "Why was a specific IPv4/IPv6 address, CIDR range, User-Agent, or URL path blocked, marked, or bypassed? Traces all 6 Valve regex, dynamic CIDR/UA, slot event, and subnet rollup stages.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"ipAddress", strProp("Client IPv4/IPv6 address or CIDR range (e.g. 203.0.113.42 or 198.51.100.0/24)."),
 						"userAgent", strProp("Full User-Agent header or substring."),
 						"urlOrPath", strProp("Target URL or request path (e.g. /api/v1/search)."),
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -253,8 +258,9 @@ public class CollectorForensicTools {
 				compact
 						? "Queries time-windowed /24 and /64 rollups with request/block/auth/returning counts, ASN, and clientType. Returns single rows, not sums: for per-hour/per-day totals use summarize_traffic_timeline."
 						: "Which /24 or /64 subnets generated traffic, blocks, or authenticated hits in a time window? Use for time-windowed slicing, ASN/clientType filtering, and auth/returning ratios (not for 30-day baselines — use query_subnet_profiles). Returns individual rows (max 200 per page), not sums: for per-hour or per-day totals and Top-N breakdowns use summarize_traffic_timeline instead of paging through rows or writing SQL.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -273,7 +279,7 @@ public class CollectorForensicTools {
 				"query_subnet_profiles",
 				"Query 30-Day Subnet Surge Profiles",
 				"Which subnets are surging above their 30-day baseline or breaking out of dormancy? Queries fleet-wide 30-day rolling profiles (no hours/servers/valves filter — use query_subnet_rollups for server- or window-scoped queries).",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"pattern", enumProp(SUBNET_PATTERNS, "ALL", "Activity filter (default: ALL)."),
 						"minRequests24h", boundedIntProp(0, 100_000_000, null, "Minimum 24h request count filter."),
 						"subnetQuery", strProp("Optional subnet CIDR or organization search query."),
@@ -292,8 +298,9 @@ public class CollectorForensicTools {
 				"analyze_endpoints",
 				"Endpoint Hotspot & URI Drilldown",
 				"Which application URI paths receive the most traffic or blocks, and which subnets/User-Agents hit a specific path? Analyzes top normalized endpoints or drills down on a single endpointDrilldown path.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -312,8 +319,9 @@ public class CollectorForensicTools {
 				"analyze_user_agents",
 				"User-Agent Forensics & Botnet Heuristics",
 				"Which User-Agents look automated, outdated, or part of a distributed botnet wave? Evaluates sampled User-Agents for browser family, version lag, immunity, and botnet spread/concentration.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -356,11 +364,12 @@ public class CollectorForensicTools {
 				"compare_traffic_windows",
 				"Compare Recent vs. Baseline Traffic Windows",
 				compact
-						? "Compares a recent incident window (e.g. 1h) against the preceding baseline (e.g. 24h) to surface surging or new ASNs, subnets, and endpoints."
-						: "What changed recently compared to the baseline? Compares a recent incident window (default: 1h) against the immediately preceding baseline window (default: 24h), normalized to hourly rates (req/h, blocked/h), highlighting new or surging ASNs, /24//64 subnets, and target endpoints.",
-				objectSchema(Map.of(
-						"recentHours", boundedIntProp(1, 168, 1, "Duration of the recent incident window in hours (default: 1, max: 168)."),
+						? "Compares a recent incident window (or UTC calendar date YYYY-MM-DD) against the preceding baseline to surface surging ASNs, subnets, and endpoints. Pair with query_server_resources or run_advisor_diagnostics for CPU/thread/GC outages."
+						: "What changed recently compared to the baseline? Compares a recent incident window (default: 1h, or 24h when date='YYYY-MM-DD' is passed) against the immediately preceding baseline window (default: 24h), normalized to hourly rates (req/h, blocked/h), highlighting new or surging ASNs, /24//64 subnets, and target endpoints. Shows traffic deltas only — pair with query_server_resources, run_advisor_diagnostics, or list_network_notes_and_reports(reportDate=...) to catch host thread-pool or GC saturation.",
+				objectSchema(orderedProps(
+						"recentHours", boundedIntProp(1, 168, 1, "Duration of the recent incident window in hours (default: 1, or 24 when 'date' is set; max: 168)."),
 						"baselineHours", boundedIntProp(1, 720, 24, "Duration of the preceding baseline window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 end timestamp of the recent window (defaults to snapshot horizon on offline snapshots or current UTC time)."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -374,10 +383,11 @@ public class CollectorForensicTools {
 				"summarize_traffic_timeline",
 				"Summarize Traffic per Hour or Day",
 				compact
-						? "Per-hour or per-day request/block totals, optionally filtered by ASN, subnet, or client type, plus a Top-N breakdown by ASN, subnet, or client type. Use instead of SQL for time series."
-						: "How much traffic, blocks, and active subnets did the whole fleet, one ASN, one subnet, or one client type produce per hour or per day, and who are the top contributors? Returns ready-made per-hour or per-day totals and an optional Top-N breakdown by ASN, subnet, or client type. Prefer this over writing SQL for 'per day', 'per hour', or 'summary of the last N days' questions.",
-				objectSchema(Map.of(
+						? "Per-hour or per-day request/block totals, optionally filtered by ASN, subnet, or client type, plus a Top-N breakdown. Accepts date='YYYY-MM-DD'. Shows traffic volume only — pair with query_server_resources or run_advisor_diagnostics for CPU/thread/GC outages."
+						: "How much traffic, blocks, and active subnets did the whole fleet, one ASN, one subnet, or one client type produce per hour or per day, and who are the top contributors? Returns ready-made per-hour or per-day totals and an optional Top-N breakdown by ASN, subnet, or client type. Accepts date='YYYY-MM-DD' for a single calendar day. Prefer this over writing SQL for 'per day' or 'per hour' questions. Shows traffic volume only — pair with query_server_resources, run_advisor_diagnostics, or list_network_notes_and_reports(reportDate=...) to detect CPU, thread-pool, or GC outages on lower-volume servers.",
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720). Example: 144 = 6 days."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp (defaults to the snapshot horizon on offline snapshots or the current UTC time)."),
 						"interval", enumProp(TIMELINE_INTERVALS, "auto", "Bucket size: 'hour', 'day' (UTC calendar days), or 'auto' (hour for windows up to 48h, day beyond)."),
 						"groupBy", enumProp(TIMELINE_GROUPINGS, "none", "Optional Top-N breakdown of the whole window: 'asn', 'subnet', or 'clientType' ('none' returns only the timeline)."),
@@ -396,8 +406,9 @@ public class CollectorForensicTools {
 				"query_server_resources",
 				"Query Server Resource & Load Correlation",
 				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts. Multi-day windows (>48 buckets) default to dailySummary + topPeakBuckets; pass detail='full' for every hourly bucket.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
+						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
@@ -413,11 +424,11 @@ public class CollectorForensicTools {
 				compact
 						? "Reads runtime environment, DB schema (or single table), SQL CIDR/time WHERE predicates, runbook TOC/sections, annotations, or daily report section lists/sections (report_toc, report_section with date)."
 						: "Need DB table columns, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, forensics runbook queries, or a permanent daily report? Retrieves runtime environment, table schema (single table or full catalog), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, operator annotations, or a daily report: topic='report_toc' (date) lists a report's key figures and sections, topic='report_section' (date, section, optional offset) reads one section (max 6000 characters per read). Read only the report sections you need.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"topic", enumProp(REFERENCE_TOPICS, null, "Reference topic to retrieve."),
 						"table", strProp("Optional table name when topic='schema' (e.g. client_subnet_rollups) for focused single-table column metadata."),
 						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc') or topic='report_section' (discover anchors via topic='report_toc')."),
-						"date", strProp("Report date YYYY-MM-DD, required for topic='report_toc' and topic='report_section' (list dates via list_network_notes_and_reports)."),
+						"date", strProp("Date YYYY-MM-DD (required for topic='report_toc' and topic='report_section', and also supported for topic='sql_predicates')."),
 						"offset", boundedIntProp(0, 10_000_000, 0, "Optional character offset to continue a long report section (use nextOffset from the previous read)."),
 						"cidr", strProp("Optional IPv4/IPv6 address or CIDR (e.g. 203.0.113.42, 198.51.100.0/24, 2001:db8::/64) when topic='sql_predicates' to generate exact integer/hex SQL WHERE clauses."),
 						"hours", boundedIntProp(1, 720, 24, "Optional lookback window in hours for topic='sql_predicates' (default: 24)."),
@@ -503,18 +514,31 @@ public class CollectorForensicTools {
 	}
 
 	public ResolvedWindow resolveWindow(Map<String, Object> args, int defaultHours) {
-		int hours = boundedInt(args.get("hours"), defaultHours, 1, 720);
+		String dateRaw = asString(args.get("date"));
 		String refRaw = asString(args.get("referenceTime"));
-		DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
+		if (dateRaw != null && refRaw != null) {
+			throw new IllegalArgumentException(
+					"Specify either 'date' (YYYY-MM-DD for a full UTC calendar day) or 'referenceTime', not both.");
+		}
 
 		Instant to;
+		int hours;
 		boolean anchored;
-		if (refRaw != null) {
-			to = parseInstantFlexible(refRaw);
+		if (dateRaw != null) {
+			LocalDate day = parseDateStrict(dateRaw);
+			hours = args.get("hours") != null ? boundedInt(args.get("hours"), 24, 1, 720) : 24;
+			to = day.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
 			anchored = false;
 		} else {
-			to = horizon.recommendedReferenceTime();
-			anchored = horizon.historicalSnapshot();
+			hours = boundedInt(args.get("hours"), defaultHours, 1, 720);
+			DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
+			if (refRaw != null) {
+				to = parseInstantFlexible(refRaw);
+				anchored = false;
+			} else {
+				to = horizon.recommendedReferenceTime();
+				anchored = horizon.historicalSnapshot();
+			}
 		}
 		Instant from = to.minus(hours, ChronoUnit.HOURS);
 		return new ResolvedWindow(
@@ -560,7 +584,11 @@ public class CollectorForensicTools {
 							&& (valves == null || valves.contains(v.valveName())))
 					.toList();
 		}
-		Instant mitigationAsOf = resolveMitigationReferenceTime(horizon, asString(args.get("referenceTime")));
+		String dateRaw = asString(args.get("date"));
+		String refRaw = asString(args.get("referenceTime"));
+		Instant mitigationAsOf = (dateRaw != null && refRaw == null)
+				? win.to()
+				: resolveMitigationReferenceTime(horizon, refRaw);
 		List<MitigationRule> activeCidrRules = mitigationService != null
 				? mitigationService.peekActiveRules(mitigationAsOf)
 				: List.of();
@@ -616,9 +644,9 @@ public class CollectorForensicTools {
 			fleetMap.put("endpointsTruncated", true);
 		}
 
-		List<?> valveView = full
-				? monitoredValves
-				: monitoredValves.stream().map(CollectorForensicTools::compactValveSummary).toList();
+		List<?> valveView = monitoredValves.stream()
+				.map(full ? CollectorForensicTools::fullValveSummary : CollectorForensicTools::compactValveSummary)
+				.toList();
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("summary", summaryText);
@@ -640,11 +668,15 @@ public class CollectorForensicTools {
 		));
 		out.put("fleetEndpoints", fleetMap);
 		out.put("monitoredValvesCount", monitoredValves.size());
+		if (full && !monitoredValves.isEmpty()) {
+			out.put("monitoredValvesNote",
+					"Unchanged defaults omitted per valve: active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false.");
+		}
 		out.put("monitoredValves", valveView);
 		Map<String, Object> activeMitigationsSummary = new LinkedHashMap<>();
 		activeMitigationsSummary.put("activeCidrRulesCount", activeCidrRules.size());
 		activeMitigationsSummary.put("activeUaRulesCount", activeUaRules.size());
-		if (horizon.historicalSnapshot() || args.get("referenceTime") != null) {
+		if (horizon.historicalSnapshot() || refRaw != null || dateRaw != null) {
 			activeMitigationsSummary.put("evaluatedAt", mitigationAsOf);
 		}
 		out.put("activeMitigationsSummary", activeMitigationsSummary);
@@ -686,7 +718,16 @@ public class CollectorForensicTools {
 		out.put("recommendedAlwaysAllowedSubnets", report.recommendedAlwaysAllowedSubnets());
 		out.put("consolidatedAlwaysAllowedRegex", report.consolidatedAlwaysAllowedRegex());
 		out.put("consolidatedServerXmlSnippet", report.consolidatedServerXmlSnippet());
-		out.put("findings", full ? report.findings() : capList(report.findings(), 15));
+		if (full) {
+			out.put("findings", report.findings());
+		} else {
+			if (report.findings() != null && !report.findings().isEmpty()) {
+				out.put("note", "Summary mode keeps the top 15 findings concise and omits per-finding XML/regex snippets; see consolidatedServerXmlSnippet above or pass detail='full'.");
+			}
+			out.put("findings", capList(report.findings(), 15).stream()
+					.map(CollectorForensicTools::compactAdvisorFinding)
+					.toList());
+		}
 		return out;
 	}
 
@@ -1631,7 +1672,8 @@ public class CollectorForensicTools {
 	}
 
 	private Object executeCompareWindows(Map<String, Object> args) {
-		int recentHours = boundedInt(args.get("recentHours"), 1, 1, 168);
+		String dateRaw = asString(args.get("date"));
+		int recentHours = boundedInt(args.get("recentHours"), dateRaw != null ? 24 : 1, 1, 168);
 		int baselineHours = boundedInt(args.get("baselineHours"), 24, 1, 720);
 		int limit = boundedInt(args.get("limit"), 10, 1, 30);
 		List<String> servers = asStringList(args.get("servers"));
@@ -1639,10 +1681,13 @@ public class CollectorForensicTools {
 
 		Map<String, Object> recentWinArgs = new LinkedHashMap<>();
 		recentWinArgs.put("hours", recentHours);
+		if (dateRaw != null) {
+			recentWinArgs.put("date", dateRaw);
+		}
 		if (args.get("referenceTime") != null) {
 			recentWinArgs.put("referenceTime", args.get("referenceTime"));
 		}
-		ResolvedWindow recentWin = resolveWindow(recentWinArgs, 1);
+		ResolvedWindow recentWin = resolveWindow(recentWinArgs, recentHours);
 		Instant baselineTo = recentWin.from();
 		Instant baselineFrom = baselineTo.minus(baselineHours, ChronoUnit.HOURS);
 
@@ -2087,6 +2132,15 @@ public class CollectorForensicTools {
 				"Invalid referenceTime '" + raw + "'. Expected ISO-8601 UTC timestamp such as '2026-11-22T15:00:00Z'.");
 	}
 
+	private static LocalDate parseDateStrict(String raw) {
+		try {
+			return LocalDate.parse(raw.trim());
+		} catch (DateTimeParseException ex) {
+			throw new IllegalArgumentException(
+					"Invalid date '" + raw + "'. Expected YYYY-MM-DD such as '2026-12-03'.");
+		}
+	}
+
 	private static <T> List<T> capList(List<T> list, int max) {
 		if (list == null || list.isEmpty()) {
 			return List.of();
@@ -2121,6 +2175,131 @@ public class CollectorForensicTools {
 		return m;
 	}
 
+	private static Map<String, Object> fullValveSummary(MonitoredValve v) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("serverId", v.serverId());
+		m.put("valveName", v.valveName());
+		m.put("pipelineOrder", v.pipelineOrder());
+		m.put("monitorMode", v.monitorMode());
+		m.put("allowedRequestsPerSlot", v.allowedRequestsPerSlot());
+		m.put("slotLength", v.slotLength());
+		m.put("numberOfSlots", v.numberOfSlots());
+		if (!v.isActive()) {
+			m.put("active", false);
+		}
+		if (v.simulationMode()) {
+			m.put("simulationMode", true);
+		}
+		if (v.httpStatusCode() != 429) {
+			m.put("httpStatusCode", v.httpStatusCode());
+		}
+		if (v.counterScope() != null && !"CLIENT".equalsIgnoreCase(v.counterScope())) {
+			m.put("counterScope", v.counterScope());
+		}
+		if (v.ipv4SubnetMask() != 32) {
+			m.put("ipv4SubnetMask", v.ipv4SubnetMask());
+		}
+		if (v.ipv6SubnetMask() != 128) {
+			m.put("ipv6SubnetMask", v.ipv6SubnetMask());
+		}
+		if (v.relevantAuthScope() != null && !"ALL".equalsIgnoreCase(v.relevantAuthScope())) {
+			m.put("relevantAuthScope", v.relevantAuthScope());
+		}
+		if (v.activeSampleThreshold() > 0) {
+			m.put("activeSampleThreshold", v.activeSampleThreshold());
+		}
+		if (v.visitorCookieEnabled()) {
+			m.put("visitorCookieEnabled", true);
+		}
+		if (v.authTrackingEnabled()) {
+			m.put("authTrackingEnabled", true);
+			if (v.authTrackingMode() != null && !v.authTrackingMode().isBlank()) {
+				m.put("authTrackingMode", v.authTrackingMode());
+			}
+			if (v.authLoginPaths() != null && !v.authLoginPaths().isBlank()) {
+				m.put("authLoginPaths", v.authLoginPaths());
+			}
+		}
+		if (v.description() != null && !v.description().isBlank()) {
+			m.put("description", v.description());
+		}
+		if (v.relevantPaths() != null && !v.relevantPaths().isBlank()) {
+			m.put("relevantPaths", v.relevantPaths());
+		}
+		if (v.nonRelevantPaths() != null && !v.nonRelevantPaths().isBlank()) {
+			m.put("nonRelevantPaths", v.nonRelevantPaths());
+		}
+		if (v.alwaysAllowedIPs() != null && !v.alwaysAllowedIPs().isBlank()) {
+			m.put("alwaysAllowedIPs", v.alwaysAllowedIPs());
+		}
+		if (v.alwaysForbiddenIPs() != null && !v.alwaysForbiddenIPs().isBlank()) {
+			m.put("alwaysForbiddenIPs", v.alwaysForbiddenIPs());
+		}
+		if (v.alwaysAllowPrivateIPs()) {
+			m.put("alwaysAllowPrivateIPs", true);
+		}
+		if (v.serverWideBlocking()) {
+			m.put("serverWideBlocking", true);
+		}
+		if (v.isHoneypot()) {
+			m.put("honeypot", true);
+		}
+		if (v.shareOfRetainedFormerRequests() > 0.0f) {
+			m.put("shareOfRetainedFormerRequests", v.shareOfRetainedFormerRequests());
+		}
+		if (v.dynamicMitigationEnabled()) {
+			m.put("dynamicMitigationEnabled", true);
+			m.put("dynamicBlocksActiveCount", v.dynamicBlocksActiveCount());
+			m.put("dynamicBlocksBlockedRequests", v.dynamicBlocksBlockedRequests());
+			m.put("dynamicUaBlocksActiveCount", v.dynamicUaBlocksActiveCount());
+			m.put("dynamicUaBlocksBlockedRequests", v.dynamicUaBlocksBlockedRequests());
+			if (v.dynamicUaBlocksBypassedRequests() > 0) {
+				m.put("dynamicUaBlocksBypassedRequests", v.dynamicUaBlocksBypassedRequests());
+			}
+			if (!v.mitigationBypassPrivateIPs()) {
+				m.put("mitigationBypassPrivateIPs", false);
+			}
+			if (v.mitigationBypassIPs() != null && !v.mitigationBypassIPs().isBlank()) {
+				m.put("mitigationBypassIPs", v.mitigationBypassIPs());
+			}
+		}
+		return m;
+	}
+
+	private static Map<String, Object> compactAdvisorFinding(AdvisorFinding f) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("id", f.id());
+		m.put("category", f.category());
+		m.put("severity", f.severity());
+		m.put("title", f.title());
+		m.put("serverId", f.serverId());
+		m.put("valveName", f.valveName());
+		m.put("targetSubnet", f.targetSubnet());
+		m.put("entityName", f.entityName());
+		m.put("clientType", f.clientType());
+		m.put("totalRequests", f.totalRequests());
+		m.put("blockedRequests", f.blockedRequests());
+		m.put("blockPercentage", f.blockPercentage());
+		m.put("peakRequestsPerClient", f.peakRequestsPerClient());
+		if (f.currentLimit() != null) {
+			m.put("currentLimit", f.currentLimit());
+		}
+		if (f.currentSlotLength() != null) {
+			m.put("currentSlotLength", f.currentSlotLength());
+		}
+		String exp = f.explanation();
+		if (exp != null && exp.length() > 260) {
+			exp = exp.substring(0, 260) + "…";
+		}
+		m.put("explanation", exp);
+		String rec = f.recommendation();
+		if (rec != null && rec.length() > 140) {
+			rec = rec.substring(0, 140) + "…";
+		}
+		m.put("recommendation", rec);
+		return m;
+	}
+
 	private static Map<String, Object> compactAnnotationSummary(NetworkAnnotation a) {
 		Map<String, Object> m = new LinkedHashMap<>();
 		m.put("targetType", a.targetType());
@@ -2146,6 +2325,18 @@ public class CollectorForensicTools {
 			schema.put("required", required);
 		}
 		return schema;
+	}
+
+	private static Map<String, Object> orderedProps(Object... kv) {
+		Map<String, Object> props = new LinkedHashMap<>();
+		for (int i = 0; i + 1 < kv.length; i += 2) {
+			props.put(String.valueOf(kv[i]), kv[i + 1]);
+		}
+		return props;
+	}
+
+	private static Map<String, Object> dateWindowProp() {
+		return strProp("Optional UTC calendar date YYYY-MM-DD (e.g. 2026-12-03). Evaluates that full day [00:00Z..24:00Z) without manual referenceTime math.");
 	}
 
 	private static Map<String, Object> strProp(String description) {

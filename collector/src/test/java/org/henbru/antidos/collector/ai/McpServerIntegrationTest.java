@@ -147,6 +147,8 @@ class McpServerIntegrationTest {
 		jdbcTemplate.update("DELETE FROM network_annotations");
 		jdbcTemplate.update("DELETE FROM mitigation_rules");
 		jdbcTemplate.update("DELETE FROM mitigation_ua_rules");
+		jdbcTemplate.update("DELETE FROM monitored_valves");
+		jdbcTemplate.update("DELETE FROM endpoint_heartbeats");
 		jdbcTemplate.update("DELETE FROM daily_reports");
 	}
 
@@ -1999,5 +2001,157 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.historicalSnapshot").value(true))
 				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.activeUaRulesCount").value(1))
 				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.evaluatedAt").isNotEmpty());
+	}
+
+	@Test
+	void supportsCalendarDateParameterAndKeepsFullOverviewAndSummaryAdvisorUnder16kChars() throws Exception {
+		Instant dec2 = Instant.parse("2026-12-02T10:00:00Z");
+		Instant dec3 = Instant.parse("2026-12-03T06:00:00Z");
+		Instant dec4 = Instant.parse("2026-12-04T10:00:00Z");
+
+		// Seed 32 valves across 7 neutral servers + 15 blocked subnets on 2026-12-03
+		Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+		List<ClientSubnetRollup> rollups = new java.util.ArrayList<>();
+		rollups.add(new ClientSubnetRollup(
+				0L, dec2, dec2.plus(1, ChronoUnit.HOURS), 60,
+				"app-node-01", "RATE-LIMITER", "198.51.100.1/24",
+				1200L, 1200L, 0L, 0L, 4, 1, 5, 50, 4,
+				64512L, "Example Transit", "DE", ClientType.DATACENTER,
+				dec2, 0L, 1200L, 0L, 1200L, 0L));
+		for (int i = 1; i <= 15; i++) {
+			String cidr = "198.51." + (100 + i) + ".0/24";
+			ClientType type = (i % 2 == 0) ? ClientType.SEARCH_ENGINE : ClientType.PRIVATE_NETWORK;
+			rollups.add(new ClientSubnetRollup(
+					0L, dec3, dec3.plus(1, ChronoUnit.HOURS), 60,
+					"app-node-0" + ((i % 7) + 1), "RATE-LIMITER", cidr,
+					1000L + i * 10L, 0L, 1000L + i * 10L, 0L, 5, 1, 10, 120, 5,
+					type == ClientType.SEARCH_ENGINE ? 64514L : null,
+					type == ClientType.SEARCH_ENGINE ? "Example Search Crawler" : "Private Network (RFC 1918)",
+					"DE", type, dec3, 0L, 1000L, 0L, 1000L, 0L));
+		}
+		rollups.add(new ClientSubnetRollup(
+				0L, dec4, dec4.plus(1, ChronoUnit.HOURS), 60,
+				"app-node-01", "RATE-LIMITER", "203.0.113.0/24",
+				9500L, 9500L, 0L, 0L, 10, 1, 20, 200, 8,
+				64513L, "Example Backbone", "DE", ClientType.DATACENTER,
+				dec4, 0L, 9500L, 0L, 9500L, 0L));
+		subnetRollupRepository.batchUpsert(rollups);
+
+		serverResourceRollupRepository.batchUpsert(List.of(
+				new ServerResourceRollup(
+						null, Instant.parse("2026-12-03T06:35:00Z"), 5, "app-node-01",
+						60, 60, 10.0, 90.0 * 60, 99.0, 60, 15.0, 20.0 * 60, 40.0,
+						60, 1.0, 2.0 * 60, 4.0, 60, 15.0, 35.0 * 60, 85.0,
+						300_000_000L, 1_700_000_000L, 2_000_000_000L,
+						60, 5, 580L * 60, 600, 600, 20L, 120_000L, 300_000L,
+						60, 15L, 80L * 60, 1500L, now)
+		));
+
+		int valveCount = 0;
+		for (int s = 1; s <= 7; s++) {
+			String serverId = "app-node-0" + s;
+			int perServer = (s <= 4) ? 5 : 4;
+			jdbcTemplate.update(
+					"INSERT INTO endpoint_heartbeats (server_id, url, is_online, last_poll_at, last_success_at, response_time_ms, valves_count, cpu_process, cpu_system, system_load_avg, heap_used_bytes, heap_max_bytes, heap_used_percent, gc_time_ms, busy_threads, max_threads) "
+							+ "VALUES (?, ?, TRUE, ?, ?, 15, ?, 0.05, 0.1, 0.4, 500000000, 2000000000, 25.0, 12000, 2, 600)",
+					serverId, "https://" + serverId + ".example.com/status", Timestamp.from(now), Timestamp.from(now), perServer);
+			for (int v = 1; v <= perServer; v++) {
+				valveCount++;
+				jdbcTemplate.update(
+						"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, allowed_requests_per_slot, slot_length, number_of_slots, always_allowed_ips, non_relevant_paths, dynamic_mitigation_enabled, last_updated_at) "
+								+ "VALUES (?, ?, ?, 100, 10, 20, ?, ?, ?, ?)",
+						serverId, "VALVE-" + v, v,
+						"192\\.0\\.2\\..*|198\\.51\\.100\\..*",
+						".*\\.(css|js|png)$",
+						v == 1,
+						Timestamp.from(now));
+			}
+		}
+		assertEquals(32, valveCount);
+
+		// 1. Calendar date parameter resolves full UTC day [2026-12-03T00:00Z .. 2026-12-04T00:00Z) across curated tools
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":121,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"date":"2026-12-03","interval":"hour"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.analysisWindow.from").value("2026-12-03T00:00:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.analysisWindow.to").value("2026-12-04T00:00:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.timeline.length()").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.timeline[0].bucketStartUtc").value("2026-12-03T06:00:00Z"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":122,"method":"tools/call","params":{"name":"compare_traffic_windows","arguments":{"date":"2026-12-03"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.recentWindow.from").value("2026-12-03T00:00:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.recentWindow.to").value("2026-12-04T00:00:00Z"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":123,"method":"tools/call","params":{"name":"query_server_resources","arguments":{"date":"2026-12-03","servers":["app-node-01"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.peakBusyThreads").value(600));
+
+		// Reject specifying both date and referenceTime
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":124,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"date":"2026-12-03","referenceTime":"2026-12-04T00:00:00Z"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("not both")));
+
+		// 2. get_collector_overview(detail='full') with 32 valves and 7 servers stays well under 16,000 characters
+		MvcResult overviewFull = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":125,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.monitoredValvesCount").value(32))
+				.andReturn();
+		String overviewText = objectMapper.readTree(overviewFull.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(overviewText.length() < 16_000,
+				"Expected compact full overview JSON < 16000 chars for 32 valves, got " + overviewText.length());
+
+		// 3. run_advisor_diagnostics(detail='summary') with 15 findings stays under 16,000 chars; detail='full' retains XML snippets
+		MvcResult advisorSummary = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":126,"method":"tools/call","params":{"name":"run_advisor_diagnostics","arguments":{"date":"2026-12-03"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.analysisWindow.from").value("2026-12-03T00:00:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.analysisWindow.to").value("2026-12-04T00:00:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.findings.length()").value(15))
+				.andExpect(jsonPath("$.result.structuredContent.findings[0].suggestedConfigXml").doesNotExist())
+				.andExpect(jsonPath("$.result.structuredContent.consolidatedServerXmlSnippet", containsString("alwaysAllowedIPs")))
+				.andReturn();
+		String advisorSummaryText = objectMapper.readTree(advisorSummary.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(advisorSummaryText.length() < 16_000,
+				"Expected summary advisor JSON < 16000 chars for 15 findings, got " + advisorSummaryText.length());
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":127,"method":"tools/call","params":{"name":"run_advisor_diagnostics","arguments":{"date":"2026-12-03","detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.findings[0].suggestedConfigXml").isNotEmpty());
 	}
 }
