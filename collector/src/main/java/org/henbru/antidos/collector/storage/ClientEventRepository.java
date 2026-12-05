@@ -1045,6 +1045,11 @@ public class ClientEventRepository {
 	}
 
 	public List<RawUserAgentAggregation> findUserAgentAggregations(Instant from, Instant to, List<String> servers, List<String> valves, int limit) {
+		return findUserAgentAggregations(from, to, servers, valves, null, limit);
+	}
+
+	public List<RawUserAgentAggregation> findUserAgentAggregations(
+			Instant from, Instant to, List<String> servers, List<String> valves, List<String> clientTypes, int limit) {
 		StringBuilder sql = new StringBuilder("""
 				SELECT 
 				    COALESCE(NULLIF(TRIM(sample_user_agent), ''), '(Empty User-Agent)') AS ua,
@@ -1086,6 +1091,10 @@ public class ClientEventRepository {
 			sql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
 			params.addAll(valves);
 		}
+		if (clientTypes != null && !clientTypes.isEmpty()) {
+			sql.append(" AND client_type IN (").append(String.join(",", Collections.nCopies(clientTypes.size(), "?"))).append(")");
+			params.addAll(clientTypes);
+		}
 
 		sql.append("""
 				 GROUP BY ua
@@ -1121,6 +1130,11 @@ public class ClientEventRepository {
 	}
 
 	public List<UserAgentOriginSummary> findUserAgentTopOrigins(String ua, Instant from, Instant to, List<String> servers, List<String> valves, int limit) {
+		return findUserAgentTopOrigins(ua, from, to, servers, valves, null, limit);
+	}
+
+	public List<UserAgentOriginSummary> findUserAgentTopOrigins(
+			String ua, Instant from, Instant to, List<String> servers, List<String> valves, List<String> clientTypes, int limit) {
 		StringBuilder sql = new StringBuilder("""
 				SELECT 
 				    subnet_group,
@@ -1145,6 +1159,10 @@ public class ClientEventRepository {
 		if (valves != null && !valves.isEmpty()) {
 			sql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
 			params.addAll(valves);
+		}
+		if (clientTypes != null && !clientTypes.isEmpty()) {
+			sql.append(" AND client_type IN (").append(String.join(",", Collections.nCopies(clientTypes.size(), "?"))).append(")");
+			params.addAll(clientTypes);
 		}
 
 		sql.append("""

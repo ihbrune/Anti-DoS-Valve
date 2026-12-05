@@ -243,21 +243,43 @@ public class EndpointAnalyticsService {
 			String statusFilter,
 			int limit
 	) {
+		return getEndpointAnalytics(
+				hours, referenceTime, servers, valves, null, excludeInternal, excludeAutomated, statusFilter, limit);
+	}
+
+	/**
+	 * Computes the aggregated endpoint analytics dashboard relative to {@code referenceTime},
+	 * optionally filtered to specific {@code clientTypes}.
+	 */
+	public EndpointAnalyticsDashboard getEndpointAnalytics(
+			int hours,
+			Instant referenceTime,
+			List<String> servers,
+			List<String> valves,
+			List<String> clientTypes,
+			boolean excludeInternal,
+			boolean excludeAutomated,
+			String statusFilter,
+			int limit
+	) {
 		int safeHours = hours > 0 ? hours : 24;
 		Instant now = referenceTime != null ? referenceTime : Instant.now();
 		Instant fromTime = now.minus(safeHours, ChronoUnit.HOURS);
 		String effStatus = (statusFilter != null && !statusFilter.isBlank()) ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
+		boolean filterByClientType = clientTypes != null && !clientTypes.isEmpty();
 
 		List<EndpointRollupRepository.EndpointSummary> rawSummaries;
 		int fetchLimit = excludeAutomated ? Math.max(limit * 4, 100) : limit * 2;
-		if (safeHours <= 24 && isWindowCoveredByClientEvents(fromTime)) {
-			// Query live from client_events when full window is retained there
-			rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
+		if (filterByClientType || (safeHours <= 24 && isWindowCoveredByClientEvents(fromTime))) {
+			// Query live from client_events when full window is retained there or clientTypes filtering is requested
+			rawSummaries = queryEndpointsFromClientEvents(
+					fromTime, now, servers, valves, clientTypes, excludeInternal, effStatus, fetchLimit);
 		} else {
 			// Query from endpoint_rollups for longer or historical windows
 			rawSummaries = endpointRollupRepository.findTopEndpoints(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
 			if (rawSummaries.isEmpty() && safeHours <= 24 && clientEventsOverlapWindow(fromTime, now)) {
-				rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, fetchLimit);
+				rawSummaries = queryEndpointsFromClientEvents(
+						fromTime, now, servers, valves, null, excludeInternal, effStatus, fetchLimit);
 			}
 		}
 
@@ -323,6 +345,7 @@ public class EndpointAnalyticsService {
 			Instant toTime,
 			List<String> servers,
 			List<String> valves,
+			List<String> clientTypes,
 			boolean excludeInternal,
 			String statusFilter,
 			int limit
@@ -360,6 +383,10 @@ public class EndpointAnalyticsService {
 		if (valves != null && !valves.isEmpty()) {
 			sql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
 			params.addAll(valves);
+		}
+		if (clientTypes != null && !clientTypes.isEmpty()) {
+			sql.append(" AND client_type IN (").append(String.join(",", Collections.nCopies(clientTypes.size(), "?"))).append(")");
+			params.addAll(clientTypes);
 		}
 
 		sql.append(" GROUP BY sample_uri, sample_method");
@@ -457,11 +484,28 @@ public class EndpointAnalyticsService {
 			List<String> servers,
 			List<String> valves
 	) {
+		return getEndpointDrilldown(endpoint, method, hours, referenceTime, servers, valves, null);
+	}
+
+	/**
+	 * Loads detailed forensic drilldown for a specific target endpoint relative to {@code referenceTime},
+	 * optionally filtered by {@code clientTypes}.
+	 */
+	public EndpointDrilldownDto getEndpointDrilldown(
+			String endpoint,
+			String method,
+			int hours,
+			Instant referenceTime,
+			List<String> servers,
+			List<String> valves,
+			List<String> clientTypes
+	) {
 		int safeHours = hours > 0 ? hours : 24;
 		Instant now = referenceTime != null ? referenceTime : Instant.now();
 		Instant fromTime = now.minus(safeHours, ChronoUnit.HOURS);
 		String cleanEndpoint = EndpointRollup.normalizeUri(endpoint);
 		String effMethod = (method != null && !method.isBlank()) ? method.trim().toUpperCase(Locale.ROOT) : "GET";
+		boolean filterByClientType = clientTypes != null && !clientTypes.isEmpty();
 
 		// 1. Fetch top subnets querying this endpoint
 		StringBuilder subnetSql = new StringBuilder("""
@@ -498,6 +542,10 @@ public class EndpointAnalyticsService {
 		if (valves != null && !valves.isEmpty()) {
 			subnetSql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
 			subnetParams.addAll(valves);
+		}
+		if (filterByClientType) {
+			subnetSql.append(" AND client_type IN (").append(String.join(",", Collections.nCopies(clientTypes.size(), "?"))).append(")");
+			subnetParams.addAll(clientTypes);
 		}
 
 		subnetSql.append(" GROUP BY subnet_group ORDER BY req_count DESC LIMIT 15");
@@ -550,6 +598,10 @@ public class EndpointAnalyticsService {
 			uaSql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
 			uaParams.addAll(valves);
 		}
+		if (filterByClientType) {
+			uaSql.append(" AND client_type IN (").append(String.join(",", Collections.nCopies(clientTypes.size(), "?"))).append(")");
+			uaParams.addAll(clientTypes);
+		}
 
 		uaSql.append(" GROUP BY sample_user_agent ORDER BY event_count DESC LIMIT 10");
 
@@ -563,7 +615,7 @@ public class EndpointAnalyticsService {
 		);
 
 		// 3. Hourly timeline and aggregate fallback from endpoint_rollups
-		List<EndpointHourlyPoint> hourlyTimeline = endpointRollupRepository != null
+		List<EndpointHourlyPoint> hourlyTimeline = (!filterByClientType && endpointRollupRepository != null)
 				? endpointRollupRepository.findEndpointTimeline(cleanEndpoint, effMethod, fromTime, now, servers, valves)
 						.stream()
 						.map(b -> new EndpointHourlyPoint(
@@ -594,7 +646,7 @@ public class EndpointAnalyticsService {
 			}
 		}
 
-		if (subnets.isEmpty() && endpointRollupRepository != null) {
+		if (!filterByClientType && subnets.isEmpty() && endpointRollupRepository != null) {
 			var rollupSummaryOpt = endpointRollupRepository.findEndpointSummary(
 					cleanEndpoint, effMethod, fromTime, now, servers, valves);
 			if (rollupSummaryOpt.isPresent() && rollupSummaryOpt.get().totalRequests() > 0) {

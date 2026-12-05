@@ -492,6 +492,20 @@ public class BrowserVersionSyncService {
 	}
 
 	/**
+	 * Detects User-Agent strings wrapped in literal surrounding double or single quotes
+	 * (e.g. {@code "\"Mozilla/5.0 ...\""}), a common signature of misquoted CLI/curl/scraping scripts
+	 * that genuine browsers never emit.
+	 */
+	public static boolean hasMalformedQuotedUserAgent(String userAgent) {
+		if (userAgent == null) {
+			return false;
+		}
+		String t = userAgent.trim();
+		return t.length() >= 4
+				&& ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")));
+	}
+
+	/**
 	 * Detects synthetic Chromium/Edge User-Agent randomizers carrying non-zero minor/build/patch
 	 * segments on major versions &ge; 105 (violating Chromium's mandatory {@code .0.0.0} User-Agent
 	 * Reduction since v101), while exempting native embedded WebViews, Cronet apps, and iOS shells.

@@ -50,7 +50,10 @@ import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
 import org.henbru.antidos.collector.model.ServerResourceNodeSummary;
 import org.henbru.antidos.collector.model.SubnetProfile;
 import org.henbru.antidos.collector.model.UserAgentAnalyticsDto;
+import org.henbru.antidos.collector.model.UserAgentAutoVerdict;
+import org.henbru.antidos.collector.model.BrowserVersionLagAssessment;
 import org.henbru.antidos.collector.model.UserAgentItemSummary;
+import org.henbru.antidos.collector.model.UserAgentManualOverride;
 import org.henbru.antidos.collector.report.DailyReportService;
 import org.henbru.antidos.collector.storage.HeartbeatRepository;
 import org.henbru.antidos.collector.storage.MonitoredValveRepository;
@@ -305,6 +308,7 @@ public class CollectorForensicTools {
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list (e.g. ['TOR_EXIT_NODE', 'DATACENTER']). Queries sampled client_events directly."),
 						"excludeInternal", boolProp("Exclude internal network traffic."),
 						"excludeAutomated", boolProp("Exclude automated health/sync prefixes and endpoints with >=90% internal traffic (default: false in forensic MCP; each returned endpoint carries isAutomatedService=true/false)."),
 						"status", enumProp(EVENT_STATUSES, "ALL", "Event status filter (default: ALL)."),
@@ -326,8 +330,10 @@ public class CollectorForensicTools {
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list (queries sampled client_events directly)."),
 						"suspiciousOnly", boolProp("Return only User-Agent items flagged as suspicious (default: false)."),
-						"limit", boundedIntProp(1, 100, 30, "Maximum User-Agent items to return (default: 30, max: 100).")
+						"limit", boundedIntProp(1, 100, 30, "Maximum User-Agent items to return (default: 30, max: 100)."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeAnalyzeUserAgents
@@ -636,11 +642,14 @@ public class CollectorForensicTools {
 				scopeSuffix
 		);
 
+		List<EndpointHeartbeat> displayedHeartbeats = full ? heartbeats : capList(heartbeats, 10);
 		Map<String, Object> fleetMap = new LinkedHashMap<>();
 		fleetMap.put("totalEndpoints", heartbeats.size());
 		fleetMap.put("onlineEndpoints", onlineEndpoints);
 		fleetMap.put("offlineEndpoints", heartbeats.size() - onlineEndpoints);
-		fleetMap.put("endpoints", full ? heartbeats : capList(heartbeats, 10));
+		fleetMap.put("metricsNote",
+				"Latest poll instant: heapUsedPercent spikes pre-GC (use query_server_resources minHeapFloorPct for leaks); cumulativeGcSecondsSinceJvmStart is cumulative since JVM start.");
+		fleetMap.put("endpoints", displayedHeartbeats.stream().map(CollectorForensicTools::formatHeartbeatForMcp).toList());
 		if (!full && heartbeats.size() > 10) {
 			fleetMap.put("endpointsTruncated", true);
 		}
@@ -662,6 +671,10 @@ public class CollectorForensicTools {
 		out.put("effectiveMode", properties.getEffectiveMode().name());
 		out.put("databaseDialect", dialect);
 		out.put("datasetHorizon", horizon);
+		String browserBaselineHint = knowledgeProvider.buildBrowserBaselineOneLiner();
+		if (browserBaselineHint != null) {
+			out.put("browserBaselineHint", browserBaselineHint);
+		}
 		out.put("analysisWindow", win);
 		out.put("windowMetrics", Map.of(
 				"totalRequests", totalRequests,
@@ -674,8 +687,8 @@ public class CollectorForensicTools {
 		out.put("monitoredValvesCount", monitoredValves.size());
 		if (full && !monitoredValves.isEmpty()) {
 			out.put("monitoredValvesNote", compactLongValvePatterns
-					? "Unchanged defaults omitted per valve (active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false). Patterns/descriptions >90 chars are abbreviated in fleet-wide view; pass servers=['<serverId>'] for full regexes."
-					: "Unchanged defaults omitted per valve: active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false.");
+					? "Omitted defaults: active=true, simulationMode=false, status=429, scope=CLIENT, masks=32/128, auth=ALL, cookies/authTrack/dynMit=false, zero dynamic counters. Patterns >90 chars abbreviated; pass servers=['<serverId>'] for full regexes."
+					: "Omitted defaults: active=true, simulationMode=false, status=429, scope=CLIENT, masks=32/128, auth=ALL, cookies/authTrack/dynMit=false, zero dynamic counters.");
 		}
 		out.put("monitoredValves", valveView);
 		Map<String, Object> activeMitigationsSummary = new LinkedHashMap<>();
@@ -1107,6 +1120,10 @@ public class CollectorForensicTools {
 		out.put("summary", summary);
 		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
+		if (dto.hasResourceTelemetry()) {
+			out.put("heapInterpretationNote",
+					"JVM heap naturally cycles up to 85-99% (maxHeapUsedPct) before garbage collection; check minHeapFloorPct and heapFloorDriftPct (post-GC baseline) rather than maxHeapUsedPct to assess memory leaks.");
+		}
 		if (dto.perServerSummary() != null && dto.perServerSummary().size() > 1) {
 			out.put("aggregationNote",
 					"Fleet-level peakBusyThreads/maxThreads sum thread pools across active nodes in the bucket; inspect perServerSummary and each bucket's peakServerId (peakServerBusyThreads/peakServerMaxThreads) for exact single-node saturation.");
@@ -1387,16 +1404,29 @@ public class CollectorForensicTools {
 		ResolvedWindow win = resolveWindow(args, 24);
 		List<String> servers = asStringList(args.get("servers"));
 		List<String> valves = asStringList(args.get("valves"));
+		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
 		String drilldownPath = asString(args.get("endpointDrilldown"));
+		boolean hasClientTypeFilter = clientTypes != null && !clientTypes.isEmpty();
+		Instant earliestEvent = hasClientTypeFilter
+				? knowledgeProvider.resolveDatasetHorizon().earliestEventSlotTime()
+				: null;
+		boolean windowPrecedesEvents = hasClientTypeFilter
+				&& (earliestEvent == null || win.from().isBefore(earliestEvent.minus(5, ChronoUnit.MINUTES)));
 
 		if (drilldownPath != null && !drilldownPath.isBlank()) {
 			String method = asStringOrDefault(args.get("method"), "GET");
 			EndpointAnalyticsService.EndpointDrilldownDto drilldown =
-					endpointAnalyticsService.getEndpointDrilldown(drilldownPath, method, win.hours(), win.to(), servers, valves);
+					endpointAnalyticsService.getEndpointDrilldown(
+							drilldownPath, method, win.hours(), win.to(), servers, valves, clientTypes);
 			Map<String, Object> out = new LinkedHashMap<>();
 			out.put("summary", "Endpoint drilldown (" + win.hours() + "h) for " + method + " " + drilldownPath + ".");
 			out.put("analysisWindow", win);
-			if (drilldown.topSubnets().isEmpty() && drilldown.totalRequests() > 0) {
+			if (hasClientTypeFilter) {
+				out.put("appliedClientTypes", clientTypes);
+			}
+			if (windowPrecedesEvents) {
+				out.put("clientEventsHorizonNote", buildClientEventsHorizonNote(earliestEvent));
+			} else if (drilldown.topSubnets().isEmpty() && drilldown.totalRequests() > 0) {
 				out.put("note", "Aggregate totals and hourlyTimeline were loaded from endpoint_rollups because raw per-client samples in client_events no longer cover this historical window. Use compare_traffic_windows or summarize_traffic_timeline to inspect active subnets in this period.");
 			}
 			out.put("drilldown", drilldown);
@@ -1412,7 +1442,7 @@ public class CollectorForensicTools {
 
 		EndpointAnalyticsService.EndpointAnalyticsDashboard dashboard =
 				endpointAnalyticsService.getEndpointAnalytics(
-						win.hours(), win.to(), servers, valves, effExcludeInternal, effExcludeAutomated, status, limit);
+						win.hours(), win.to(), servers, valves, clientTypes, effExcludeInternal, effExcludeAutomated, status, limit);
 
 		int endpointCount = dashboard.endpoints() != null ? dashboard.endpoints().size() : 0;
 		Map<String, Object> out = new LinkedHashMap<>();
@@ -1420,6 +1450,12 @@ public class CollectorForensicTools {
 				"Endpoint hotspots (%dh, status=%s): %d endpoints returned.",
 				win.hours(), status, endpointCount));
 		out.put("analysisWindow", win);
+		if (hasClientTypeFilter) {
+			out.put("appliedClientTypes", clientTypes);
+		}
+		if (windowPrecedesEvents) {
+			out.put("clientEventsHorizonNote", buildClientEventsHorizonNote(earliestEvent));
+		}
 		if (effExcludeAutomated && dashboard.excludedAutomatedEndpoints() > 0) {
 			out.put("note", "Note: excludeAutomated=true hid " + dashboard.excludedAutomatedEndpoints()
 					+ " automated/>=90%-internal endpoints (" + dashboard.excludedAutomatedRequests()
@@ -1429,18 +1465,30 @@ public class CollectorForensicTools {
 		return out;
 	}
 
+	private static String buildClientEventsHorizonNote(Instant earliestEvent) {
+		if (earliestEvent == null) {
+			return "clientTypes filters sampled client_events directly, and no raw client_events rows are retained in this dataset.";
+		}
+		return "clientTypes filters sampled client_events directly; retained client_events start at " + earliestEvent
+				+ " (ACTIVE events have shorter retention than BLOCKED/MARKED events).";
+	}
+
 	private Object executeAnalyzeUserAgents(Map<String, Object> args) {
 		if (analyticsService == null) {
 			throw new IllegalStateException("AnalyticsService is not available.");
 		}
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
 		List<String> servers = asStringList(args.get("servers"));
 		List<String> valves = asStringList(args.get("valves"));
+		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
+		boolean hasClientTypeFilter = clientTypes != null && !clientTypes.isEmpty();
 		boolean suspiciousOnly = asBoolean(args.get("suspiciousOnly"), false);
 		int limit = boundedInt(args.get("limit"), 30, 1, 100);
 
 		UserAgentAnalyticsDto dto = analyticsService.getUserAgentAnalytics(
-				win.hours(), win.from(), win.to(), servers, valves);
+				win.hours(), win.from(), win.to(), servers, valves, clientTypes);
 		List<UserAgentItemSummary> filteredItems = dto.userAgents() == null ? List.of() : dto.userAgents().stream()
 				.filter(item -> !suspiciousOnly || item.isSuspicious())
 				.limit(limit)
@@ -1454,12 +1502,14 @@ public class CollectorForensicTools {
 
 		List<Map<String, Object>> historicalRollups = List.of();
 		long[] nonSuspHistoricalSummary = null;
-		if (dto.totalSampledRequests() == 0 && windowPrecedesRawRetention) {
+		if (!hasClientTypeFilter && dto.totalSampledRequests() == 0 && windowPrecedesRawRetention) {
 			historicalRollups = queryHistoricalUserAgentRollups(win.from(), win.to(), suspiciousOnly, limit);
 			if (suspiciousOnly) {
 				nonSuspHistoricalSummary = queryHistoricalNonSuspiciousUaSummary(win.from(), win.to());
 			}
 		}
+
+		Map<String, Object> browserRef = knowledgeProvider.buildCompactBrowserReference();
 
 		Map<String, Object> out = new LinkedHashMap<>();
 		if (!historicalRollups.isEmpty() || (suspiciousOnly && nonSuspHistoricalSummary != null && nonSuspHistoricalSummary[1] > 0)) {
@@ -1496,8 +1546,12 @@ public class CollectorForensicTools {
 			out.put("summary", String.format(Locale.ROOT,
 					"User-Agent historical rollups (%dh): %d distinct UAs (%d requests across returned items).",
 					win.hours(), historicalRollups.size(), rollupReqTotal));
+			out.put("detailMode", detail);
 			out.put("dataSource", "user_agent_hourly_rollups");
 			out.put("analysisWindow", win);
+			if (browserRef != null) {
+				out.put("browserReleaseReference", browserRef);
+			}
 			out.put("totalSampledRequests", 0L);
 			out.put("totalSampledEvents", 0);
 			out.put("distinctUserAgents", historicalRollups.size());
@@ -1512,7 +1566,12 @@ public class CollectorForensicTools {
 		}
 
 		String confidenceMessage = dto.confidenceMessage();
-		if (dto.totalSampledRequests() == 0 && earliestEvent != null && win.to().isBefore(earliestEvent)) {
+		if (hasClientTypeFilter && windowPrecedesRawRetention) {
+			String ctNote = buildClientEventsHorizonNote(earliestEvent);
+			confidenceMessage = (confidenceMessage == null || confidenceMessage.isBlank())
+					? ctNote
+					: confidenceMessage + " " + ctNote;
+		} else if (dto.totalSampledRequests() == 0 && earliestEvent != null && win.to().isBefore(earliestEvent)) {
 			confidenceMessage = "Outside Raw Event Retention: Requested window (" + win.from() + " .. " + win.to()
 					+ ") precedes the earliest retained client_events record (" + earliestEvent
 					+ "), and no matching user_agent_hourly_rollups rows were found.";
@@ -1547,7 +1606,14 @@ public class CollectorForensicTools {
 		out.put("summary", String.format(
 				"User-Agent forensics (%dh): %d distinct UAs across %d sampled requests (%d suspicious in returned %d items).",
 				win.hours(), dto.distinctUserAgents(), dto.totalSampledRequests(), suspiciousCount, filteredItems.size()));
+		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
+		if (hasClientTypeFilter) {
+			out.put("appliedClientTypes", clientTypes);
+		}
+		if (browserRef != null) {
+			out.put("browserReleaseReference", browserRef);
+		}
 		out.put("totalSampledRequests", dto.totalSampledRequests());
 		out.put("totalSampledEvents", dto.totalSampledEvents());
 		out.put("distinctUserAgents", dto.distinctUserAgents());
@@ -1556,8 +1622,96 @@ public class CollectorForensicTools {
 		out.put("indicatorStats", dto.indicatorStats());
 		out.put("families", dto.families());
 		out.put("returnedItemsCount", filteredItems.size());
-		out.put("userAgents", filteredItems);
+		if (!full && !filteredItems.isEmpty()) {
+			out.put("summaryNote",
+					"Summary mode omits zero/default flags and caps topOrigins to 3 per User-Agent; pass detail='full' for all raw heuristic fields.");
+			out.put("userAgents", filteredItems.stream().map(CollectorForensicTools::compactUserAgentSummary).toList());
+		} else {
+			out.put("userAgents", filteredItems);
+		}
 		return out;
+	}
+
+	private static Map<String, Object> formatHeartbeatForMcp(EndpointHeartbeat h) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("serverId", h.serverId());
+		m.put("url", h.url());
+		m.put("online", h.online());
+		m.put("lastPollAt", h.lastPollAt());
+		m.put("lastSuccessAt", h.lastSuccessAt());
+		if (h.lastError() != null) {
+			m.put("lastError", h.lastError());
+		}
+		m.put("responseTimeMs", h.responseTimeMs());
+		m.put("valvesCount", h.valvesCount());
+		m.put("processCpuLoad", h.processCpuLoad());
+		m.put("systemCpuLoad", h.systemCpuLoad());
+		m.put("systemLoadAverage", h.systemLoadAverage());
+		m.put("heapUsedBytes", h.heapUsedBytes());
+		m.put("heapMaxBytes", h.heapMaxBytes());
+		m.put("heapUsedPercent", h.heapUsedPercent());
+		m.put("gcCollectionTimeMs", h.gcCollectionTimeMs());
+		if (h.gcCollectionTimeMs() != null) {
+			m.put("cumulativeGcSecondsSinceJvmStart", round1(h.gcCollectionTimeMs() / 1000.0));
+		}
+		m.put("tomcatBusyThreads", h.tomcatBusyThreads());
+		m.put("tomcatMaxThreads", h.tomcatMaxThreads());
+		return m;
+	}
+
+	private static Map<String, Object> compactUserAgentSummary(UserAgentItemSummary u) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("userAgent", u.userAgent());
+		m.put("family", u.family());
+		if (u.autoVerdict() != null) {
+			m.put("autoVerdict", u.autoVerdict());
+		}
+		m.put("isSuspicious", u.isSuspicious());
+		if (u.manualOverride() != null && u.manualOverride() != UserAgentManualOverride.AUTO) {
+			m.put("manualOverride", u.manualOverride());
+		}
+		m.put("totalRequests", u.totalRequests());
+		m.put("eventCount", u.eventCount());
+		m.put("blockedCount", u.blockedCount());
+		if (u.markedCount() > 0) {
+			m.put("markedCount", u.markedCount());
+		}
+		m.put("activeCount", u.activeCount());
+		m.put("authenticatedCount", u.authenticatedCount());
+		m.put("blockMarkRatioPercent", u.blockMarkRatioPercent());
+		m.put("distinctSubnets", u.distinctSubnets());
+		m.put("distinctAsns", u.distinctAsns());
+		if (u.datacenterRatioPercent() > 0.0) {
+			m.put("datacenterRatioPercent", u.datacenterRatioPercent());
+		}
+		if (u.internalRatioPercent() > 0.0) {
+			m.put("internalRatioPercent", u.internalRatioPercent());
+		}
+		if (u.uaMismatchRatioPercent() > 0.0) {
+			m.put("uaMismatchRatioPercent", u.uaMismatchRatioPercent());
+		}
+		if (u.suspicionReason() != null && !u.suspicionReason().isBlank()) {
+			m.put("suspicionReason", u.suspicionReason());
+		}
+		if (u.versionAssessment() != null && u.versionAssessment() != BrowserVersionLagAssessment.UNTRACKED) {
+			m.put("versionAssessment", u.versionAssessment());
+		}
+		if (u.parsedMajorVersion() != null) {
+			m.put("parsedMajorVersion", u.parsedMajorVersion());
+		}
+		if (u.versionLagMajors() != null && u.versionLagMajors() != 0) {
+			m.put("versionLagMajors", u.versionLagMajors());
+		}
+		if (u.mitigationMatchDetails() != null && !u.mitigationMatchDetails().isBlank()) {
+			m.put("mitigationMatchDetails", u.mitigationMatchDetails());
+		}
+		if (u.operatorNote() != null && !u.operatorNote().isBlank()) {
+			m.put("operatorNote", u.operatorNote());
+		}
+		if (u.topOrigins() != null && !u.topOrigins().isEmpty()) {
+			m.put("topOrigins", capList(u.topOrigins(), 3));
+		}
+		return m;
 	}
 
 	private List<Map<String, Object>> queryHistoricalUserAgentRollups(
@@ -2434,10 +2588,18 @@ public class CollectorForensicTools {
 		}
 		if (v.dynamicMitigationEnabled()) {
 			m.put("dynamicMitigationEnabled", true);
-			m.put("dynamicBlocksActiveCount", v.dynamicBlocksActiveCount());
-			m.put("dynamicBlocksBlockedRequests", v.dynamicBlocksBlockedRequests());
-			m.put("dynamicUaBlocksActiveCount", v.dynamicUaBlocksActiveCount());
-			m.put("dynamicUaBlocksBlockedRequests", v.dynamicUaBlocksBlockedRequests());
+			if (v.dynamicBlocksActiveCount() > 0) {
+				m.put("dynamicBlocksActiveCount", v.dynamicBlocksActiveCount());
+			}
+			if (v.dynamicBlocksBlockedRequests() > 0) {
+				m.put("dynamicBlocksBlockedRequests", v.dynamicBlocksBlockedRequests());
+			}
+			if (v.dynamicUaBlocksActiveCount() > 0) {
+				m.put("dynamicUaBlocksActiveCount", v.dynamicUaBlocksActiveCount());
+			}
+			if (v.dynamicUaBlocksBlockedRequests() > 0) {
+				m.put("dynamicUaBlocksBlockedRequests", v.dynamicUaBlocksBlockedRequests());
+			}
 			if (v.dynamicUaBlocksBypassedRequests() > 0) {
 				m.put("dynamicUaBlocksBypassedRequests", v.dynamicUaBlocksBypassedRequests());
 			}

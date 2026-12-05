@@ -2295,4 +2295,139 @@ class McpServerIntegrationTest {
 			properties.getMcp().setMaxResponseChars(previousGlobalCap);
 		}
 	}
+
+	@Test
+	void exposesBrowserReferenceQuotedUaAnomalyClientTypesFilterAndCompactUaSummary() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.MINUTES);
+		Instant ref = now.minus(10, ChronoUnit.MINUTES);
+		long slotKey = ref.getEpochSecond() / 60L;
+
+		jdbcTemplate.update(
+				"INSERT INTO endpoint_heartbeats (server_id, url, is_online, last_poll_at, last_success_at, response_time_ms, valves_count, cpu_process, cpu_system, system_load_avg, heap_used_bytes, heap_max_bytes, heap_used_percent, gc_time_ms, busy_threads, max_threads) "
+						+ "VALUES (?, ?, TRUE, ?, ?, 12, 1, 0.04, 0.10, 0.5, 500000000, 2000000000, 25.0, 2123026, 2, 600)",
+				"app-node-01", "https://app-node-01.example.com/status", Timestamp.from(ref), Timestamp.from(ref));
+
+		String quotedTorUa = "\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36\"";
+		List<ClientEvent> events = new java.util.ArrayList<>();
+		events.add(new ClientEvent(
+				null, "app-node-01", "Public-Web-Valve", slotKey, ref, "198.51.100.20",
+				4, 32, 3325256724L, 3325256724L, null, null, "198.51.100.0/24",
+				120, 0, false, ClientEvent.STATUS_MARKED, true, ref,
+				64520L, "Example Tor Relay Org", "DE", ClientType.TOR_EXIT_NODE,
+				EnrichmentStatus.ENRICHED, null, 1, 20, 0, 0, 0,
+				"GET", "/catalog/details", quotedTorUa, false, false));
+		events.add(new ClientEvent(
+				null, "app-node-01", "Public-Web-Valve", slotKey, ref, "203.0.113.45",
+				4, 32, 3405803821L, 3405803821L, null, null, "203.0.113.0/24",
+				80, 0, false, ClientEvent.STATUS_ACTIVE, true, ref,
+				64521L, "Example Residential ISP", "DE", ClientType.RESIDENTIAL,
+				EnrichmentStatus.ENRICHED, null, 1, 0, 10, 0, 0,
+				"GET", "/portal/course/catalog",
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
+				false, false));
+
+		// Seed 19 additional User-Agents so summary compaction keeps 20 items under 12 KB
+		for (int i = 1; i <= 19; i++) {
+			events.add(new ClientEvent(
+					null, "app-node-01", "Public-Web-Valve", slotKey, ref, "203.0.113." + (100 + i),
+					4, 32, 3405803776L + 100L + i, 3405803776L + 100L + i, null, null, "203.0.113.0/24",
+					30 + i, 0, true, ClientEvent.STATUS_BLOCKED, true, ref,
+					64522L, "Example Hosting Net", "DE", ClientType.DATACENTER,
+					EnrichmentStatus.ENRICHED, null, 1, 0, 0, 0, 0,
+					"GET", "/api/v1/search", "ScraperBot/" + i + ".0 (Linux)", false, false));
+		}
+		clientEventRepository.batchUpsert(events);
+
+		jdbcTemplate.update("""
+				INSERT INTO daily_reports (report_date, status, total_requests, total_blocked, total_marked,
+				    peak_requests_per_sec, peak_blocked_per_sec, peak_marked_per_sec, peak_valve_name, peak_server_id,
+				    server_count, incident_count, report_markdown)
+				VALUES ('2026-12-03', 'ATTACK_MITIGATED', 5000, 300, 10, 20.0, 2.0, 0.2, 'Public-Web-Valve', 'app-node-01', 2, 10,
+				        '# Daily Report 2026-12-03\n\n## 1. Executive Summary\nFleet totals here.')
+				""");
+
+		// 1. Overview & environment expose browser release reference and GC seconds helper
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":140,\"method\":\"tools/call\",\"params\":{\"name\":\"get_collector_overview\",\"arguments\":{\"hours\":24}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.browserBaselineHint", containsString("Chrome=")))
+				.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.metricsNote", containsString("minHeapFloorPct")))
+				.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.endpoints[0].cumulativeGcSecondsSinceJvmStart").value(2123.0));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":141,\"method\":\"tools/call\",\"params\":{\"name\":\"get_forensic_reference\",\"arguments\":{\"topic\":\"environment\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.browserReleaseReference.families.Chrome.plausiblePreviewUpToMajor").value(160));
+
+		// 2. analyze_endpoints supports clientTypes=['TOR_EXIT_NODE'] and excludes /portal/course/catalog from RESIDENTIAL
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":142,"method":"tools/call","params":{"name":"analyze_endpoints","arguments":{"hours":24,"clientTypes":["TOR_EXIT_NODE"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.appliedClientTypes[0]").value("TOR_EXIT_NODE"))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints.length()").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.dashboard.endpoints[0].cleanEndpoint").value("/catalog/details"));
+
+		// Invalid enum value rejected cleanly
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":143,"method":"tools/call","params":{"name":"analyze_endpoints","arguments":{"hours":24,"clientTypes":["NOT_A_TYPE"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("TOR_EXIT_NODE")));
+
+		// 3. analyze_user_agents detects quoted Chrome/158 anomaly, honors clientTypes, and compacts summary under 12 KB
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":144,"method":"tools/call","params":{"name":"analyze_user_agents","arguments":{"hours":24,"clientTypes":["TOR_EXIT_NODE"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.appliedClientTypes[0]").value("TOR_EXIT_NODE"))
+				.andExpect(jsonPath("$.result.structuredContent.browserReleaseReference.families.Chrome.stableMajor").value(157))
+				.andExpect(jsonPath("$.result.structuredContent.userAgents.length()").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.userAgents[0].isSuspicious").value(true))
+				.andExpect(jsonPath("$.result.structuredContent.userAgents[0].suspicionReason", containsString("literal quotes")));
+
+		MvcResult compactUaSummary = mockMvc.perform(post("/mcp?maxResponseChars=15000")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":145,"method":"tools/call","params":{"name":"analyze_user_agents","arguments":{"hours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("summary"))
+				.andExpect(jsonPath("$.result.structuredContent.returnedItemsCount").value(21))
+				.andExpect(jsonPath("$.result.structuredContent.truncated").doesNotExist())
+				.andReturn();
+		String uaSummaryText = objectMapper.readTree(compactUaSummary.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(uaSummaryText.length() < 12_000, "21 summary UAs should fit easily under 12 KB, got " + uaSummaryText.length());
+
+		// 4. Daily report TOC & sections clearly mark fleet-wide scope
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":146,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"report_toc","date":"2026-12-03"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"));
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":147,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"report_section","date":"2026-12-03","section":"1"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"));
+	}
 }

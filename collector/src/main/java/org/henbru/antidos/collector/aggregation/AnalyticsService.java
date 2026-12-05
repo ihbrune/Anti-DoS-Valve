@@ -504,6 +504,17 @@ public class AnalyticsService {
 			List<String> servers,
 			List<String> valves
 	) {
+		return getUserAgentAnalytics(hours, fromTime, toTime, servers, valves, null);
+	}
+
+	public UserAgentAnalyticsDto getUserAgentAnalytics(
+			int hours,
+			Instant fromTime,
+			Instant toTime,
+			List<String> servers,
+			List<String> valves,
+			List<String> clientTypes
+	) {
 		if (clientEventRepository == null) {
 			return UserAgentAnalyticsDto.empty(true, "ClientEventRepository is not available.");
 		}
@@ -512,7 +523,9 @@ public class AnalyticsService {
 		Instant from = fromTime != null ? fromTime : to.minus(safeHours, ChronoUnit.HOURS);
 
 		List<ClientEventRepository.RawUserAgentAggregation> rawList =
-				clientEventRepository.findUserAgentAggregations(from, to, servers, valves, 50);
+				(clientTypes != null && !clientTypes.isEmpty())
+						? clientEventRepository.findUserAgentAggregations(from, to, servers, valves, clientTypes, 50)
+						: clientEventRepository.findUserAgentAggregations(from, to, servers, valves, 50);
 
 		int totalSampledEvents = 0;
 		long totalSampledRequests = 0;
@@ -589,8 +602,9 @@ public class AnalyticsService {
 			double resRatio = totalGeo > 0 ? (row.residentialCount() * 100.0 / totalGeo) : 0.0;
 
 			// Top origins (subnets and ASNs)
-			List<UserAgentOriginSummary> origins = clientEventRepository.findUserAgentTopOrigins(
-					row.userAgent(), from, to, servers, valves, 6);
+			List<UserAgentOriginSummary> origins = (clientTypes != null && !clientTypes.isEmpty())
+					? clientEventRepository.findUserAgentTopOrigins(row.userAgent(), from, to, servers, valves, clientTypes, 6)
+					: clientEventRepository.findUserAgentTopOrigins(row.userAgent(), from, to, servers, valves, 6);
 
 			boolean mitigationMatch = false;
 			String mitigationDetails = null;
@@ -692,6 +706,10 @@ public class AnalyticsService {
 				if (family == UserAgentFamily.EMPTY) {
 					isSuspicious = true;
 					reasons.add("Empty User-Agent header");
+				}
+				if (BrowserVersionSyncService.hasMalformedQuotedUserAgent(row.userAgent())) {
+					isSuspicious = true;
+					reasons.add("Malformed User-Agent wrapped in literal quotes (script/CLI misquoting)");
 				}
 				if (incidentRatio >= 50.0 && totalIncidents >= 2) {
 					isSuspicious = true;

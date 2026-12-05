@@ -174,4 +174,18 @@ class BrowserVersionSyncServiceTest {
 				"ExampleApp/165 (Linux; U; Android 16; Cronet/157.0.8103.30)",
 				157));
 	}
+
+	@Test
+	void testMalformedQuotedUserAgentDetection() {
+		String quotedUa = "\"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36\"";
+		assertTrue(BrowserVersionSyncService.hasMalformedQuotedUserAgent(quotedUa));
+
+		// Chrome/158 itself remains a valid pre-release build against the 157 stable baseline
+		var assessment = service.assessUserAgent(UserAgentFamily.CHROME_DESKTOP, quotedUa);
+		assertEquals(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, assessment.assessment());
+		assertFalse(assessment.assessment().isSuspicious());
+
+		String normalUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36";
+		assertFalse(BrowserVersionSyncService.hasMalformedQuotedUserAgent(normalUa));
+	}
 }

@@ -494,6 +494,9 @@ public class UserAgentMemoryService {
 		} else if (family.isAutomated()) {
 			sigReasons.add(family == UserAgentFamily.BOT_CRAWLER ? "Crawler signature" : "Scraper / tool library signature");
 		}
+		if (BrowserVersionSyncService.hasMalformedQuotedUserAgent(in.userAgent())) {
+			sigReasons.add("Malformed User-Agent wrapped in literal quotes (script/CLI misquoting)");
+		}
 		if (versionAssessment == BrowserVersionLagAssessment.IMPLAUSIBLE_FUTURE) {
 			sigReasons.add(String.format(Locale.ROOT, "Implausible future version (%s v%s)", browserFamLabel, parsedMajor));
 		} else if (versionAssessment == BrowserVersionLagAssessment.FORGED_BUILD_ANOMALY) {

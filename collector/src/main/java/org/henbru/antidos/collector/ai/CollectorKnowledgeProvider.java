@@ -212,10 +212,58 @@ public class CollectorKnowledgeProvider {
 	}
 
 	private DailyReportService dailyReportService;
+	private org.henbru.antidos.collector.enrichment.BrowserVersionSyncService browserVersionSyncService;
 
 	@Autowired(required = false)
 	public void setDailyReportService(DailyReportService dailyReportService) {
 		this.dailyReportService = dailyReportService;
+	}
+
+	@Autowired(required = false)
+	public void setBrowserVersionSyncService(
+			org.henbru.antidos.collector.enrichment.BrowserVersionSyncService browserVersionSyncService) {
+		this.browserVersionSyncService = browserVersionSyncService;
+	}
+
+	public Map<String, Object> buildCompactBrowserReference() {
+		if (browserVersionSyncService == null) {
+			return null;
+		}
+		var overview = browserVersionSyncService.getOverview();
+		if (overview == null || overview.families() == null || overview.families().isEmpty()) {
+			return null;
+		}
+		Map<String, Object> families = new LinkedHashMap<>();
+		for (var fam : overview.families()) {
+			Map<String, Object> entry = new LinkedHashMap<>();
+			entry.put("stableMajor", fam.latestStableMajor());
+			entry.put("plausiblePreviewUpToMajor", fam.maxPreviewMajor() + 1);
+			entry.put("minSupportedMajor", fam.minSupportedMajor());
+			families.put(fam.familyName(), entry);
+		}
+		Map<String, Object> ref = new LinkedHashMap<>();
+		ref.put("families", families);
+		ref.put("uaReductionAndSpoofingNote",
+				"Major versions <= plausiblePreviewUpToMajor (for example Chrome/158) are legitimate current/beta/canary releases — do NOT classify them as future versions based on older model training cutoffs. Frozen tokens ('Intel Mac OS X 10_15_7', 'Windows NT 10.0', and '.0.0.0' minor/build/patch segments on Desktop Chrome/Edge >=101) are standard Browser UA-Reduction, not spoofing. Genuine UA spoofing indicators: literal surrounding quotes ('\"Mozilla/5.0 ...\"' from CLI/script misquoting), non-zero build/patch digits on Desktop Chrome/Edge >=105, or major > plausiblePreviewUpToMajor + 1.");
+		return ref;
+	}
+
+	public String buildBrowserBaselineOneLiner() {
+		if (browserVersionSyncService == null) {
+			return null;
+		}
+		var overview = browserVersionSyncService.getOverview();
+		if (overview == null || overview.families() == null || overview.families().isEmpty()) {
+			return null;
+		}
+		List<String> parts = new ArrayList<>();
+		for (var fam : overview.families()) {
+			parts.add(fam.familyName() + "=" + fam.latestStableMajor()
+					+ "(preview<=" + (fam.maxPreviewMajor() + 1) + ")");
+		}
+		return "Browser baseline (not future versions): "
+				+ String.join(", ", parts)
+				+ "; Mac OS X 10_15_7 & .0.0.0=UA-Reduction; literal quotes '\"...\"'=script anomaly.";
 	}
 
 	public DatasetHorizon resolveDatasetHorizon() {
@@ -494,6 +542,8 @@ public class CollectorKnowledgeProvider {
 		out.put("howToRead", "Read one section with get_forensic_reference(topic='report_section', date='"
 				+ report.reportDate() + "', section='<anchor>') or the resource "
 				+ URI_REPORTS_PREFIX + report.reportDate() + "/<anchor>. Read only the sections you need.");
+		out.put("scope", "FLEET_WIDE_ALL_SERVERS");
+		out.put("scopeNote", "Daily reports aggregate traffic, offenders, and mitigations across ALL monitored servers in the fleet. When investigating a single server, do not attribute fleet-wide report totals to that one node without checking server-scoped tools (summarize_traffic_timeline, analyze_endpoints, query_subnet_rollups with servers=[...]).");
 		out.put("contentTrust", REPORT_CONTENT_TRUST_NOTE);
 		return out;
 	}
@@ -537,6 +587,8 @@ public class CollectorKnowledgeProvider {
 		out.put("totalChars", total);
 		out.put("hasMore", hasMore);
 		out.put("nextOffset", hasMore ? end : null);
+		out.put("scope", "FLEET_WIDE_ALL_SERVERS");
+		out.put("scopeNote", "Daily reports aggregate traffic, offenders, and mitigations across ALL monitored servers in the fleet. When investigating a single server, do not attribute fleet-wide report totals to that one node without checking server-scoped tools (summarize_traffic_timeline, analyze_endpoints, query_subnet_rollups with servers=[...]).");
 		out.put("truncatedCells", prepared.truncatedCells());
 		out.put("contentTrust", REPORT_CONTENT_TRUST_NOTE);
 		out.put("markdown", text.substring(start, end));
@@ -716,6 +768,10 @@ public class CollectorKnowledgeProvider {
 		env.put("databaseDialect", dialect);
 		env.put("datasetHorizon", horizon);
 		env.put("sqlTimeFilterGuidance", sqlGuidance);
+		Map<String, Object> browserRef = buildCompactBrowserReference();
+		if (browserRef != null) {
+			env.put("browserReleaseReference", browserRef);
+		}
 		env.put("retentionConfig", Map.of(
 				"retentionDays", properties.getRetentionDays(),
 				"activeEventRetentionHours", properties.getActiveEventRetentionHours(),
