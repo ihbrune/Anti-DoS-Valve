@@ -3,6 +3,9 @@ package org.henbru.antidos.collector.ai;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -67,6 +70,7 @@ public class McpServerController {
 	public static final String HEADER_PROTOCOL_VERSION = "MCP-Protocol-Version";
 	public static final String HEADER_MCP_METHOD = "Mcp-Method";
 	public static final String HEADER_MCP_NAME = "Mcp-Name";
+	public static final String HEADER_MAX_RESPONSE_CHARS = "X-MCP-Max-Response-Chars";
 
 	public static final String PROTOCOL_2026_07_28 = "2026-07-28";
 	public static final String DEFAULT_PROTOCOL_VERSION = PROTOCOL_2026_07_28;
@@ -207,71 +211,97 @@ public class McpServerController {
 		String effectiveSessionId = (incomingSessionId != null && !incomingSessionId.isBlank())
 				? incomingSessionId.trim()
 				: null;
-		SessionState touchedSession = effectiveSessionId != null ? touchSession(effectiveSessionId) : null;
+		Integer requestOverride;
+		try {
+			requestOverride = extractClientMaxResponseCharsOverride(request, null);
+		} catch (McpRpcException ex) {
+			recordTransportRejection(actor, httpClientName,
+					trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post",
+					trimmedHeaderName != null ? trimmedHeaderName : "-",
+					ex.outcome, ex.getMessage());
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, trimmedHeaderVer,
+					jsonRpcError(topLevelId, ex.code, ex.getMessage()));
+		}
+		SessionState touchedSession = effectiveSessionId != null
+				? touchSession(effectiveSessionId, requestOverride)
+				: null;
 		String resolvedClientName = (touchedSession != null && touchedSession.clientName() != null && !touchedSession.clientName().isBlank())
 				? touchedSession.clientName()
 				: httpClientName;
 
+		Integer resolvedOverride = requestOverride != null
+				? requestOverride
+				: (touchedSession != null ? touchedSession.maxResponseCharsOverride() : null);
+		int effectiveMaxResponseChars = resolvedOverride != null
+				? resolvedOverride
+				: properties.getMcp().getMaxResponseChars();
+
 		ResponseHeadersHolder headersHolder = new ResponseHeadersHolder(effectiveSessionId, actor, resolvedClientName);
+		headersHolder.requestMaxResponseCharsOverride = requestOverride;
 		if (trimmedHeaderVer != null) {
 			headersHolder.protocolVersion = trimmedHeaderVer;
 		}
 
-		if (root.isArray()) {
-			if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
-				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
-						"JSON-RPC batching is not supported in stateless MCP 2026-07-28.");
-				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
-						jsonRpcError(null, ERR_INVALID_REQUEST,
-								"JSON-RPC batching is not supported in stateless MCP 2026-07-28."));
+		McpRequestContext.setMaxResponseChars(effectiveMaxResponseChars);
+		try {
+			if (root.isArray()) {
+				if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
+					recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+							"JSON-RPC batching is not supported in stateless MCP 2026-07-28.");
+					return jsonResponse(request, HttpStatus.BAD_REQUEST, null, PROTOCOL_2026_07_28,
+							jsonRpcError(null, ERR_INVALID_REQUEST,
+									"JSON-RPC batching is not supported in stateless MCP 2026-07-28."));
+				}
+				if (root.isEmpty()) {
+					recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+							"JSON-RPC batch array must not be empty.");
+					return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+							jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
+				}
+				if (root.size() > MAX_BATCH_SIZE) {
+					recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
+							"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages.");
+					return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
+							jsonRpcError(null, ERR_INVALID_REQUEST,
+									"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages."));
+				}
+				List<Map<String, Object>> batchResponses = new ArrayList<>();
+				for (JsonNode item : root) {
+					Optional<Map<String, Object>> resp = processSingleMessage(item, headersHolder);
+					resp.ifPresent(batchResponses::add);
+				}
+				if (batchResponses.isEmpty()) {
+					return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
+				}
+				return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, batchResponses);
 			}
-			if (root.isEmpty()) {
-				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
-						"JSON-RPC batch array must not be empty.");
-				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
-						jsonRpcError(null, ERR_INVALID_REQUEST, "JSON-RPC batch array must not be empty."));
-			}
-			if (root.size() > MAX_BATCH_SIZE) {
-				recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
-						"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages.");
-				return jsonResponse(request, HttpStatus.BAD_REQUEST, headersHolder.sessionId, headersHolder.protocolVersion,
-						jsonRpcError(null, ERR_INVALID_REQUEST,
-								"JSON-RPC batch size exceeds maximum of " + MAX_BATCH_SIZE + " messages."));
-			}
-			List<Map<String, Object>> batchResponses = new ArrayList<>();
-			for (JsonNode item : root) {
-				Optional<Map<String, Object>> resp = processSingleMessage(item, headersHolder);
-				resp.ifPresent(batchResponses::add);
-			}
-			if (batchResponses.isEmpty()) {
-				return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
-			}
-			return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, batchResponses);
-		}
 
-		if (root.isObject()) {
-			Optional<Map<String, Object>> headerError = validateTransportHeaders(
-					root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
-			if (headerError.isPresent()) {
-				String reqMethod = root.has("method") && root.get("method").isTextual()
-						? root.get("method").asText().trim()
-						: (trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post");
-				String errMsg = extractJsonRpcErrorMessage(headerError.get());
-				recordTransportRejection(headersHolder.actor, headersHolder.clientName, reqMethod,
-						trimmedHeaderName != null ? trimmedHeaderName : "-", "HEADER_MISMATCH", errMsg);
-				return jsonResponse(request, HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
+			if (root.isObject()) {
+				Optional<Map<String, Object>> headerError = validateTransportHeaders(
+						root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
+				if (headerError.isPresent()) {
+					String reqMethod = root.has("method") && root.get("method").isTextual()
+							? root.get("method").asText().trim()
+							: (trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post");
+					String errMsg = extractJsonRpcErrorMessage(headerError.get());
+					recordTransportRejection(headersHolder.actor, headersHolder.clientName, reqMethod,
+							trimmedHeaderName != null ? trimmedHeaderName : "-", "HEADER_MISMATCH", errMsg);
+					return jsonResponse(request, HttpStatus.BAD_REQUEST, null, headersHolder.protocolVersion, headerError.get());
+				}
+				Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
+				if (singleResponse.isEmpty()) {
+					return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
+				}
+				return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
 			}
-			Optional<Map<String, Object>> singleResponse = processSingleMessage(root, headersHolder);
-			if (singleResponse.isEmpty()) {
-				return acceptedEmptyResponse(request, headersHolder.sessionId, headersHolder.protocolVersion);
-			}
-			return jsonResponse(request, HttpStatus.OK, headersHolder.sessionId, headersHolder.protocolVersion, singleResponse.get());
-		}
 
-		recordTransportRejection(headersHolder.actor, headersHolder.clientName, "http/post", "-", "INVALID_REQUEST",
-				"Expected a JSON-RPC 2.0 object or batch array.");
-		return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
-				jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
+			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "http/post", "-", "INVALID_REQUEST",
+					"Expected a JSON-RPC 2.0 object or batch array.");
+			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
+					jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
+		} finally {
+			McpRequestContext.clear();
+		}
 	}
 
 	/**
@@ -579,7 +609,11 @@ public class McpServerController {
 		if (PROTOCOL_2026_07_28.equals(negotiatedVersion)) {
 			headersHolder.sessionId = null;
 		} else {
-			headersHolder.sessionId = createSession(headersHolder.clientName);
+			Integer initOverride = headersHolder.requestMaxResponseCharsOverride;
+			if (initOverride == null) {
+				initOverride = extractMaxResponseCharsFromInitParams(params);
+			}
+			headersHolder.sessionId = createSession(headersHolder.clientName, initOverride);
 		}
 		headersHolder.protocolVersion = negotiatedVersion;
 		if (telemetryService != null) {
@@ -705,8 +739,13 @@ public class McpServerController {
 		try {
 			Object output = spec.handler().apply(args);
 			String jsonText = objectMapper.writeValueAsString(output);
-			long responseBytes = jsonText.getBytes(StandardCharsets.UTF_8).length;
 			JsonNode structuredNode = objectMapper.readTree(jsonText);
+			int maxResponseChars = McpRequestContext.getMaxResponseChars();
+			if (maxResponseChars > 0 && jsonText.length() > maxResponseChars) {
+				structuredNode = enforceJsonCharBudget(structuredNode, maxResponseChars);
+				jsonText = objectMapper.writeValueAsString(structuredNode);
+			}
+			long responseBytes = jsonText.getBytes(StandardCharsets.UTF_8).length;
 			boolean truncated = isPayloadTruncated(structuredNode);
 			Object structured = objectMapper.treeToValue(structuredNode, Object.class);
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
@@ -1006,13 +1045,13 @@ public class McpServerController {
 			headers.set(HttpHeaders.VARY, HttpHeaders.ORIGIN);
 			headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "POST, DELETE, OPTIONS");
 			headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
-					"Content-Type, Accept, Authorization, X-AntiDoS-Token, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name");
+					"Content-Type, Accept, Authorization, X-AntiDoS-Token, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, X-MCP-Max-Response-Chars");
 			headers.set(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
 					"MCP-Protocol-Version, Mcp-Session-Id");
 		}
 	}
 
-	private String createSession(String clientName) {
+	private String createSession(String clientName, Integer maxResponseCharsOverride) {
 		Instant now = Instant.now();
 		if (activeSessions.size() >= MAX_SESSIONS) {
 			Instant cutoff = now.minus(SESSION_TTL);
@@ -1025,13 +1064,188 @@ public class McpServerController {
 			}
 		}
 		String id = UUID.randomUUID().toString();
-		activeSessions.put(id, new SessionState(now, clientName));
+		activeSessions.put(id, new SessionState(now, clientName, maxResponseCharsOverride));
 		return id;
 	}
 
-	private SessionState touchSession(String sessionId) {
+	private SessionState touchSession(String sessionId, Integer requestOverride) {
 		return activeSessions.computeIfPresent(sessionId,
-				(k, v) -> new SessionState(Instant.now(), v.clientName()));
+				(k, v) -> new SessionState(
+						Instant.now(),
+						v.clientName(),
+						requestOverride != null ? requestOverride : v.maxResponseCharsOverride()));
+	}
+
+	private static Integer extractClientMaxResponseCharsOverride(HttpServletRequest request, JsonNode initParams) {
+		if (request != null) {
+			String rawParam = request.getParameter("maxResponseChars");
+			if (rawParam == null || rawParam.isBlank()) {
+				rawParam = request.getParameter("maxChars");
+			}
+			if (rawParam != null && !rawParam.isBlank()) {
+				return parseMaxResponseCharsValue(rawParam.trim(), "query parameter 'maxResponseChars'");
+			}
+			String rawHeader = request.getHeader(HEADER_MAX_RESPONSE_CHARS);
+			if (rawHeader != null && !rawHeader.isBlank()) {
+				return parseMaxResponseCharsValue(rawHeader.trim(), "header '" + HEADER_MAX_RESPONSE_CHARS + "'");
+			}
+		}
+		return extractMaxResponseCharsFromInitParams(initParams);
+	}
+
+	private static Integer extractMaxResponseCharsFromInitParams(JsonNode initParams) {
+		if (initParams == null || !initParams.isObject()) {
+			return null;
+		}
+		JsonNode capNode = initParams.path("capabilities").path("experimental").path("maxResponseChars");
+		if (capNode.isMissingNode() || capNode.isNull()) {
+			return null;
+		}
+		if (capNode.isIntegralNumber()) {
+			return McpRequestContext.normalizeBudget(capNode.asInt());
+		}
+		if (capNode.isTextual() && !capNode.asText().isBlank()) {
+			return parseMaxResponseCharsValue(capNode.asText().trim(), "capabilities.experimental.maxResponseChars");
+		}
+		return null;
+	}
+
+	private static Integer parseMaxResponseCharsValue(String raw, String sourceLabel) {
+		try {
+			int parsed = Integer.parseInt(raw);
+			return McpRequestContext.normalizeBudget(parsed);
+		} catch (NumberFormatException ex) {
+			throw new McpRpcException(ERR_INVALID_PARAMS,
+					"Invalid " + sourceLabel + " value '" + raw
+							+ "'; expected 0 (unlimited) or integer between "
+							+ McpRequestContext.MIN_RESPONSE_CHARS + " and "
+							+ McpRequestContext.MAX_RESPONSE_CHARS + ".");
+		}
+	}
+
+	private JsonNode enforceJsonCharBudget(JsonNode node, int maxChars) {
+		if (!(node instanceof ObjectNode rootObj)) {
+			return node;
+		}
+		int reserveForNote = 220;
+		int targetLen = Math.max(512, maxChars - reserveForNote);
+		boolean trimmedAny = false;
+
+		for (int round = 0; round < 32 && jsonLength(rootObj) > targetLen; round++) {
+			ArrayNode largestArr = findLargestArrayNode(rootObj);
+			if (largestArr == null || largestArr.isEmpty()) {
+				break;
+			}
+			int curSize = largestArr.size();
+			int keep = curSize > 1 ? Math.max(1, curSize / 2) : 0;
+			for (int i = curSize - 1; i >= keep; i--) {
+				largestArr.remove(i);
+			}
+			trimmedAny = true;
+		}
+
+		rootObj.put("truncated", true);
+		rootObj.put("maxResponseCharsApplied", maxChars);
+		String note = "Response compacted to fit maxResponseChars=" + maxChars
+				+ "; narrow filters (servers, date, hours, limit) or increase maxResponseChars for full output.";
+		rootObj.put("truncationNote", note);
+		if (!trimmedAny && jsonLength(rootObj) <= maxChars) {
+			return rootObj;
+		}
+
+		for (int round = 0; round < 24 && jsonLength(rootObj) > maxChars; round++) {
+			if (!shortenLongestTextField(rootObj, maxChars)) {
+				break;
+			}
+		}
+		while (jsonLength(rootObj) > maxChars) {
+			ArrayNode largestArr = findLargestArrayNode(rootObj);
+			if (largestArr == null || largestArr.isEmpty()) {
+				break;
+			}
+			largestArr.remove(largestArr.size() - 1);
+		}
+		return rootObj;
+	}
+
+	private int jsonLength(JsonNode node) {
+		try {
+			return objectMapper.writeValueAsString(node).length();
+		} catch (Exception e) {
+			return 0;
+		}
+	}
+
+	private ArrayNode findLargestArrayNode(ObjectNode rootObj) {
+		ArrayNode best = null;
+		int bestScore = 0;
+		var it = rootObj.fields();
+		while (it.hasNext()) {
+			var entry = it.next();
+			JsonNode val = entry.getValue();
+			if (val instanceof ArrayNode arr && !arr.isEmpty()) {
+				int len = jsonLength(arr);
+				if (len > bestScore) {
+					bestScore = len;
+					best = arr;
+				}
+			} else if (val instanceof ObjectNode nested) {
+				var nestedIt = nested.fields();
+				while (nestedIt.hasNext()) {
+					var ne = nestedIt.next();
+					if (ne.getValue() instanceof ArrayNode arr && !arr.isEmpty()) {
+						int len = jsonLength(arr);
+						if (len > bestScore) {
+							bestScore = len;
+							best = arr;
+						}
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	private static boolean shortenLongestTextField(ObjectNode rootObj, int maxChars) {
+		ObjectNode bestParent = null;
+		String bestKey = null;
+		int bestLen = 120;
+		var it = rootObj.fields();
+		while (it.hasNext()) {
+			var entry = it.next();
+			if (entry.getValue() instanceof TextNode tn) {
+				int len = tn.asText().length();
+				if (len > bestLen) {
+					bestLen = len;
+					bestParent = rootObj;
+					bestKey = entry.getKey();
+				}
+			} else if (entry.getValue() instanceof ObjectNode nested) {
+				var nestedIt = nested.fields();
+				while (nestedIt.hasNext()) {
+					var ne = nestedIt.next();
+					if (ne.getValue() instanceof TextNode tn) {
+						int len = tn.asText().length();
+						if (len > bestLen) {
+							bestLen = len;
+							bestParent = nested;
+							bestKey = ne.getKey();
+						}
+					}
+				}
+			}
+		}
+		if (bestParent == null || bestKey == null) {
+			return false;
+		}
+		String raw = bestParent.get(bestKey).asText();
+		int nextLen = Math.max(80, Math.min(raw.length() / 2, maxChars / 3));
+		String suffix = "… [truncated]";
+		if (nextLen >= raw.length()) {
+			return false;
+		}
+		bestParent.put(bestKey, raw.substring(0, nextLen) + suffix);
+		return true;
 	}
 
 	private void recordTransportRejection(
@@ -1239,13 +1453,14 @@ public class McpServerController {
 		}
 	}
 
-	private record SessionState(Instant lastSeenAt, String clientName) {}
+	private record SessionState(Instant lastSeenAt, String clientName, Integer maxResponseCharsOverride) {}
 
 	private static final class ResponseHeadersHolder {
 		String sessionId;
 		String protocolVersion;
 		String actor;
 		String clientName;
+		Integer requestMaxResponseCharsOverride;
 
 		ResponseHeadersHolder(String sessionId, String actor, String clientName) {
 			this.sessionId = sessionId;

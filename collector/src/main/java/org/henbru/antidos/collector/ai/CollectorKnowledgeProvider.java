@@ -102,7 +102,7 @@ public class CollectorKnowledgeProvider {
 		m.put("dim_user_agent", "`id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `parsed_major_version`, `is_bot`, `first_seen_at`, `last_seen_at`, `total_lifetime_requests`, `total_blocked_requests`, `total_marked_requests`, `last_24h_requests`, `last_24h_blocked_requests`, `last_24h_auth_requests`, `auto_verdict`, `auto_pillar`, `manual_override`, `operator_note`");
 		m.put("user_agent_hourly_rollups", "`id`, `bucket_start`, `bucket_end`, `ua_id` (FK -> `dim_user_agent.id`, fleet-wide), `total_requests`, `event_count`, `blocked_requests`, `marked_requests`, `incident_events`, `authenticated_requests`, `internal_requests`, `datacenter_requests`, `residential_requests`, `returning_requests`, `distinct_subnets`, `distinct_asns`, `evaluated_verdict`");
 		m.put("endpoint_rollups", "`id`, `bucket_start`, `server_id`, `valve_name`, `clean_endpoint`, `sample_method`, `total_requests`, `blocked_requests`, `marked_requests`, `active_requests`, `authenticated_requests`, `internal_requests`, `crawler_requests`, `distinct_clients`, `distinct_subnets`, `distinct_user_agents`");
-		m.put("server_resource_rollups", "`bucket_start`, `bucket_minutes`, `server_id`, `sample_count`, `min_process_cpu_pct`, `sum_process_cpu_pct`, `max_process_cpu_pct`, `min_heap_used_pct`, `sum_heap_used_pct`, `max_heap_used_pct`, `min_busy_threads`, `sum_busy_threads`, `max_busy_threads`, `last_max_threads`, `gc_count_delta`, `gc_time_delta_ms`, `gc_elapsed_ms`, `min_response_time_ms`, `sum_response_time_ms`, `max_response_time_ms`");
+		m.put("server_resource_rollups", "`bucket_start`, `bucket_minutes` (always `5` in persisted rows; coarser 60m/120m intervals in `query_server_resources` are aggregated in memory at query time), `server_id`, `sample_count`, `min_process_cpu_pct`, `sum_process_cpu_pct`, `max_process_cpu_pct`, `min_heap_used_pct`, `sum_heap_used_pct`, `max_heap_used_pct`, `min_busy_threads`, `sum_busy_threads`, `max_busy_threads`, `last_max_threads`, `gc_count_delta`, `gc_time_delta_ms`, `gc_elapsed_ms`, `min_response_time_ms`, `sum_response_time_ms`, `max_response_time_ms`");
 		m.put("mitigation_rules", "`id`, `cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`");
 		m.put("mitigation_ua_rules", "`id`, `ua_hash_32`, `raw_user_agent`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`");
 		m.put("mitigation_audit_log", "`id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`");
@@ -673,6 +673,11 @@ public class CollectorKnowledgeProvider {
 			sqlGuidance.put("liveLast24hFilter", epochMs
 					? "bucket_start >= (unixepoch('now') - 86400) * 1000"
 					: "bucket_start >= datetime('now', '-24 hours')");
+			if (epochMs) {
+				sqlGuidance.put("isoToEpochMillisExample", "unixepoch('2026-12-03T06:00:00Z') * 1000");
+				sqlGuidance.put("timestampMathTip",
+						"Prefer unixepoch('YYYY-MM-DDTHH:MM:SSZ') * 1000 (or get_forensic_reference(topic='sql_predicates', date='YYYY-MM-DD')) instead of calculating 13-digit epoch-millisecond literals manually.");
+			}
 			sqlGuidance.put("snapshotRelative24hFilter",
 					formatSqlTimeWindowPredicate("bucket_start", refMinus24h, ref));
 		}
@@ -781,6 +786,10 @@ public class CollectorKnowledgeProvider {
 			info.put("latestTimestamp", bounds.latest());
 		});
 		info.put("columns", TABLE_COLUMNS_REF.getOrDefault(matched, "Consult DB_FORENSICS_GUIDE.md or PRAGMA/information_schema."));
+		if ("server_resource_rollups".equals(matched)) {
+			info.put("storageNote",
+					"Persisted rows always use 5-minute buckets (bucket_minutes = 5). Do not filter for bucket_minutes = 60 or 120 in SQL; group or sum 5-minute rows instead, or call query_server_resources.");
+		}
 		return info;
 	}
 

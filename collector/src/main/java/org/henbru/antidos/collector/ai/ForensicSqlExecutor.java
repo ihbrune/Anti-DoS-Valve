@@ -1,5 +1,6 @@
 package org.henbru.antidos.collector.ai;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.HikariPoolMXBean;
@@ -16,6 +17,7 @@ import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -103,6 +105,9 @@ public class ForensicSqlExecutor {
 			"CURRENT_SETTING", "PG_SHOW_ALL_SETTINGS", "PG_CURRENT_LOGFILE", "PG_CONF_LOAD_TIME"
 	);
 
+	private static final Pattern EPOCH_MILLIS_LITERAL_PATTERN = Pattern.compile("\\b([1-4]\\d{12})\\b");
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	public record SqlQueryResult(
 			String dialect,
 			long executionTimeMs,
@@ -111,8 +116,9 @@ public class ForensicSqlExecutor {
 			boolean truncated,
 			int appliedLimit,
 			List<Map<String, Object>> rows,
-			@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-			String emptyResultHint
+			String emptyResultHint,
+			Map<String, String> detectedTimestampsUtc,
+			String truncationHint
 	) {
 		public SqlQueryResult(
 				String dialect,
@@ -122,12 +128,72 @@ public class ForensicSqlExecutor {
 				boolean truncated,
 				int appliedLimit,
 				List<Map<String, Object>> rows) {
-			this(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, null);
+			this(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, null, null, null);
+		}
+
+		public SqlQueryResult(
+				String dialect,
+				long executionTimeMs,
+				List<String> columns,
+				int rowCount,
+				boolean truncated,
+				int appliedLimit,
+				List<Map<String, Object>> rows,
+				String emptyResultHint) {
+			this(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, emptyResultHint, null, null);
 		}
 
 		public SqlQueryResult withEmptyResultHint(String hint) {
-			return new SqlQueryResult(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, hint);
+			return new SqlQueryResult(
+					dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows,
+					hint, detectedTimestampsUtc, truncationHint);
 		}
+
+		public SqlQueryResult withHints(
+				String emptyHint,
+				Map<String, String> detectedTs,
+				String truncHint) {
+			return new SqlQueryResult(
+					dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows,
+					emptyHint, detectedTs, truncHint);
+		}
+
+		public SqlQueryResult withCappedRows(
+				List<Map<String, Object>> cappedRows,
+				String truncHint,
+				Map<String, String> detectedTs,
+				String emptyHint) {
+			return new SqlQueryResult(
+					dialect, executionTimeMs, columns, cappedRows.size(), true, appliedLimit, cappedRows,
+					emptyHint, detectedTs, truncHint);
+		}
+	}
+
+	/**
+	 * Extracts distinct 13-digit epoch-millisecond literals ({@code 2001..2128}) from SQL text
+	 * so LLM callers can immediately verify whether manual timestamp arithmetic landed on the
+	 * intended UTC window.
+	 */
+	public static Map<String, String> extractEpochMillisLiterals(String sql) {
+		if (sql == null || sql.isBlank()) {
+			return null;
+		}
+		Matcher m = EPOCH_MILLIS_LITERAL_PATTERN.matcher(sql);
+		Map<String, String> resolved = new LinkedHashMap<>();
+		while (m.find() && resolved.size() < 8) {
+			String raw = m.group(1);
+			if (resolved.containsKey(raw)) {
+				continue;
+			}
+			try {
+				long epochMs = Long.parseLong(raw);
+				if (epochMs >= 1_000_000_000_000L && epochMs <= 4_999_999_999_999L) {
+					resolved.put(raw, Instant.ofEpochMilli(epochMs).toString());
+				}
+			} catch (NumberFormatException ignored) {
+			}
+		}
+		return resolved.isEmpty() ? null : resolved;
 	}
 
 	public record PoolDiagnostics(

@@ -428,7 +428,68 @@ class ServerResourceServiceTest {
 				"Findings after anchorTs (Day C) must be excluded from Day B report");
 	}
 
+	@Test
+	void testMultiServerCorrelationExposesPerServerSummaryAndBucketPeakServerAttribution() {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant peakBucket = now.minus(1, ChronoUnit.HOURS);
+
+		try {
+			resourceRollupRepository.batchUpsert(List.of(
+					makeRollupForServer("app-node-01", peakBucket, 8.0, 22.0, 20.0, 45.0, 50, 600, 1_500L, 300_000L),
+					makeRollupForServer("blog-node-01", peakBucket, 92.0, 99.5, 45.0, 96.0, 600, 600, 210_000L, 300_000L)
+			));
+
+			ServerResourceCorrelationDto dto = serverResourceService.getCorrelation(
+					6, now.minus(6, ChronoUnit.HOURS), now.plus(1, ChronoUnit.HOURS),
+					List.of("app-node-01", "blog-node-01"), null, 60);
+			assertNotNull(dto.perServerSummary());
+			assertEquals(2, dto.perServerSummary().size());
+
+			// Highest-stressed server comes first with exact single-node saturation (600/600 = 100%)
+			var top = dto.perServerSummary().get(0);
+			assertEquals("blog-node-01", top.serverId());
+			assertEquals(600, top.maxBusyThreads());
+			assertEquals(600, top.maxThreads());
+			assertEquals(100.0, top.maxBusyThreadsPct());
+			assertEquals(peakBucket, top.peakBucketStart());
+
+			var second = dto.perServerSummary().get(1);
+			assertEquals("app-node-01", second.serverId());
+			assertEquals(50, second.maxBusyThreads());
+
+			// Fleet-level maxThreads sums across both nodes (1200), while the bucket carries peakServerId attribution
+			assertEquals(650, dto.peakBusyThreads());
+			assertEquals(1200, dto.maxThreads());
+			ResourceCorrelationPoint pt = dto.points().stream()
+					.filter(p -> p.bucketStart().equals(peakBucket))
+					.findFirst()
+					.orElseThrow();
+			assertEquals("blog-node-01", pt.peakServerId());
+			assertEquals(600, pt.peakServerBusyThreads());
+			assertEquals(600, pt.peakServerMaxThreads());
+		} finally {
+			jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id IN ('app-node-01', 'blog-node-01')");
+		}
+	}
+
 	private static ServerResourceRollup makeRollup(
+			Instant bucketStart,
+			double avgCpu,
+			double peakCpu,
+			double floorHeap,
+			double peakHeap,
+			int peakThreads,
+			int maxThreads,
+			long gcTimeMs,
+			long gcElapsedMs
+	) {
+		return makeRollupForServer(
+				TEST_SERVER, bucketStart, avgCpu, peakCpu, floorHeap, peakHeap,
+				peakThreads, maxThreads, gcTimeMs, gcElapsedMs);
+	}
+
+	private static ServerResourceRollup makeRollupForServer(
+			String serverId,
 			Instant bucketStart,
 			double avgCpu,
 			double peakCpu,
@@ -445,7 +506,7 @@ class ServerResourceServiceTest {
 				null,
 				bucketStart,
 				5,
-				TEST_SERVER,
+				serverId,
 				samples,
 				samples, avgCpu - 5.0, avgCpu * samples, peakCpu,
 				samples, avgCpu, (avgCpu + 5.0) * samples, Math.min(100.0, peakCpu + 5.0),

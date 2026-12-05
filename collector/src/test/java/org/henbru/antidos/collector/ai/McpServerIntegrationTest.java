@@ -2154,4 +2154,145 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.isError").value(false))
 				.andExpect(jsonPath("$.result.structuredContent.findings[0].suggestedConfigXml").isNotEmpty());
 	}
+
+	@Test
+	void enforcesPerClientMaxResponseCharsOverrideSqlEpochEchoAndCompactMultiDayResources() throws Exception {
+		Instant ref = Instant.parse("2026-12-05T12:00:00Z");
+		Instant peakTs = Instant.parse("2026-12-03T06:35:00Z");
+
+		// Seed 14 pre-telemetry traffic days (2 buckets per day = 28 buckets > 24 threshold) + 2 resource telemetry nodes
+		List<ClientSubnetRollup> rollups = new java.util.ArrayList<>();
+		for (int d = 14; d >= 1; d--) {
+			Instant dayStart = ref.minus(d, ChronoUnit.DAYS).truncatedTo(ChronoUnit.DAYS);
+			for (int h : new int[] {6, 12}) {
+				Instant b = dayStart.plus(h, ChronoUnit.HOURS);
+				rollups.add(new ClientSubnetRollup(
+						0L, b, b.plus(1, ChronoUnit.HOURS), 60,
+						"blog-node-01", "BLOG-VALVE", "198.51.100." + (10 + d) + "/24",
+						2000L + d * 100L, 1800L, 200L + d * 100L, 0L, 15, 2, 10, 150, 8,
+						64512L, "Example Transit", "DE", ClientType.DATACENTER,
+						b, 0L, 2000L, 0L, 2000L, 0L));
+			}
+		}
+		subnetRollupRepository.batchUpsert(rollups);
+
+		serverResourceRollupRepository.batchUpsert(List.of(
+				new ServerResourceRollup(
+						null, peakTs, 5, "blog-node-01",
+						60, 60, 12.0, 91.0 * 60, 99.5, 60, 15.0, 20.0 * 60, 40.0,
+						60, 1.5, 3.0 * 60, 5.2, 60, 20.0, 42.0 * 60, 91.0,
+						400_000_000L, 1_800_000_000L, 2_000_000_000L,
+						60, 200, 590L * 60, 600, 600, 25L, 210_000L, 300_000L,
+						60, 20L, 110L * 60, 2100L, ref),
+				new ServerResourceRollup(
+						null, peakTs, 5, "app-node-01",
+						60, 60, 5.0, 10.0 * 60, 24.0, 60, 8.0, 12.0 * 60, 20.0,
+						60, 0.3, 0.5 * 60, 1.1, 60, 15.0, 28.0 * 60, 50.0,
+						300_000_000L, 1_000_000_000L, 2_000_000_000L,
+						60, 10, 40L * 60, 80, 600, 2L, 1_500L, 300_000L,
+						60, 5L, 15L * 60, 60L, ref)
+		));
+
+		// Seed 32 valves with long 180-char regexes
+		String longRegex = "(/alpha/beta|/gamma/delta|/catalog/search|/portal/course/catalog|/blog/wp-login|/xmlrpc\\.php|/api/v1/items|/api/v2/export|/metrics/status){1,2}.*";
+		for (int s = 1; s <= 4; s++) {
+			String sid = s == 1 ? "blog-node-01" : "app-node-0" + s;
+			for (int v = 1; v <= 8; v++) {
+				jdbcTemplate.update(
+						"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, allowed_requests_per_slot, slot_length, number_of_slots, relevant_paths, non_relevant_paths, always_allowed_ips, dynamic_mitigation_enabled, last_updated_at) "
+								+ "VALUES (?, ?, ?, 100, 10, 20, ?, ?, ?, ?, ?)",
+						sid, "VALVE-" + v, v, longRegex, longRegex, "192\\.0\\.2\\..*", v == 1, Timestamp.from(ref));
+			}
+		}
+
+		// 1. query_server_resources returns perServerSummary, peakServerId, and collapses pre-telemetry zero-sample days cleanly
+		MvcResult resCorr = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 130, "method", "tools/call",
+								"params", Map.of("name", "query_server_resources", "arguments", Map.of(
+										"hours", 360, "referenceTime", ref.toString()))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.perServerSummary[0].serverId").value("blog-node-01"))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.perServerSummary[0].maxBusyThreads").value(600))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.topPeakBuckets[0].peakServerId").value("blog-node-01"))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.preTelemetryTrafficSummary.daysCount").isNumber())
+				.andReturn();
+		String resCorrText = objectMapper.readTree(resCorr.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(resCorrText.length() < 12_000, "Compacted multi-day resource response must be small, got " + resCorrText.length());
+
+		// 2. execute_forensic_sql echoes 13-digit epoch-ms literals as UTC & schema table ref explains bucket_minutes = 5
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":131,"method":"tools/call","params":{"name":"execute_forensic_sql","arguments":{"sql":"SELECT server_id FROM server_resource_rollups WHERE bucket_start >= 1796330400000 AND bucket_start < 1796334000000"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.detectedTimestampsUtc['1796330400000']").value("2026-12-03T20:40:00Z"))
+				.andExpect(jsonPath("$.result.structuredContent.detectedTimestampsUtc['1796334000000']").value("2026-12-03T21:40:00Z"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":132,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"schema","table":"server_resource_rollups"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.storageNote", containsString("bucket_minutes = 5")));
+
+		// 3. Per-client URL ?maxResponseChars=3000 & header X-MCP-Max-Response-Chars=3000 keep oversized responses valid JSON <= 3000 chars
+		MvcResult cappedOverview = mockMvc.perform(post("/mcp?maxResponseChars=3000")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":133,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.truncated").value(true))
+				.andExpect(jsonPath("$.result.structuredContent.maxResponseCharsApplied").value(3000))
+				.andReturn();
+		String cappedText = objectMapper.readTree(cappedOverview.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(cappedText.length() <= 3000, "Expected capped overview <= 3000 chars, got " + cappedText.length());
+		assertTrue(objectMapper.readTree(cappedText).isObject(), "Capped overview must remain valid JSON");
+
+		MvcResult headerCappedSql = mockMvc.perform(post("/mcp")
+						.header("X-MCP-Max-Response-Chars", "2500")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":134,"method":"tools/call","params":{"name":"execute_forensic_sql","arguments":{"sql":"SELECT server_id, valve_name, relevant_paths, non_relevant_paths FROM monitored_valves"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.truncated").value(true))
+				.andReturn();
+		String sqlCappedText = objectMapper.readTree(headerCappedSql.getResponse().getContentAsString())
+				.path("result").path("content").get(0).path("text").asText();
+		assertTrue(sqlCappedText.length() <= 2500, "Expected header-capped SQL <= 2500 chars, got " + sqlCappedText.length());
+		assertTrue(objectMapper.readTree(sqlCappedText).isObject(), "Header-capped SQL must remain valid JSON");
+
+		// 4. Client passing ?maxResponseChars=0 overrides global collector.mcp.max-response-chars
+		int previousGlobalCap = properties.getMcp().getMaxResponseChars();
+		properties.getMcp().setMaxResponseChars(2200);
+		try {
+			MvcResult uncappedForClient = mockMvc.perform(post("/mcp?maxResponseChars=0")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":135,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24,"detail":"full"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(false))
+					.andExpect(jsonPath("$.result.structuredContent.monitoredValvesCount").value(32))
+					.andExpect(jsonPath("$.result.structuredContent.truncated").doesNotExist())
+					.andReturn();
+			String uncappedText = objectMapper.readTree(uncappedForClient.getResponse().getContentAsString())
+					.path("result").path("content").get(0).path("text").asText();
+			assertTrue(uncappedText.length() > 2200, "Expected ?maxResponseChars=0 to bypass global 2200 cap");
+		} finally {
+			properties.getMcp().setMaxResponseChars(previousGlobalCap);
+		}
+	}
 }

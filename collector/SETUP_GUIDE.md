@@ -1024,19 +1024,34 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 | `mcp.audit-log-enabled` | `COLLECTOR_MCP_AUDIT_LOG_ENABLED` | `true` | Emits structured single-line logs via the `MCP_AUDIT` logger for all MCP RPC calls, rejections, latencies, and response sizes. |
 | `mcp.sql-tool-enabled` | `COLLECTOR_MCP_SQL_TOOL_ENABLED` | `true` | Enables or disables the guarded read-only `execute_forensic_sql` tool. |
 | `mcp.sql-allowed-roles` | `COLLECTOR_MCP_SQL_ALLOWED_ROLES` | *(all roles)* | Token roles (`ADMIN`, `OPERATOR`, `AI_AGENT`, `VIEWER`) allowed to use `execute_forensic_sql`. Roles that are not listed do not see the tool and receive `FORBIDDEN` when calling it. Omitted or empty means all roles. Requests without a token (loopback access while no tokens are configured) are never role-restricted. See [Restricting Free-Form SQL by Role, and Residual Risks](#4-restricting-free-form-sql-by-role-and-residual-risks). |
-| `mcp.sql-allowed-roles` | `COLLECTOR_MCP_SQL_ALLOWED_ROLES` | *(all roles)* | Token roles (`ADMIN`, `OPERATOR`, `AI_AGENT`, `VIEWER`) allowed to use `execute_forensic_sql`. Roles that are not listed do not see the tool and receive `FORBIDDEN` when calling it. Omitted or empty means all roles. Requests without a token (loopback access while no tokens are configured) are never role-restricted. See [Restricting Free-Form SQL by Role](#restricting-free-form-sql-by-role-and-residual-risks). |
 | `mcp.sql-allowed-in-demo-mode` | `COLLECTOR_MCP_SQL_ALLOWED_IN_DEMO_MODE` | `false` | Keeps `execute_forensic_sql` disabled in `collector.demo-mode=true` unless explicitly opted in. |
 | `mcp.sql-query-timeout-seconds` | `COLLECTOR_MCP_SQL_QUERY_TIMEOUT_SECONDS` | `10` | Hard JDBC statement + active cancellation watchdog timeout in seconds (`1..60`). |
 | `mcp.sql-max-rows` | `COLLECTOR_MCP_SQL_MAX_ROWS` | `200` | Maximum number of rows returned per SQL query (`1..1000`). |
 | `mcp.sql-max-cell-chars` | `COLLECTOR_MCP_SQL_MAX_CELL_CHARS` | `500` | Maximum character length per returned cell before truncation (`64..8000`). |
 | `mcp.sql-max-result-bytes` | `COLLECTOR_MCP_SQL_MAX_RESULT_BYTES` | `1048576` | Result byte budget and SQLite `SQLITE_LIMIT_LENGTH` cap (`65536..16777216`). |
 | `mcp.max-concurrent-requests` | `COLLECTOR_MCP_MAX_CONCURRENT_REQUESTS` | `2` | Maximum concurrent MCP tool/resource executions (`1..16`). |
+| `mcp.max-response-chars` | `COLLECTOR_MCP_MAX_RESPONSE_CHARS` | `0` | Optional global character cap for MCP tool JSON responses (`0` disables the cap; positive values are clamped to `2000..500000`). Clients can override this per URL or header without changing server config. |
 | `mcp.tool-profile` | `COLLECTOR_MCP_TOOL_PROFILE` | `full` | Tool advertisement profile (`full` or `compact` for small-context local LLMs). |
 | `mcp.datasource.isolated-pool-enabled` | `COLLECTOR_MCP_DATASOURCE_ISOLATED_POOL_ENABLED` | `true` | Uses a dedicated read-only pool (`SQLite OPEN_READONLY` or PostgreSQL `READ ONLY` session) isolated from Collector ingestion. |
 | `mcp.datasource.url` | `COLLECTOR_MCP_DATASOURCE_URL` | *(primary URL)* | Optional dedicated JDBC URL (for example a PostgreSQL read-replica) for MCP forensic SQL queries. |
 | `mcp.datasource.username` | `COLLECTOR_MCP_DATASOURCE_USERNAME` | *(primary user)* | Optional dedicated read-only PostgreSQL role (e.g. `antidos_readonly` with `SELECT`-only grants on telemetry tables, excluding `system_settings` via `REVOKE SELECT ON system_settings FROM antidos_readonly`). |
 | `mcp.datasource.password` | `COLLECTOR_MCP_DATASOURCE_PASSWORD` | *(primary pass)* | Password for the optional dedicated MCP read-only database user. |
 | `mcp.datasource.max-pool-size` | `COLLECTOR_MCP_DATASOURCE_MAX_POOL_SIZE` | `2` | Maximum connections in the isolated MCP forensic SQL pool (`1..8`). |
+
+#### Per-Client Response Size Override (Unsloth Studio & Small-Context MCP Clients)
+Some MCP clients (such as Unsloth Studio with its 16,000-character tool-output cutoff) truncate raw tool JSON if a response exceeds their client limit, which breaks JSON parsing for the model. Instead of setting `collector.mcp.max-response-chars` globally for every client, each client can specify its own character budget directly when registering the MCP server:
+
+* **URL Query Parameter (works in any MCP client UI):**
+  ```text
+  http://127.0.0.1:8090/mcp?maxResponseChars=15000
+  ```
+  (Alias `?maxChars=15000` is also supported. Pass `?maxResponseChars=0` to disable a server-wide global cap for a high-context client.)
+* **HTTP Header (optional):**
+  ```text
+  X-MCP-Max-Response-Chars: 15000
+  ```
+* **Precedence:** Per-request query parameter / `X-MCP-Max-Response-Chars` header > session-level value captured on `initialize` (including `params.capabilities.experimental.maxResponseChars`) > global `collector.mcp.max-response-chars`. Authentication tokens must still be sent via `Authorization: Bearer <token>` or `X-AntiDoS-Token` (`?token=` remains disabled on `/mcp`).
+* When a response would exceed the caller's effective `maxResponseChars`, the Collector compacts arrays or truncates rows gracefully into valid JSON with `"truncated": true` and a hint to narrow filters (`servers`, `date`, `hours`, `limit`), while never bypassing `mcp.sql-max-rows` or `mcp.sql-max-result-bytes`.
 
 ### 3. Exposed MCP Capabilities & Observability
 * **Resources & Templates (`resources/list`, `resources/templates/list`, `resources/read`):**

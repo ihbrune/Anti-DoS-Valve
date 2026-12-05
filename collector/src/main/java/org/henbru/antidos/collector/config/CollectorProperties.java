@@ -894,6 +894,7 @@ public class CollectorProperties {
 		private int sqlMaxCellChars = 500;
 		private int sqlMaxResultBytes = 1_048_576;
 		private int maxConcurrentRequests = 2;
+		private int maxResponseChars = 0;
 		private String toolProfile = "full";
 		private List<CollectorTokenRole> sqlAllowedRoles = defaultSqlAllowedRoles();
 		private McpDatasourceConfig datasource = new McpDatasourceConfig();
@@ -995,6 +996,21 @@ public class CollectorProperties {
 
 		public void setMaxConcurrentRequests(int maxConcurrentRequests) {
 			this.maxConcurrentRequests = Math.max(1, Math.min(16, maxConcurrentRequests));
+		}
+
+		/**
+		 * Optional default response character ceiling for MCP tool payloads ({@code 0} disables
+		 * the extra character cap). Individual clients can override this per URL query parameter
+		 * ({@code ?maxResponseChars=15000}) or HTTP header ({@code X-MCP-Max-Response-Chars}).
+		 */
+		public int getMaxResponseChars() {
+			return maxResponseChars;
+		}
+
+		public void setMaxResponseChars(int maxResponseChars) {
+			this.maxResponseChars = maxResponseChars <= 0
+					? 0
+					: Math.max(2_000, Math.min(500_000, maxResponseChars));
 		}
 
 		public String getToolProfile() {

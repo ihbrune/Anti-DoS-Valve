@@ -47,6 +47,7 @@ import org.henbru.antidos.collector.model.MitigationUaRule;
 import org.henbru.antidos.collector.model.MonitoredValve;
 import org.henbru.antidos.collector.model.NetworkAnnotation;
 import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
+import org.henbru.antidos.collector.model.ServerResourceNodeSummary;
 import org.henbru.antidos.collector.model.SubnetProfile;
 import org.henbru.antidos.collector.model.UserAgentAnalyticsDto;
 import org.henbru.antidos.collector.model.UserAgentItemSummary;
@@ -644,8 +645,11 @@ public class CollectorForensicTools {
 			fleetMap.put("endpointsTruncated", true);
 		}
 
+		boolean compactLongValvePatterns = full && (servers == null || servers.isEmpty()) && monitoredValves.size() > 8;
 		List<?> valveView = monitoredValves.stream()
-				.map(full ? CollectorForensicTools::fullValveSummary : CollectorForensicTools::compactValveSummary)
+				.map(full
+						? (v -> fullValveSummary(v, compactLongValvePatterns))
+						: CollectorForensicTools::compactValveSummary)
 				.toList();
 
 		Map<String, Object> out = new LinkedHashMap<>();
@@ -669,8 +673,9 @@ public class CollectorForensicTools {
 		out.put("fleetEndpoints", fleetMap);
 		out.put("monitoredValvesCount", monitoredValves.size());
 		if (full && !monitoredValves.isEmpty()) {
-			out.put("monitoredValvesNote",
-					"Unchanged defaults omitted per valve: active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false.");
+			out.put("monitoredValvesNote", compactLongValvePatterns
+					? "Unchanged defaults omitted per valve (active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false). Patterns/descriptions >90 chars are abbreviated in fleet-wide view; pass servers=['<serverId>'] for full regexes."
+					: "Unchanged defaults omitted per valve: active=true, simulationMode=false, httpStatusCode=429, counterScope=CLIENT, ipv4SubnetMask=32, ipv6SubnetMask=128, relevantAuthScope=ALL, activeSampleThreshold=0, visitorCookieEnabled=false, authTrackingEnabled=false, dynamicMitigationEnabled=false.");
 		}
 		out.put("monitoredValves", valveView);
 		Map<String, Object> activeMitigationsSummary = new LinkedHashMap<>();
@@ -1061,9 +1066,25 @@ public class CollectorForensicTools {
 		org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto =
 				serverResourceService.getCorrelation(win.hours(), win.from(), win.to(), servers, valves, null);
 
+		String topServerNote = "";
+		if (dto.perServerSummary() != null && !dto.perServerSummary().isEmpty()) {
+			ServerResourceNodeSummary top = dto.perServerSummary().getFirst();
+			topServerNote = String.format(
+					Locale.ROOT,
+					" | Top stressed server: %s (threads peak %s/%s [%s%%], CPU peak %s%%, GC peak %s%% at %s)",
+					top.serverId(),
+					top.maxBusyThreads() != null ? top.maxBusyThreads() : "N/A",
+					top.maxThreads() != null ? top.maxThreads() : "N/A",
+					top.maxBusyThreadsPct() != null ? top.maxBusyThreadsPct() : "N/A",
+					top.maxProcessCpuPct() != null ? top.maxProcessCpuPct() : "N/A",
+					top.peakGcOverheadPct() != null ? top.peakGcOverheadPct() : "N/A",
+					top.peakBucketStart() != null ? top.peakBucketStart() : "N/A"
+			);
+		}
+
 		String summary = String.format(
 				Locale.ROOT,
-				"Server resource correlation (%dh, %dm buckets): %d samples | Requests: %d (blocked: %d, marked: %d) | CPU avg/peak: %s%% / %s%% | Heap floor/peak: %s%% / %s%% | Busy threads avg/peak: %s%% / %s%% | GC overhead avg/peak: %s%% / %s%%.",
+				"Server resource correlation (%dh, %dm buckets): %d samples | Requests: %d (blocked: %d, marked: %d) | CPU avg/peak: %s%% / %s%% | Heap floor/peak: %s%% / %s%% | Busy threads avg/peak: %s%% / %s%% | GC overhead avg/peak: %s%% / %s%%%s.",
 				dto.hours(),
 				dto.bucketMinutes(),
 				dto.totalSamples(),
@@ -1077,7 +1098,8 @@ public class CollectorForensicTools {
 				dto.avgBusyThreadsPct() != null ? dto.avgBusyThreadsPct() : "N/A",
 				dto.peakBusyThreadsPct() != null ? dto.peakBusyThreadsPct() : "N/A",
 				dto.avgGcOverheadPct() != null ? dto.avgGcOverheadPct() : "N/A",
-				dto.peakGcOverheadPct() != null ? dto.peakGcOverheadPct() : "N/A"
+				dto.peakGcOverheadPct() != null ? dto.peakGcOverheadPct() : "N/A",
+				topServerNote
 		);
 
 		List<ResourceCorrelationPoint> pts = dto.points() != null ? dto.points() : List.of();
@@ -1085,28 +1107,143 @@ public class CollectorForensicTools {
 		out.put("summary", summary);
 		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
-		if (full || pts.size() <= 48) {
-			out.put("correlation", dto);
+		if (dto.perServerSummary() != null && dto.perServerSummary().size() > 1) {
+			out.put("aggregationNote",
+					"Fleet-level peakBusyThreads/maxThreads sum thread pools across active nodes in the bucket; inspect perServerSummary and each bucket's peakServerId (peakServerBusyThreads/peakServerMaxThreads) for exact single-node saturation.");
+		}
+		int maxChars = McpRequestContext.getMaxResponseChars();
+		if (full || pts.size() <= 24) {
+			Map<String, Object> fullCorr = fullCorrelationMap(dto, pts);
+			out.put("correlation", fullCorr);
+			if (full && maxChars > 0 && estimateJsonLength(out) > maxChars) {
+				out.put("correlation", compactResourceCorrelation(
+						dto,
+						pts,
+						"detail='full' exceeded maxResponseChars=" + maxChars
+								+ "; compacted into perServerSummary, dailySummary, and topPeakBuckets. Filter by servers=['<serverId>'] or narrow hours for every bucket."));
+			}
 		} else {
-			out.put("correlation", compactResourceCorrelation(dto, pts));
+			out.put("correlation", compactResourceCorrelation(dto, pts, null));
 		}
 		return out;
 	}
 
-	private static Map<String, Object> compactResourceCorrelation(
+	private static int estimateJsonLength(Object obj) {
+		try {
+			return JSON_PARSER.writeValueAsString(obj).length();
+		} catch (Exception e) {
+			return Integer.MAX_VALUE;
+		}
+	}
+
+	private static void putCorrelationHeader(
+			Map<String, Object> target,
+			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto) {
+		target.put("windowFrom", dto.windowFrom());
+		target.put("windowTo", dto.windowTo());
+		target.put("hours", dto.hours());
+		target.put("bucketMinutes", dto.bucketMinutes());
+		target.put("totalSamples", dto.totalSamples());
+		target.put("totalRequests", dto.totalRequests());
+		target.put("totalBlocked", dto.totalBlocked());
+		target.put("totalMarked", dto.totalMarked());
+		putIfNotNull(target, "avgProcessCpuPct", dto.avgProcessCpuPct());
+		putIfNotNull(target, "peakProcessCpuPct", dto.peakProcessCpuPct());
+		putIfNotNull(target, "minHeapFloorPct", dto.minHeapFloorPct());
+		putIfNotNull(target, "avgHeapUsedPct", dto.avgHeapUsedPct());
+		putIfNotNull(target, "maxHeapPeakPct", dto.maxHeapPeakPct());
+		putIfNotNull(target, "heapFloorDriftPct", dto.heapFloorDriftPct());
+		putIfNotNull(target, "avgBusyThreadsPct", dto.avgBusyThreadsPct());
+		putIfNotNull(target, "peakBusyThreadsPct", dto.peakBusyThreadsPct());
+		putIfNotNull(target, "peakBusyThreads", dto.peakBusyThreads());
+		putIfNotNull(target, "maxThreads", dto.maxThreads());
+		target.put("totalGcTimeMs", dto.totalGcTimeMs());
+		target.put("totalGcCount", dto.totalGcCount());
+		putIfNotNull(target, "avgGcOverheadPct", dto.avgGcOverheadPct());
+		putIfNotNull(target, "peakGcOverheadPct", dto.peakGcOverheadPct());
+		putIfNotNull(target, "avgResponseTimeMs", dto.avgResponseTimeMs());
+		putIfNotNull(target, "peakResponseTimeMs", dto.peakResponseTimeMs());
+		target.put("hasResourceTelemetry", dto.hasResourceTelemetry());
+		target.put("hasTrafficTelemetry", dto.hasTrafficTelemetry());
+		if (dto.perServerSummary() != null && !dto.perServerSummary().isEmpty()) {
+			target.put("perServerSummary", dto.perServerSummary());
+		}
+	}
+
+	private static Map<String, Object> fullCorrelationMap(
 			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto,
 			List<ResourceCorrelationPoint> pts) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		putCorrelationHeader(m, dto);
+		m.put("points", pts.stream().map(CollectorForensicTools::toNonNullPointMap).toList());
+		return m;
+	}
+
+	private static Map<String, Object> toNonNullPointMap(ResourceCorrelationPoint p) {
+		Map<String, Object> m = new LinkedHashMap<>();
+		m.put("bucketStart", p.bucketStart());
+		m.put("totalRequests", p.totalRequests());
+		m.put("allowedRequests", p.allowedRequests());
+		m.put("blockedRequests", p.blockedRequests());
+		if (p.markedRequests() > 0) {
+			m.put("markedRequests", p.markedRequests());
+		}
+		m.put("sampleCount", p.sampleCount());
+		putIfNotNull(m, "avgProcessCpuPct", p.avgProcessCpuPct());
+		putIfNotNull(m, "maxProcessCpuPct", p.maxProcessCpuPct());
+		putIfNotNull(m, "avgSystemCpuPct", p.avgSystemCpuPct());
+		putIfNotNull(m, "maxSystemLoadAvg", p.maxSystemLoadAvg());
+		putIfNotNull(m, "minHeapUsedPct", p.minHeapUsedPct());
+		putIfNotNull(m, "avgHeapUsedPct", p.avgHeapUsedPct());
+		putIfNotNull(m, "maxHeapUsedPct", p.maxHeapUsedPct());
+		putIfNotNull(m, "avgBusyThreads", p.avgBusyThreads());
+		putIfNotNull(m, "maxBusyThreads", p.maxBusyThreads());
+		putIfNotNull(m, "maxThreads", p.maxThreads());
+		putIfNotNull(m, "avgBusyThreadsPct", p.avgBusyThreadsPct());
+		putIfNotNull(m, "maxBusyThreadsPct", p.maxBusyThreadsPct());
+		putIfNotNull(m, "gcOverheadPct", p.gcOverheadPct());
+		if (p.gcTimeDeltaMs() > 0) {
+			m.put("gcTimeDeltaMs", p.gcTimeDeltaMs());
+		}
+		if (p.gcCountDelta() > 0) {
+			m.put("gcCountDelta", p.gcCountDelta());
+		}
+		putIfNotNull(m, "avgResponseTimeMs", p.avgResponseTimeMs());
+		putIfNotNull(m, "maxResponseTimeMs", p.maxResponseTimeMs());
+		putIfNotNull(m, "peakServerId", p.peakServerId());
+		putIfNotNull(m, "peakServerBusyThreads", p.peakServerBusyThreads());
+		putIfNotNull(m, "peakServerMaxThreads", p.peakServerMaxThreads());
+		return m;
+	}
+
+	private static void putIfNotNull(Map<String, Object> m, String key, Object val) {
+		if (val != null) {
+			m.put(key, val);
+		}
+	}
+
+	private static Map<String, Object> compactResourceCorrelation(
+			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto,
+			List<ResourceCorrelationPoint> pts,
+			String customNote) {
 		Map<LocalDate, List<ResourceCorrelationPoint>> byDay = new TreeMap<>();
 		for (ResourceCorrelationPoint p : pts) {
 			LocalDate day = p.bucketStart().atZone(ZoneOffset.UTC).toLocalDate();
 			byDay.computeIfAbsent(day, d -> new ArrayList<>()).add(p);
 		}
 
-		List<Map<String, Object>> dailySummary = new ArrayList<>(byDay.size());
+		List<Map<String, Object>> zeroSampleDays = new ArrayList<>();
+		List<Map<String, Object>> telemetryDays = new ArrayList<>();
+		long zeroSampleTotalReqs = 0L;
+		long zeroSampleBlocked = 0L;
+		String zeroFromDate = null;
+		String zeroToDate = null;
+
 		for (Map.Entry<LocalDate, List<ResourceCorrelationPoint>> entry : byDay.entrySet()) {
 			List<ResourceCorrelationPoint> dayPts = entry.getValue();
 			long reqs = 0L;
 			long blk = 0L;
+			long daySamples = 0L;
 			double cpuSum = 0.0;
 			int cpuN = 0;
 			Double maxCpu = null;
@@ -1122,6 +1259,7 @@ public class CollectorForensicTools {
 			for (ResourceCorrelationPoint p : dayPts) {
 				reqs += p.totalRequests();
 				blk += p.blockedRequests();
+				daySamples += p.sampleCount();
 				if (p.avgProcessCpuPct() != null) {
 					int w = Math.max(1, p.sampleCount());
 					cpuSum += p.avgProcessCpuPct() * w;
@@ -1138,63 +1276,75 @@ public class CollectorForensicTools {
 				maxLoad = maxDoubleVal(maxLoad, p.maxSystemLoadAvg());
 			}
 
+			String dateStr = entry.getKey().toString();
 			Map<String, Object> dayRow = new LinkedHashMap<>();
-			dayRow.put("dateUtc", entry.getKey().toString());
+			dayRow.put("dateUtc", dateStr);
 			dayRow.put("buckets", dayPts.size());
+			dayRow.put("samples", daySamples);
 			dayRow.put("totalRequests", reqs);
 			dayRow.put("blockedRequests", blk);
-			dayRow.put("avgProcessCpuPct", cpuN > 0 ? round1(cpuSum / cpuN) : null);
-			dayRow.put("maxProcessCpuPct", maxCpu);
-			dayRow.put("minHeapFloorPct", minHeapFloor);
-			dayRow.put("maxHeapUsedPct", maxHeap);
-			dayRow.put("maxBusyThreads", maxBusyThreads);
-			dayRow.put("maxThreads", maxThreads);
-			dayRow.put("maxBusyThreadsPct", maxBusyPct);
-			dayRow.put("peakGcOverheadPct", peakGcPct);
-			dayRow.put("maxResponseTimeMs", maxRespMs);
-			dayRow.put("maxSystemLoadAvg", maxLoad);
-			dailySummary.add(dayRow);
+			if (daySamples == 0) {
+				if (zeroFromDate == null) {
+					zeroFromDate = dateStr;
+				}
+				zeroToDate = dateStr;
+				zeroSampleTotalReqs += reqs;
+				zeroSampleBlocked += blk;
+				zeroSampleDays.add(dayRow);
+			} else {
+				if (cpuN > 0) {
+					dayRow.put("avgProcessCpuPct", round1(cpuSum / cpuN));
+				}
+				putIfNotNull(dayRow, "maxProcessCpuPct", maxCpu);
+				putIfNotNull(dayRow, "minHeapFloorPct", minHeapFloor);
+				putIfNotNull(dayRow, "maxHeapUsedPct", maxHeap);
+				putIfNotNull(dayRow, "maxBusyThreads", maxBusyThreads);
+				putIfNotNull(dayRow, "maxThreads", maxThreads);
+				putIfNotNull(dayRow, "maxBusyThreadsPct", maxBusyPct);
+				putIfNotNull(dayRow, "peakGcOverheadPct", peakGcPct);
+				putIfNotNull(dayRow, "maxResponseTimeMs", maxRespMs);
+				putIfNotNull(dayRow, "maxSystemLoadAvg", maxLoad);
+				telemetryDays.add(dayRow);
+			}
 		}
 
-		List<ResourceCorrelationPoint> topPeakBuckets = pts.stream()
+		boolean collapsePreTelemetry = zeroSampleDays.size() > 3 && !telemetryDays.isEmpty();
+		List<Map<String, Object>> dailySummary;
+		if (collapsePreTelemetry) {
+			dailySummary = telemetryDays;
+		} else {
+			dailySummary = new ArrayList<>(zeroSampleDays.size() + telemetryDays.size());
+			dailySummary.addAll(zeroSampleDays);
+			dailySummary.addAll(telemetryDays);
+			dailySummary.sort(Comparator.comparing(m -> String.valueOf(m.get("dateUtc"))));
+		}
+
+		List<Map<String, Object>> topPeakBuckets = pts.stream()
+				.filter(p -> p.sampleCount() > 0)
 				.sorted(Comparator.comparingDouble(CollectorForensicTools::resourceStressScore).reversed())
 				.limit(12)
 				.sorted(Comparator.comparing(ResourceCorrelationPoint::bucketStart))
+				.map(CollectorForensicTools::toNonNullPointMap)
 				.toList();
 
 		Map<String, Object> compact = new LinkedHashMap<>();
-		compact.put("windowFrom", dto.windowFrom());
-		compact.put("windowTo", dto.windowTo());
-		compact.put("hours", dto.hours());
-		compact.put("bucketMinutes", dto.bucketMinutes());
+		putCorrelationHeader(compact, dto);
 		compact.put("totalBuckets", pts.size());
-		compact.put("totalSamples", dto.totalSamples());
-		compact.put("totalRequests", dto.totalRequests());
-		compact.put("totalBlocked", dto.totalBlocked());
-		compact.put("totalMarked", dto.totalMarked());
-		compact.put("avgProcessCpuPct", dto.avgProcessCpuPct());
-		compact.put("peakProcessCpuPct", dto.peakProcessCpuPct());
-		compact.put("minHeapFloorPct", dto.minHeapFloorPct());
-		compact.put("avgHeapUsedPct", dto.avgHeapUsedPct());
-		compact.put("maxHeapPeakPct", dto.maxHeapPeakPct());
-		compact.put("heapFloorDriftPct", dto.heapFloorDriftPct());
-		compact.put("avgBusyThreadsPct", dto.avgBusyThreadsPct());
-		compact.put("peakBusyThreadsPct", dto.peakBusyThreadsPct());
-		compact.put("peakBusyThreads", dto.peakBusyThreads());
-		compact.put("maxThreads", dto.maxThreads());
-		compact.put("totalGcTimeMs", dto.totalGcTimeMs());
-		compact.put("totalGcCount", dto.totalGcCount());
-		compact.put("avgGcOverheadPct", dto.avgGcOverheadPct());
-		compact.put("peakGcOverheadPct", dto.peakGcOverheadPct());
-		compact.put("avgResponseTimeMs", dto.avgResponseTimeMs());
-		compact.put("peakResponseTimeMs", dto.peakResponseTimeMs());
-		compact.put("hasResourceTelemetry", dto.hasResourceTelemetry());
-		compact.put("hasTrafficTelemetry", dto.hasTrafficTelemetry());
+		if (collapsePreTelemetry) {
+			Map<String, Object> preSummary = new LinkedHashMap<>();
+			preSummary.put("daysCount", zeroSampleDays.size());
+			preSummary.put("fromDateUtc", zeroFromDate);
+			preSummary.put("toDateUtc", zeroToDate);
+			preSummary.put("totalRequests", zeroSampleTotalReqs);
+			preSummary.put("blockedRequests", zeroSampleBlocked);
+			preSummary.put("note", "No JVM/Tomcat resource telemetry was recorded on these days; omitted from dailySummary to save space.");
+			compact.put("preTelemetryTrafficSummary", preSummary);
+		}
 		compact.put("dailySummary", dailySummary);
 		compact.put("topPeakBuckets", topPeakBuckets);
-		compact.put("note", "Compacted " + pts.size() + " buckets into dailySummary (" + dailySummary.size()
-				+ " days) and topPeakBuckets (top " + topPeakBuckets.size()
-				+ " stress buckets). Pass detail='full' or narrow hours <= 48 with referenceTime for every bucket.");
+		compact.put("note", customNote != null ? customNote : ("Compacted " + pts.size() + " buckets into dailySummary ("
+				+ dailySummary.size() + " days) and topPeakBuckets (top " + topPeakBuckets.size()
+				+ " stress buckets). Pass detail='full' or narrow hours <= 24 with date/referenceTime for every bucket."));
 		return compact;
 	}
 
@@ -1982,13 +2132,37 @@ public class CollectorForensicTools {
 		String sql = asString(args.get("sql"));
 		Integer limit = asInteger(args.get("limit"));
 		ForensicSqlExecutor.SqlQueryResult res = sqlExecutor.executeQuery(sql, limit);
-		if (res.rowCount() == 0 && sql != null) {
-			String hint = buildEmptySqlResultHint(sql);
-			if (hint != null) {
-				return res.withEmptyResultHint(hint);
+		Map<String, String> detectedTs = ForensicSqlExecutor.extractEpochMillisLiterals(sql);
+		String emptyHint = (res.rowCount() == 0 && sql != null) ? buildEmptySqlResultHint(sql) : null;
+		String truncHint = res.truncated()
+				? "Result truncated at appliedLimit=" + res.appliedLimit() + "; narrow WHERE filters or add LIMIT/OFFSET."
+				: null;
+
+		ForensicSqlExecutor.SqlQueryResult enriched = res.withHints(emptyHint, detectedTs, truncHint);
+		int maxChars = McpRequestContext.getMaxResponseChars();
+		if (maxChars > 0 && res.rows() != null && !res.rows().isEmpty() && estimateJsonLength(enriched) > maxChars) {
+			List<Map<String, Object>> allRows = res.rows();
+			int lo = 1;
+			int hi = allRows.size();
+			int bestFit = 1;
+			while (lo <= hi) {
+				int mid = (lo + hi) >>> 1;
+				List<Map<String, Object>> candidate = allRows.subList(0, mid);
+				String capNote = "Result capped at " + mid + " of " + allRows.size()
+						+ " rows to fit maxResponseChars=" + maxChars + "; add WHERE filters or LIMIT/OFFSET to paginate.";
+				if (estimateJsonLength(res.withCappedRows(candidate, capNote, detectedTs, emptyHint)) <= maxChars) {
+					bestFit = mid;
+					lo = mid + 1;
+				} else {
+					hi = mid - 1;
+				}
 			}
+			List<Map<String, Object>> capped = new ArrayList<>(allRows.subList(0, bestFit));
+			String capNote = "Result capped at " + capped.size() + " of " + allRows.size()
+					+ " rows to fit maxResponseChars=" + maxChars + "; add WHERE filters or LIMIT/OFFSET to paginate.";
+			return res.withCappedRows(capped, capNote, detectedTs, emptyHint);
 		}
-		return res;
+		return enriched;
 	}
 
 	private String buildEmptySqlResultHint(String sql) {
@@ -2176,6 +2350,17 @@ public class CollectorForensicTools {
 	}
 
 	private static Map<String, Object> fullValveSummary(MonitoredValve v) {
+		return fullValveSummary(v, false);
+	}
+
+	private static String abbreviateValveValue(String val, String serverId, boolean compactLongPatterns) {
+		if (!compactLongPatterns || val == null || val.length() <= 90) {
+			return val;
+		}
+		return val.substring(0, 80) + "… [len=" + val.length() + "; pass servers=['" + serverId + "'] for full value]";
+	}
+
+	private static Map<String, Object> fullValveSummary(MonitoredValve v, boolean compactLongPatterns) {
 		Map<String, Object> m = new LinkedHashMap<>();
 		m.put("serverId", v.serverId());
 		m.put("valveName", v.valveName());
@@ -2217,23 +2402,23 @@ public class CollectorForensicTools {
 				m.put("authTrackingMode", v.authTrackingMode());
 			}
 			if (v.authLoginPaths() != null && !v.authLoginPaths().isBlank()) {
-				m.put("authLoginPaths", v.authLoginPaths());
+				m.put("authLoginPaths", abbreviateValveValue(v.authLoginPaths(), v.serverId(), compactLongPatterns));
 			}
 		}
 		if (v.description() != null && !v.description().isBlank()) {
-			m.put("description", v.description());
+			m.put("description", abbreviateValveValue(v.description(), v.serverId(), compactLongPatterns));
 		}
 		if (v.relevantPaths() != null && !v.relevantPaths().isBlank()) {
-			m.put("relevantPaths", v.relevantPaths());
+			m.put("relevantPaths", abbreviateValveValue(v.relevantPaths(), v.serverId(), compactLongPatterns));
 		}
 		if (v.nonRelevantPaths() != null && !v.nonRelevantPaths().isBlank()) {
-			m.put("nonRelevantPaths", v.nonRelevantPaths());
+			m.put("nonRelevantPaths", abbreviateValveValue(v.nonRelevantPaths(), v.serverId(), compactLongPatterns));
 		}
 		if (v.alwaysAllowedIPs() != null && !v.alwaysAllowedIPs().isBlank()) {
-			m.put("alwaysAllowedIPs", v.alwaysAllowedIPs());
+			m.put("alwaysAllowedIPs", abbreviateValveValue(v.alwaysAllowedIPs(), v.serverId(), compactLongPatterns));
 		}
 		if (v.alwaysForbiddenIPs() != null && !v.alwaysForbiddenIPs().isBlank()) {
-			m.put("alwaysForbiddenIPs", v.alwaysForbiddenIPs());
+			m.put("alwaysForbiddenIPs", abbreviateValveValue(v.alwaysForbiddenIPs(), v.serverId(), compactLongPatterns));
 		}
 		if (v.alwaysAllowPrivateIPs()) {
 			m.put("alwaysAllowPrivateIPs", true);
@@ -2260,7 +2445,7 @@ public class CollectorForensicTools {
 				m.put("mitigationBypassPrivateIPs", false);
 			}
 			if (v.mitigationBypassIPs() != null && !v.mitigationBypassIPs().isBlank()) {
-				m.put("mitigationBypassIPs", v.mitigationBypassIPs());
+				m.put("mitigationBypassIPs", abbreviateValveValue(v.mitigationBypassIPs(), v.serverId(), compactLongPatterns));
 			}
 		}
 		return m;

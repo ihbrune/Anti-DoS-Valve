@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
 import org.henbru.antidos.collector.model.ServerResourceCorrelationDto;
+import org.henbru.antidos.collector.model.ServerResourceNodeSummary;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
 import org.henbru.antidos.collector.model.SystemMetricsDto;
 import org.henbru.antidos.collector.model.SystemWindowDto;
@@ -123,6 +125,105 @@ public class ServerResourceService {
 				maxLatencyMs = maxLong(maxLatencyMs, r.maxResponseTimeMs());
 			}
 		}
+	}
+
+	private static final class PerServerWindowAcc {
+		final String serverId;
+		long sampleCount;
+		double cpuSum;
+		int cpuSamples;
+		Double maxCpu;
+		Double minHeapPct;
+		Double maxHeapPct;
+		Integer maxBusyThreads;
+		Integer maxThreads;
+		Double maxBusyThreadsPct;
+		Double peakGcOverheadPct;
+		Long maxResponseTimeMs;
+		Double maxSystemLoadAvg;
+		Instant peakBucketStart;
+		double highestStressScore = -1.0;
+
+		PerServerWindowAcc(String serverId) {
+			this.serverId = serverId;
+		}
+
+		void accumulate(Instant bucket, ServerBucketAcc acc, double bucketStressScore) {
+			sampleCount += acc.sampleCount;
+			if (acc.cpuSamples > 0) {
+				cpuSum += acc.sumCpu;
+				cpuSamples += acc.cpuSamples;
+				maxCpu = maxDouble(maxCpu, acc.maxCpu);
+			}
+			if (acc.loadSamples > 0) {
+				maxSystemLoadAvg = maxDouble(maxSystemLoadAvg, acc.maxLoad);
+			}
+			if (acc.heapSamples > 0) {
+				minHeapPct = minDouble(minHeapPct, acc.minHeapPct);
+				maxHeapPct = maxDouble(maxHeapPct, acc.maxHeapPct);
+			}
+			if (acc.threadSamples > 0) {
+				maxBusyThreads = maxInt(maxBusyThreads, acc.maxThreads);
+				if (acc.lastMaxThreads != null && acc.lastMaxThreads > 0) {
+					maxThreads = maxInt(maxThreads, acc.lastMaxThreads);
+					if (acc.maxThreads != null) {
+						double pct = round1(acc.maxThreads * 100.0 / acc.lastMaxThreads);
+						maxBusyThreadsPct = maxDouble(maxBusyThreadsPct, pct);
+					}
+				}
+			}
+			if (acc.gcElapsedMs > 0) {
+				double gcPct = round2(Math.min(100.0, Math.max(0.0, ((double) acc.gcTimeDeltaMs / acc.gcElapsedMs) * 100.0)));
+				peakGcOverheadPct = maxDouble(peakGcOverheadPct, gcPct);
+			}
+			if (acc.latencySamples > 0) {
+				maxResponseTimeMs = maxLong(maxResponseTimeMs, acc.maxLatencyMs);
+			}
+			if (bucketStressScore > highestStressScore) {
+				highestStressScore = bucketStressScore;
+				peakBucketStart = bucket;
+			}
+		}
+
+		double overallStressScore() {
+			double threads = maxBusyThreadsPct != null ? maxBusyThreadsPct * 2.0 : 0.0;
+			double gc = peakGcOverheadPct != null ? peakGcOverheadPct * 3.0 : 0.0;
+			double cpu = maxCpu != null ? maxCpu * 0.5 : 0.0;
+			double lat = maxResponseTimeMs != null ? Math.min(100.0, maxResponseTimeMs / 100.0) : 0.0;
+			return threads + gc + cpu + lat;
+		}
+
+		ServerResourceNodeSummary toSummary() {
+			Double avgCpu = cpuSamples > 0 ? round1(cpuSum / cpuSamples) : null;
+			return new ServerResourceNodeSummary(
+					serverId,
+					sampleCount,
+					avgCpu,
+					maxCpu,
+					minHeapPct,
+					maxHeapPct,
+					maxBusyThreads,
+					maxThreads,
+					maxBusyThreadsPct,
+					peakGcOverheadPct,
+					maxResponseTimeMs,
+					maxSystemLoadAvg,
+					peakBucketStart
+			);
+		}
+	}
+
+	private static double computeServerBucketStressScore(ServerBucketAcc acc) {
+		double threads = 0.0;
+		if (acc.threadSamples > 0 && acc.maxThreads != null && acc.lastMaxThreads != null && acc.lastMaxThreads > 0) {
+			threads = (acc.maxThreads * 100.0 / acc.lastMaxThreads) * 2.0;
+		}
+		double gc = acc.gcElapsedMs > 0
+				? Math.min(100.0, Math.max(0.0, ((double) acc.gcTimeDeltaMs / acc.gcElapsedMs) * 100.0)) * 3.0
+				: 0.0;
+		double cpu = acc.maxCpu != null ? acc.maxCpu * 0.5 : 0.0;
+		double latency = acc.maxLatencyMs != null ? Math.min(100.0, acc.maxLatencyMs / 100.0) : 0.0;
+		return threads + gc + cpu + latency;
 	}
 
 	private static final class TrafficBucketAcc {
@@ -470,6 +571,7 @@ public class ServerResourceService {
 		List<Double> bucketHeapFloors = new ArrayList<>();
 		boolean hasResourceTelemetry = false;
 		boolean hasTrafficTelemetry = false;
+		Map<String, PerServerWindowAcc> perServerWindow = new LinkedHashMap<>();
 
 		for (Instant bucket : allBuckets) {
 			TrafficBucketAcc t = trafficByBucket.get(bucket);
@@ -506,6 +608,9 @@ public class ServerResourceService {
 			long bGcCount = 0L;
 			Double bAvgLatency = null;
 			Long bMaxLatency = null;
+			String bPeakServerId = null;
+			Integer bPeakServerBusyThreads = null;
+			Integer bPeakServerMaxThreads = null;
 
 			if (serverMap != null && !serverMap.isEmpty()) {
 				hasResourceTelemetry = true;
@@ -530,8 +635,23 @@ public class ServerResourceService {
 				long bGcElapsed = 0L;
 				int bLatencyN = 0;
 				long bLatencySum = 0L;
+				double bHighestServerStress = -1.0;
 
-				for (ServerBucketAcc acc : serverMap.values()) {
+				for (Map.Entry<String, ServerBucketAcc> serverEntry : serverMap.entrySet()) {
+					String serverId = serverEntry.getKey();
+					ServerBucketAcc acc = serverEntry.getValue();
+					double serverStress = computeServerBucketStressScore(acc);
+					perServerWindow.computeIfAbsent(serverId, PerServerWindowAcc::new)
+							.accumulate(bucket, acc, serverStress);
+					if (bPeakServerId == null
+							|| serverStress > bHighestServerStress
+							|| (Double.compare(serverStress, bHighestServerStress) == 0
+									&& serverId.compareTo(bPeakServerId) < 0)) {
+						bHighestServerStress = serverStress;
+						bPeakServerId = serverId;
+						bPeakServerBusyThreads = acc.maxThreads;
+						bPeakServerMaxThreads = acc.lastMaxThreads;
+					}
 					bSamples += acc.sampleCount;
 					if (acc.cpuSamples > 0) {
 						bCpuN += acc.cpuSamples;
@@ -670,9 +790,18 @@ public class ServerResourceService {
 					bGcTimeMs,
 					bGcCount,
 					bAvgLatency,
-					bMaxLatency
+					bMaxLatency,
+					bPeakServerId,
+					bPeakServerBusyThreads,
+					bPeakServerMaxThreads
 			));
 		}
+
+		List<ServerResourceNodeSummary> perServerSummary = perServerWindow.values().stream()
+				.sorted(Comparator.comparingDouble(PerServerWindowAcc::overallStressScore).reversed()
+						.thenComparing(acc -> acc.serverId))
+				.map(PerServerWindowAcc::toSummary)
+				.toList();
 
 		Double heapFloorDriftPct = computeHeapFloorDrift(bucketHeapFloors);
 		Double avgProcessCpuPct = winCpuWeight > 0 ? round1(winCpuSum / winCpuWeight) : null;
@@ -710,7 +839,8 @@ public class ServerResourceService {
 				avgResponseTimeMs,
 				winLatencyPeak,
 				hasResourceTelemetry,
-				hasTrafficTelemetry
+				hasTrafficTelemetry,
+				perServerSummary
 		);
 	}
 
