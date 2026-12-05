@@ -36,6 +36,7 @@ public class CollectorCliRunner {
 				|| "add-endpoint".equals(command)
 				|| "generate-token".equals(command)
 				|| "--generate-token".equals(command)
+				|| "migrate-db".equals(command)
 				|| "--help".equals(command)
 				|| "-h".equals(command)
 				|| "help".equals(command);
@@ -74,6 +75,10 @@ public class CollectorCliRunner {
 
 		if ("generate-token".equals(command) || "--generate-token".equals(command)) {
 			return executeGenerateToken(args);
+		}
+
+		if ("migrate-db".equals(command)) {
+			return executeMigrateDb(args);
 		}
 
 		if (!"test-endpoint".equals(command) && !"add-endpoint".equals(command)) {
@@ -181,6 +186,21 @@ public class CollectorCliRunner {
 				      Generates a cryptographically secure random hex token (default: 32 bytes / 256-bit) and prints a YAML snippet
 				      ready for collector.security.tokens.
 
+				  java -jar anti-dos-collector-*.jar migrate-db --source <sqlite-db> --target <pg-jdbc-url> [options]
+				      Migrates data from a local SQLite database to PostgreSQL (initial full transfer or idempotent delta sync).
+
+				Options for migrate-db:
+				  --source <path|jdbc>    Path to SQLite .db file or jdbc:sqlite:... URL (opened read-only)
+				  --target <jdbc-url>     Target PostgreSQL JDBC URL (e.g. jdbc:postgresql://localhost:5432/antidos_collector)
+				  --target-user <user>    PostgreSQL username (or env SPRING_DATASOURCE_USERNAME)
+				  --target-password <pw>  PostgreSQL password (or env SPRING_DATASOURCE_PASSWORD)
+				  --mode <full|delta>     'full' for initial migration (default), 'delta' for natural-key upsert sync
+				  --scope <all|knowledge> 'all' (default) or 'knowledge' (settings, valves, annotations, reports, rules)
+				  --truncate              Truncate target PostgreSQL tables before a 'full' migration
+				  --skip-events           Skip raw 'client_events' and 'poll_event_log' tables
+				  --batch-size <n>        JDBC batch size (default: 1000, range: 1..10000)
+				  --dry-run               Validate schema and print migration plan without writing to PostgreSQL
+
 				Options for test-endpoint:
 				  --url     Full HTTP/HTTPS URL to the Valve status endpoint (e.g. http://localhost:8080/antidos-status)
 				  --token   Bearer authentication token (optional, if statusToken is configured on the Valve)
@@ -247,5 +267,85 @@ public class CollectorCliRunner {
 		System.out.println("        token: \"" + token + "\"");
 		System.out.println("================================================================================");
 		return 0;
+	}
+
+	private int executeMigrateDb(String[] args) {
+		Map<String, String> params = new HashMap<>();
+		java.util.Set<String> flags = new java.util.HashSet<>();
+		for (int i = 1; i < args.length; i++) {
+			String arg = args[i];
+			if (!arg.startsWith("--")) {
+				continue;
+			}
+			int eqIdx = arg.indexOf('=');
+			if (eqIdx > 2) {
+				params.put(arg.substring(2, eqIdx), arg.substring(eqIdx + 1));
+			} else {
+				String key = arg.substring(2);
+				if ("truncate".equals(key) || "skip-events".equals(key) || "dry-run".equals(key)) {
+					flags.add(key);
+				} else if (i + 1 < args.length) {
+					params.put(key, args[++i]);
+				}
+			}
+		}
+
+		String source = params.get("source");
+		String target = params.get("target");
+		String user = params.getOrDefault("target-user", System.getenv("SPRING_DATASOURCE_USERNAME"));
+		String password = params.getOrDefault("target-password", System.getenv("SPRING_DATASOURCE_PASSWORD"));
+
+		if (source == null || source.isBlank() || target == null || target.isBlank()) {
+			System.err.println("Error: Missing required options --source <sqlite-db> and --target <postgresql-jdbc-url>");
+			printUsage();
+			return 1;
+		}
+
+		try {
+			SqliteToPostgresMigrator.MigrationMode mode =
+					SqliteToPostgresMigrator.MigrationMode.fromString(params.get("mode"));
+			SqliteToPostgresMigrator.MigrationScope scope =
+					SqliteToPostgresMigrator.MigrationScope.fromString(params.get("scope"));
+			int batchSize = params.containsKey("batch-size")
+					? Integer.parseInt(params.get("batch-size").trim())
+					: 1000;
+
+			SqliteToPostgresMigrator.MigrationConfig config = new SqliteToPostgresMigrator.MigrationConfig(
+					source,
+					target,
+					user,
+					password,
+					mode,
+					scope,
+					flags.contains("truncate"),
+					flags.contains("skip-events"),
+					flags.contains("dry-run"),
+					batchSize);
+
+			System.out.println("================================================================================");
+			System.out.println("Anti-DoS Collector: SQLite -> PostgreSQL Database Migration");
+			System.out.println("================================================================================");
+			System.out.println("Mode      : " + mode + (config.dryRun() ? " (DRY RUN)" : ""));
+			System.out.println("Scope     : " + scope + (config.skipEvents() ? " (skipping raw event/poll logs)" : ""));
+			System.out.println("Source    : " + source);
+			System.out.println("Target    : " + target);
+			System.out.println("--------------------------------------------------------------------------------");
+
+			SqliteToPostgresMigrator migrator = new SqliteToPostgresMigrator();
+			SqliteToPostgresMigrator.MigrationReport report = migrator.migrate(config);
+
+			for (SqliteToPostgresMigrator.TableResult r : report.tableResults()) {
+				System.out.printf("  %-30s | %-8s | src: %8d | migrated: %8d | %s%n",
+						r.tableName(), r.status(), r.sourceRows(), r.migratedRows(), r.detail());
+			}
+			System.out.println("--------------------------------------------------------------------------------");
+			System.out.printf("Completed in %d ms. Total rows migrated: %d%n",
+					report.elapsedMillis(), report.totalMigratedRows());
+			System.out.println("================================================================================");
+			return 0;
+		} catch (Exception e) {
+			System.err.println("FAILURE: Database migration failed: " + e.getMessage());
+			return 1;
+		}
 	}
 }

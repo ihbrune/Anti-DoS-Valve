@@ -18,6 +18,7 @@ class CollectorCliRunnerTest {
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"add-endpoint", "--url", "http://localhost:8080"}));
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"generate-token", "--name", "op", "--role", "OPERATOR"}));
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"--generate-token"}));
+		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"migrate-db", "--source", "a.db", "--target", "jdbc:postgresql://localhost/db"}));
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"--help"}));
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"-h"}));
 		assertTrue(CollectorCliRunner.isCliCommand(new String[]{"help"}));
@@ -74,6 +75,17 @@ class CollectorCliRunnerTest {
 
 		int code = runner.execute("test-endpoint");
 		assertEquals(1, code);
+		verifyNoInteractions(client);
+	}
+
+	@Test
+	void testMigrateDbMissingRequiredOptions() {
+		ValveStatusClient client = mock(ValveStatusClient.class);
+		CollectorCliRunner runner = new CollectorCliRunner(client);
+
+		assertEquals(1, runner.execute("migrate-db"));
+		assertEquals(1, runner.execute("migrate-db", "--source", "nonexistent.db"));
+		assertEquals(1, runner.execute("migrate-db", "--source", "nonexistent.db", "--target", "jdbc:sqlite:other.db"));
 		verifyNoInteractions(client);
 	}
 

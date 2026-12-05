@@ -289,6 +289,7 @@ For high-volume multi-node fleets, point Spring Data Source to PostgreSQL:
 spring:
   datasource:
     url: "jdbc:postgresql://db.internal:5432/antidos_collector"
+    driver-class-name: "org.postgresql.Driver"
     username: "antidos"
     password: "securePassword"
     hikari:
@@ -296,6 +297,33 @@ spring:
       minimum-idle: 3
 ```
 Flyway automatically creates tables, indexes, and triggers from PostgreSQL migration scripts (`db/migration/postgresql`).
+
+### Migrating from SQLite to PostgreSQL (`migrate-db`)
+To move an existing local SQLite database (history, rollups, configuration, daily reports, annotations, and mitigation rules) to PostgreSQL without external tools:
+
+1. **Stop the local Collector** (or create a consistent WAL snapshot first via `sqlite3 antidos-collector.db "VACUUM INTO 'collector-snapshot.db';"`).
+2. **Run the built-in `migrate-db` CLI command** (initializes the PostgreSQL schema via Flyway, converts SQLite epoch timestamps and booleans, preserves foreign-key order, and resets `BIGSERIAL` sequences):
+   ```bash
+   java -jar anti-dos-collector-2.2.0.jar migrate-db \
+     --source /path/to/antidos-collector.db \
+     --target jdbc:postgresql://db.internal:5432/antidos_collector \
+     --target-user antidos \
+     --target-password securePassword
+   ```
+3. **Copy file-based configuration** (`collector-config.yaml`, `custom-datacenter-asns.txt`, and MMDB files) to the new server, update `spring.datasource` to PostgreSQL, and start the Collector.
+
+**Optional Delta Sync (`--mode delta`):**
+If you need to sync newly added or updated operator knowledge (`network_annotations`, `daily_reports`, `daily_report_notes`, `mitigation_rules`, `system_settings`, `monitored_valves`) from SQLite into an already-running PostgreSQL database without overwriting newer PostgreSQL edits:
+```bash
+java -jar anti-dos-collector-2.2.0.jar migrate-db \
+  --source /path/to/antidos-collector.db \
+  --target jdbc:postgresql://db.internal:5432/antidos_collector \
+  --target-user antidos \
+  --target-password securePassword \
+  --mode delta \
+  --scope knowledge
+```
+Use `--dry-run` to preview the migration plan and row counts before writing, or `--skip-events` to omit raw `client_events` and `poll_event_log` tables.
 
 ---
 
