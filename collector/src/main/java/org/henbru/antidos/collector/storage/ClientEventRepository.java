@@ -949,6 +949,12 @@ public class ClientEventRepository {
 				serverId, valveName);
 	}
 
+	public Optional<Instant> findEarliestSlotTime() {
+		String sql = "SELECT MIN(slot_time) FROM client_events";
+		Timestamp ts = jdbcTemplate.queryForObject(sql, Timestamp.class);
+		return ts != null ? Optional.of(ts.toInstant()) : Optional.empty();
+	}
+
 	public Optional<Instant> findLatestSlotTime() {
 		String sql = "SELECT MAX(slot_time) FROM client_events";
 		Timestamp ts = jdbcTemplate.queryForObject(sql, Timestamp.class);

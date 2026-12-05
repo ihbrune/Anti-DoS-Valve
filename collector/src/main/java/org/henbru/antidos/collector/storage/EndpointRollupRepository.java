@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import org.henbru.antidos.collector.model.EndpointRollup;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -203,15 +204,7 @@ public class EndpointRollupRepository {
 		List<Object> params = new ArrayList<>();
 		params.add(Timestamp.from(fromTime));
 		params.add(Timestamp.from(toTime));
-
-		if (servers != null && !servers.isEmpty()) {
-			sql.append(" AND server_id IN (").append(String.join(",", Collections.nCopies(servers.size(), "?"))).append(")");
-			params.addAll(servers);
-		}
-		if (valves != null && !valves.isEmpty()) {
-			sql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
-			params.addAll(valves);
-		}
+		appendScopeFilters(sql, params, servers, valves);
 
 		sql.append(" GROUP BY clean_endpoint, sample_method");
 
@@ -253,5 +246,124 @@ public class EndpointRollupRepository {
 						rs.getInt("returning_samples")
 				), params.toArray())
 		);
+	}
+
+	/**
+	 * Hourly rollup bucket for a single endpoint path and method.
+	 */
+	public record EndpointHourlyBucket(
+			Instant bucketStart,
+			long totalRequests,
+			long blockedRequests,
+			long internalRequests
+	) {}
+
+	/**
+	 * Aggregates metrics for a single normalized endpoint across {@code endpoint_rollups}.
+	 */
+	public Optional<EndpointSummary> findEndpointSummary(
+			String cleanEndpoint,
+			String sampleMethod,
+			Instant fromTime,
+			Instant toTime,
+			List<String> servers,
+			List<String> valves
+	) {
+		StringBuilder sql = new StringBuilder("""
+				SELECT
+				    clean_endpoint,
+				    sample_method,
+				    COALESCE(SUM(total_requests), 0) AS total_requests,
+				    COALESCE(SUM(blocked_requests), 0) AS blocked_requests,
+				    COALESCE(SUM(marked_requests), 0) AS marked_requests,
+				    COALESCE(SUM(active_requests), 0) AS active_requests,
+				    COALESCE(SUM(authenticated_requests), 0) AS authenticated_requests,
+				    COALESCE(SUM(internal_requests), 0) AS internal_requests,
+				    COALESCE(SUM(crawler_requests), 0) AS crawler_requests,
+				    COALESCE(MAX(distinct_clients), 0) AS distinct_clients,
+				    COALESCE(MAX(distinct_subnets), 0) AS distinct_subnets,
+				    COALESCE(MAX(distinct_user_agents), 0) AS distinct_user_agents,
+				    COALESCE(SUM(auth_samples), 0) AS auth_samples,
+				    COALESCE(SUM(returning_samples), 0) AS returning_samples
+				FROM endpoint_rollups
+				WHERE clean_endpoint = ? AND sample_method = ? AND bucket_start >= ? AND bucket_start < ?
+				""");
+		List<Object> params = new ArrayList<>();
+		params.add(cleanEndpoint);
+		params.add(sampleMethod);
+		params.add(Timestamp.from(fromTime));
+		params.add(Timestamp.from(toTime));
+		appendScopeFilters(sql, params, servers, valves);
+		sql.append(" GROUP BY clean_endpoint, sample_method");
+
+		List<EndpointSummary> rows = StorageRetryUtil.executeWithRetry("EndpointRollupRepository.findEndpointSummary", () ->
+				jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new EndpointSummary(
+						rs.getString("clean_endpoint"),
+						rs.getString("sample_method"),
+						rs.getLong("total_requests"),
+						rs.getLong("blocked_requests"),
+						rs.getLong("marked_requests"),
+						rs.getLong("active_requests"),
+						rs.getLong("authenticated_requests"),
+						rs.getLong("internal_requests"),
+						rs.getLong("crawler_requests"),
+						rs.getInt("distinct_clients"),
+						rs.getInt("distinct_subnets"),
+						rs.getInt("distinct_user_agents"),
+						rs.getInt("auth_samples"),
+						rs.getInt("returning_samples")
+				), params.toArray())
+		);
+		return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+	}
+
+	/**
+	 * Queries hourly rollup points for a single normalized endpoint ordered chronologically.
+	 */
+	public List<EndpointHourlyBucket> findEndpointTimeline(
+			String cleanEndpoint,
+			String sampleMethod,
+			Instant fromTime,
+			Instant toTime,
+			List<String> servers,
+			List<String> valves
+	) {
+		StringBuilder sql = new StringBuilder("""
+				SELECT
+				    bucket_start,
+				    COALESCE(SUM(total_requests), 0) AS total_requests,
+				    COALESCE(SUM(blocked_requests), 0) AS blocked_requests,
+				    COALESCE(SUM(internal_requests), 0) AS internal_requests
+				FROM endpoint_rollups
+				WHERE clean_endpoint = ? AND sample_method = ? AND bucket_start >= ? AND bucket_start < ?
+				""");
+		List<Object> params = new ArrayList<>();
+		params.add(cleanEndpoint);
+		params.add(sampleMethod);
+		params.add(Timestamp.from(fromTime));
+		params.add(Timestamp.from(toTime));
+		appendScopeFilters(sql, params, servers, valves);
+		sql.append(" GROUP BY bucket_start ORDER BY bucket_start ASC");
+
+		return StorageRetryUtil.executeWithRetry("EndpointRollupRepository.findEndpointTimeline", () ->
+				jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new EndpointHourlyBucket(
+						rs.getTimestamp("bucket_start").toInstant(),
+						rs.getLong("total_requests"),
+						rs.getLong("blocked_requests"),
+						rs.getLong("internal_requests")
+				), params.toArray())
+		);
+	}
+
+	private static void appendScopeFilters(
+			StringBuilder sql, List<Object> params, List<String> servers, List<String> valves) {
+		if (servers != null && !servers.isEmpty()) {
+			sql.append(" AND server_id IN (").append(String.join(",", Collections.nCopies(servers.size(), "?"))).append(")");
+			params.addAll(servers);
+		}
+		if (valves != null && !valves.isEmpty()) {
+			sql.append(" AND valve_name IN (").append(String.join(",", Collections.nCopies(valves.size(), "?"))).append(")");
+			params.addAll(valves);
+		}
 	}
 }

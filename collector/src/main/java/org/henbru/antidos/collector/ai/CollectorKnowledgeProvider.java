@@ -2,6 +2,7 @@ package org.henbru.antidos.collector.ai;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -98,9 +99,9 @@ public class CollectorKnowledgeProvider {
 		m.put("endpoint_heartbeats", "`server_id`, `url`, `online`, `last_poll_at`, `last_success_at`, `last_error`, `valves_count`");
 		m.put("network_annotations", "`id`, `target_type` (`ASN`|`SUBNET`), `target_key`, `asn`, `subnet_group`, `verdict` (`LEGITIMATE`|`INTERNAL`|`SUSPICIOUS`|`MALICIOUS`|`INFO`), `note_markdown`, `updated_at`");
 		m.put("daily_reports", "`id`, `report_date` (`YYYY-MM-DD`), `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `server_count`, `incident_count`, `report_markdown`");
-		m.put("dim_user_agent", "`id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `total_requests`, `last_24h_requests`, `last_24h_auth_requests`, `auto_verdict`, `manual_override`, `operator_note`");
-		m.put("user_agent_hourly_rollups", "`bucket_start`, `server_id`, `valve_name`, `user_agent_hash`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
-		m.put("endpoint_rollups", "`bucket_start`, `server_id`, `valve_name`, `http_method`, `endpoint_path`, `total_requests`, `blocked_requests`, `marked_requests`, `authenticated_requests`, `returning_requests`");
+		m.put("dim_user_agent", "`id`, `user_agent_hash`, `ua_hash_32`, `raw_user_agent`, `browser_family`, `parsed_major_version`, `is_bot`, `first_seen_at`, `last_seen_at`, `total_lifetime_requests`, `total_blocked_requests`, `total_marked_requests`, `last_24h_requests`, `last_24h_blocked_requests`, `last_24h_auth_requests`, `auto_verdict`, `auto_pillar`, `manual_override`, `operator_note`");
+		m.put("user_agent_hourly_rollups", "`id`, `bucket_start`, `bucket_end`, `ua_id` (FK -> `dim_user_agent.id`, fleet-wide), `total_requests`, `event_count`, `blocked_requests`, `marked_requests`, `incident_events`, `authenticated_requests`, `internal_requests`, `datacenter_requests`, `residential_requests`, `returning_requests`, `distinct_subnets`, `distinct_asns`, `evaluated_verdict`");
+		m.put("endpoint_rollups", "`id`, `bucket_start`, `server_id`, `valve_name`, `clean_endpoint`, `sample_method`, `total_requests`, `blocked_requests`, `marked_requests`, `active_requests`, `authenticated_requests`, `internal_requests`, `crawler_requests`, `distinct_clients`, `distinct_subnets`, `distinct_user_agents`");
 		m.put("server_resource_rollups", "`bucket_start`, `bucket_minutes`, `server_id`, `sample_count`, `min_process_cpu_pct`, `sum_process_cpu_pct`, `max_process_cpu_pct`, `min_heap_used_pct`, `sum_heap_used_pct`, `max_heap_used_pct`, `min_busy_threads`, `sum_busy_threads`, `max_busy_threads`, `last_max_threads`, `gc_count_delta`, `gc_time_delta_ms`, `gc_elapsed_ms`, `min_response_time_ms`, `sum_response_time_ms`, `max_response_time_ms`");
 		m.put("mitigation_rules", "`id`, `cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`");
 		m.put("mitigation_ua_rules", "`id`, `ua_hash_32`, `raw_user_agent`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`");
@@ -108,10 +109,30 @@ public class CollectorKnowledgeProvider {
 		return Map.copyOf(m);
 	}
 
+	static final Map<String, String> TIME_SERIES_COLUMNS = Map.of(
+			"client_events", "slot_time",
+			"client_subnet_rollups", "bucket_start",
+			"slot_snapshots", "start_time",
+			"endpoint_rollups", "bucket_start",
+			"user_agent_hourly_rollups", "bucket_start",
+			"server_resource_rollups", "bucket_start",
+			"poll_event_log", "poll_time",
+			"mitigation_audit_log", "created_at"
+	);
+
 	private record CachedTableCounts(Instant fetchedAt, Map<String, Long> counts) {}
+
+	public record TableTimeBounds(
+			String table,
+			String timeColumn,
+			String storageFormat,
+			Instant earliest,
+			Instant latest
+	) {}
 
 	public record DatasetHorizon(
 			Instant wallClockNow,
+			Instant earliestEventSlotTime,
 			Instant latestEventSlotTime,
 			Instant earliestRollupStart,
 			Instant latestRollupEnd,
@@ -199,6 +220,9 @@ public class CollectorKnowledgeProvider {
 
 	public DatasetHorizon resolveDatasetHorizon() {
 		Instant now = Instant.now();
+		Instant earliestEvent = clientEventRepository != null
+				? safeOptional(clientEventRepository::findEarliestSlotTime)
+				: null;
 		Instant latestEvent = clientEventRepository != null
 				? safeOptional(clientEventRepository::findLatestSlotTime)
 				: null;
@@ -216,6 +240,7 @@ public class CollectorKnowledgeProvider {
 
 		return new DatasetHorizon(
 				now,
+				earliestEvent,
 				latestEvent,
 				earliestRollup,
 				latestRollup,
@@ -749,8 +774,45 @@ public class CollectorKnowledgeProvider {
 		info.put("table", matched);
 		info.put("liveRowCount", counts.getOrDefault(matched, -1L));
 		info.put("role", describeTableRole(matched));
+		queryTableTimeBounds(matched).ifPresent(bounds -> {
+			info.put("timeColumn", bounds.timeColumn());
+			info.put("timestampStorage", bounds.storageFormat());
+			info.put("earliestTimestamp", bounds.earliest());
+			info.put("latestTimestamp", bounds.latest());
+		});
 		info.put("columns", TABLE_COLUMNS_REF.getOrDefault(matched, "Consult DB_FORENSICS_GUIDE.md or PRAGMA/information_schema."));
 		return info;
+	}
+
+	public Optional<TableTimeBounds> queryTableTimeBounds(String tableName) {
+		if (tableName == null) {
+			return Optional.empty();
+		}
+		String normalized = tableName.trim().toLowerCase(Locale.ROOT);
+		String timeCol = TIME_SERIES_COLUMNS.get(normalized);
+		if (timeCol == null) {
+			return Optional.empty();
+		}
+		String dialect = sqlExecutor.getDialect();
+		String storageFormat = "POSTGRESQL".equals(dialect)
+				? "TIMESTAMPTZ"
+				: (isSqliteEpochMillisStorage() ? "EPOCH_MILLIS (BIGINT)" : "ISO_TEXT");
+
+		Instant earliest = null;
+		Instant latest = null;
+		try {
+			Timestamp[] bounds = jdbcTemplate.query(
+					"SELECT MIN(" + timeCol + "), MAX(" + timeCol + ") FROM " + normalized,
+					rs -> rs.next()
+							? new Timestamp[] { rs.getTimestamp(1), rs.getTimestamp(2) }
+							: new Timestamp[] { null, null });
+			if (bounds != null) {
+				earliest = bounds[0] != null ? bounds[0].toInstant() : null;
+				latest = bounds[1] != null ? bounds[1].toInstant() : null;
+			}
+		} catch (Exception ignored) {
+		}
+		return Optional.of(new TableTimeBounds(normalized, timeCol, storageFormat, earliest, latest));
 	}
 
 	private Map<String, Long> getCachedTableCounts() {

@@ -60,11 +60,15 @@ class ServerResourceServiceTest {
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
+	@Autowired
+	private org.henbru.antidos.collector.storage.SubnetRollupRepository subnetRollupRepository;
+
 	@AfterEach
 	void cleanup() {
 		jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM slot_snapshots WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM client_events WHERE server_id = ?", TEST_SERVER);
+		jdbcTemplate.update("DELETE FROM client_subnet_rollups WHERE server_id = ?", TEST_SERVER);
 		jdbcTemplate.update("DELETE FROM poll_event_log WHERE server_id = ?", TEST_SERVER);
 	}
 
@@ -243,6 +247,55 @@ class ServerResourceServiceTest {
 		assertEquals(12L, row.gcCountDelta());
 		assertEquals(240L, row.gcTimeDeltaMs());
 		assertEquals(30_000L, row.gcElapsedMs());
+	}
+
+	@Test
+	void testCorrelationBackfillsHistoricalBucketsFromSubnetRollupsWhenSlotSnapshotsCoverOnlyRecentHours() {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant threeDaysAgo = now.minus(72, ChronoUnit.HOURS);
+		Instant recentHour = now.minus(1, ChronoUnit.HOURS);
+
+		resourceRollupRepository.batchUpsert(List.of(
+				makeRollup(threeDaysAgo, 35.0, 90.0, 20.0, 75.0, 120, 600, 12_000L, 3_600_000L),
+				makeRollup(recentHour, 15.0, 40.0, 18.0, 50.0, 18, 600, 3_000L, 3_600_000L)
+		));
+
+		// slot_snapshots only retained for the most recent hour; older traffic exists in client_subnet_rollups
+		slotSnapshotRepository.batchUpsert(List.of(
+				new SlotSnapshot(null, TEST_SERVER, "API-VALVE", 3001L,
+						recentHour, recentHour.plusSeconds(60), 1500L, 40, 200, 0, true, recentHour)
+		));
+		subnetRollupRepository.batchUpsert(List.of(
+				new org.henbru.antidos.collector.model.ClientSubnetRollup(
+						0L, threeDaysAgo, threeDaysAgo.plus(1, ChronoUnit.HOURS), 60,
+						TEST_SERVER, "API-VALVE", "198.51.100.0/24",
+						9200L, 8000L, 1200L, 0L, 25, 2, 10, 400, 12,
+						64512L, "Example Hosting", "DE", ClientType.DATACENTER,
+						threeDaysAgo, 0L, 9200L, 0L, 9200L, 0L)
+		));
+
+		ServerResourceCorrelationDto dto = serverResourceService.getCorrelation(
+				168, now.minus(168, ChronoUnit.HOURS), now.plus(1, ChronoUnit.HOURS),
+				List.of(TEST_SERVER), null, null);
+		assertTrue(dto.hasResourceTelemetry());
+		assertTrue(dto.hasTrafficTelemetry());
+		assertEquals(10700L, dto.totalRequests());
+		assertEquals(1400L, dto.totalBlocked());
+
+		ResourceCorrelationPoint olderPoint = dto.points().stream()
+				.filter(p -> p.bucketStart().equals(threeDaysAgo))
+				.findFirst()
+				.orElseThrow();
+		assertEquals(9200L, olderPoint.totalRequests());
+		assertEquals(1200L, olderPoint.blockedRequests());
+		assertEquals(120, olderPoint.maxBusyThreads());
+
+		ResourceCorrelationPoint newerPoint = dto.points().stream()
+				.filter(p -> p.bucketStart().equals(recentHour))
+				.findFirst()
+				.orElseThrow();
+		assertEquals(1500L, newerPoint.totalRequests());
+		assertEquals(200L, newerPoint.blockedRequests());
 	}
 
 	private static ServerResourceRollup makeRollup(

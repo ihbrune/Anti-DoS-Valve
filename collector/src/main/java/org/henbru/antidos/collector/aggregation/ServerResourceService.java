@@ -5,10 +5,12 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
@@ -734,12 +736,16 @@ public class ServerResourceService {
 		appendInFilter(slotSql, slotParams, "server_id", servers);
 		appendInFilter(slotSql, slotParams, "valve_name", valves);
 
-		boolean[] hasSlotRows = {false};
+		Set<Instant> slotCoveredBuckets = new HashSet<>();
+		Instant[] earliestSlotBucket = {null};
 		jdbcTemplate.query(slotSql.toString(), rs -> {
-			hasSlotRows[0] = true;
 			Timestamp ts = rs.getTimestamp("start_time");
 			if (ts != null) {
 				Instant aligned = alignToBucket(ts.toInstant(), stepMinutes);
+				slotCoveredBuckets.add(aligned);
+				if (earliestSlotBucket[0] == null || aligned.isBefore(earliestSlotBucket[0])) {
+					earliestSlotBucket[0] = aligned;
+				}
 				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
 				acc.totalRequests += rs.getLong("total_requests");
 				acc.slotBlockedCounters += rs.getInt("blocked_counters");
@@ -772,14 +778,33 @@ public class ServerResourceService {
 			}
 		}, eventParams.toArray());
 
-		if (!hasSlotRows[0] && subnetRollupRepository != null) {
+		boolean needsRollupBackfill = subnetRollupRepository != null
+				&& (slotCoveredBuckets.isEmpty()
+						|| from.isBefore(earliestSlotBucket[0].plus(stepMinutes, ChronoUnit.MINUTES)));
+		if (needsRollupBackfill) {
 			List<TimelinePoint> rollupTimeline = subnetRollupRepository.findTimeline(servers, valves, from, to);
+			Map<Instant, long[]> rollupByBucket = new TreeMap<>();
 			for (TimelinePoint tp : rollupTimeline) {
 				Instant aligned = alignToBucket(tp.bucketStart(), stepMinutes);
-				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
-				acc.totalRequests += tp.totalRequests();
-				acc.eventBlockedRequests += tp.blockedRequests();
-				acc.eventMarkedRequests += tp.markedRequests();
+				long[] rAcc = rollupByBucket.computeIfAbsent(aligned, k -> new long[3]);
+				rAcc[0] += tp.totalRequests();
+				rAcc[1] += tp.blockedRequests();
+				rAcc[2] += tp.markedRequests();
+			}
+			for (Map.Entry<Instant, long[]> entry : rollupByBucket.entrySet()) {
+				Instant bucket = entry.getKey();
+				long[] rAcc = entry.getValue();
+				if (!slotCoveredBuckets.contains(bucket)) {
+					TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+					acc.totalRequests += rAcc[0];
+					acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, rAcc[1]);
+					acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, rAcc[2]);
+				} else if (bucket.equals(earliestSlotBucket[0])) {
+					TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+					acc.totalRequests = Math.max(acc.totalRequests, rAcc[0]);
+					acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, rAcc[1]);
+					acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, rAcc[2]);
+				}
 			}
 		}
 

@@ -28,10 +28,17 @@ import java.util.concurrent.TimeUnit;
 import org.henbru.antidos.collector.config.CollectorMode;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CollectorTokenRole;
+import org.henbru.antidos.collector.model.ClientEvent;
 import org.henbru.antidos.collector.model.ClientSubnetRollup;
 import org.henbru.antidos.collector.model.ClientType;
+import org.henbru.antidos.collector.model.EndpointRollup;
+import org.henbru.antidos.collector.model.EnrichmentStatus;
+import org.henbru.antidos.collector.model.ServerResourceRollup;
 import org.henbru.antidos.collector.model.SlotSnapshot;
 import org.henbru.antidos.collector.security.CollectorSecurityService;
+import org.henbru.antidos.collector.storage.ClientEventRepository;
+import org.henbru.antidos.collector.storage.EndpointRollupRepository;
+import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
 import org.henbru.antidos.collector.storage.SlotSnapshotRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,6 +103,15 @@ class McpServerIntegrationTest {
 	private SlotSnapshotRepository slotSnapshotRepository;
 
 	@Autowired
+	private ClientEventRepository clientEventRepository;
+
+	@Autowired
+	private EndpointRollupRepository endpointRollupRepository;
+
+	@Autowired
+	private ServerResourceRollupRepository serverResourceRollupRepository;
+
+	@Autowired
 	private CollectorKnowledgeProvider knowledgeProvider;
 
 	@Autowired
@@ -124,6 +140,10 @@ class McpServerIntegrationTest {
 		jdbcTemplate.update("DELETE FROM client_events");
 		jdbcTemplate.update("DELETE FROM client_subnet_rollups");
 		jdbcTemplate.update("DELETE FROM slot_snapshots");
+		jdbcTemplate.update("DELETE FROM endpoint_rollups");
+		jdbcTemplate.update("DELETE FROM server_resource_rollups");
+		jdbcTemplate.update("DELETE FROM user_agent_hourly_rollups");
+		jdbcTemplate.update("DELETE FROM dim_user_agent");
 		jdbcTemplate.update("DELETE FROM network_annotations");
 		jdbcTemplate.update("DELETE FROM mitigation_rules");
 		jdbcTemplate.update("DELETE FROM daily_reports");
@@ -1666,5 +1686,162 @@ class McpServerIntegrationTest {
 		} finally {
 			jdbcTemplate.update("DELETE FROM system_settings WHERE setting_key = 'notification_webhook_url'");
 		}
+	}
+
+	@Test
+	void exposesEarliestEventHorizonEmptySqlHintsHistoricalRollupFallbacksAndCompactResourceSummary() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant threeDaysAgo = now.minus(72, ChronoUnit.HOURS);
+
+		// Recent raw client_event only exists today
+		clientEventRepository.batchUpsert(List.of(new ClientEvent(
+				null, "edge-node-01", "Production-Web-Valve", 10L, now.minus(2, ChronoUnit.HOURS), "198.51.100.10",
+				4, 32, 3325256714L, 3325256714L, null, null, "198.51.100.0/24",
+				250, 0, false, ClientEvent.STATUS_BLOCKED, true, now,
+				64512L, "Example Hosting", "DE", ClientType.DATACENTER,
+				EnrichmentStatus.ENRICHED, null, 1, 1, 0, 0, 0,
+				"GET", "/api/v1/search", "FeedFetcher/1.0", false, false)));
+
+		// Historical endpoint rollup + UA hourly rollup + 72h+ resource rollups
+		endpointRollupRepository.batchUpsert(List.of(new EndpointRollup(
+				null, threeDaysAgo.minus(1, ChronoUnit.HOURS), "edge-node-01", "Production-Web-Valve",
+				"/portal/course/catalog", "GET",
+				4200L, 900L, 0L, 3300L, 120L, 0L, 0L, 18, 4, 2, 1, 0)));
+
+		jdbcTemplate.update(
+				"INSERT INTO dim_user_agent (user_agent_hash, ua_hash_32, raw_user_agent, browser_family, auto_verdict, auto_pillar, manual_override) "
+						+ "VALUES ('hash-feedbot', 12345, 'FeedScraper/2.0', 'BOT_CRAWLER', 'SUSPICIOUS_DATACENTER', 'PILLAR_3', 'AUTO')");
+		Long uaId = jdbcTemplate.queryForObject("SELECT id FROM dim_user_agent WHERE user_agent_hash = 'hash-feedbot'", Long.class);
+		jdbcTemplate.update(
+				"INSERT INTO user_agent_hourly_rollups (bucket_start, bucket_end, ua_id, total_requests, event_count, blocked_requests, marked_requests, incident_events, distinct_subnets, distinct_asns, evaluated_verdict) "
+						+ "VALUES (?, ?, ?, 3100, 12, 700, 0, 12, 5, 1, 'SUSPICIOUS_DATACENTER')",
+				Timestamp.from(threeDaysAgo.minus(1, ChronoUnit.HOURS)),
+				Timestamp.from(threeDaysAgo),
+				uaId);
+
+		// Seed 60 hourly server_resource_rollups + older subnet rollup for summary compaction & traffic backfill
+		List<ServerResourceRollup> resRows = new java.util.ArrayList<>();
+		for (int h = 60; h >= 1; h--) {
+			Instant b = now.minus(h, ChronoUnit.HOURS);
+			boolean stress = (h == 48);
+			resRows.add(new ServerResourceRollup(
+					null, b, 60, "edge-node-01", 60,
+					60, stress ? 40.0 : 5.0, (stress ? 60.0 : 10.0) * 60, stress ? 99.0 : 30.0,
+					60, 10.0, 15.0 * 60, 30.0,
+					60, 1.0, 2.0 * 60, stress ? 25.0 : 1.5,
+					60, 10.0, 20.0 * 60, 70.0, 200_000_000L, 1_400_000_000L, 2_000_000_000L,
+					60, 1, (stress ? 250L : 2L) * 60, stress ? 600 : 24, 600,
+					5L, stress ? 450_000L : 5_000L, 3_600_000L,
+					60, 10L, (stress ? 120L : 16L) * 60, stress ? 3500L : 45L, b));
+		}
+		serverResourceRollupRepository.batchUpsert(resRows);
+		subnetRollupRepository.batchUpsert(List.of(new ClientSubnetRollup(
+				0L, now.minus(48, ChronoUnit.HOURS), now.minus(47, ChronoUnit.HOURS), 60,
+				"edge-node-01", "Production-Web-Valve", "198.51.100.0/24",
+				8400L, 7000L, 1400L, 0L, 10, 1, 5, 100, 4,
+				64512L, "Example Transit", "DE", ClientType.DATACENTER,
+				now, 0L, 8400L, 0L, 8400L, 0L)));
+
+		// 1. DatasetHorizon includes earliestEventSlotTime
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.earliestEventSlotTime").isNotEmpty());
+
+		// 2. Single-table schema metadata includes timeColumn, timestampStorage, earliest/latest bounds, and accurate endpoint_rollups columns
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"schema","table":"client_events"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.timeColumn").value("slot_time"))
+				.andExpect(jsonPath("$.result.structuredContent.timestampStorage", containsString("EPOCH_MILLIS")))
+				.andExpect(jsonPath("$.result.structuredContent.earliestTimestamp").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.latestTimestamp").isNotEmpty());
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"schema","table":"endpoint_rollups"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.columns", containsString("clean_endpoint")))
+				.andExpect(jsonPath("$.result.structuredContent.columns", containsString("sample_method")));
+
+		// 3. Zero-row SQL query against client_events surfaces retained bounds in emptyResultHint
+		long beforeRetentionMs = threeDaysAgo.minus(1, ChronoUnit.HOURS).toEpochMilli();
+		long beforeRetentionEndMs = threeDaysAgo.toEpochMilli();
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 104, "method", "tools/call",
+								"params", Map.of("name", "execute_forensic_sql", "arguments", Map.of(
+										"sql", "SELECT server_id FROM client_events WHERE slot_time >= "
+												+ beforeRetentionMs + " AND slot_time <= " + beforeRetentionEndMs))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.rowCount").value(0))
+				.andExpect(jsonPath("$.result.structuredContent.emptyResultHint", containsString("Retained table bounds")))
+				.andExpect(jsonPath("$.result.structuredContent.emptyResultHint", containsString("client_events (slot_time")));
+
+		// 4. Historical analyze_endpoints (drilldown) and analyze_user_agents fall back to rollups
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 105, "method", "tools/call",
+								"params", Map.of("name", "analyze_endpoints", "arguments", Map.of(
+										"hours", 24,
+										"referenceTime", threeDaysAgo.toString(),
+										"servers", List.of("edge-node-01"),
+										"endpointDrilldown", "/portal/course/catalog"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.drilldown.totalRequests").value(4200))
+				.andExpect(jsonPath("$.result.structuredContent.drilldown.hourlyTimeline.length()").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.note", containsString("endpoint_rollups")));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 106, "method", "tools/call",
+								"params", Map.of("name", "analyze_user_agents", "arguments", Map.of(
+										"hours", 24,
+										"referenceTime", threeDaysAgo.toString(),
+										"servers", List.of("edge-node-01")))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.dataSource").value("user_agent_hourly_rollups"))
+				.andExpect(jsonPath("$.result.structuredContent.historicalFleetRollups[0].userAgent").value("FeedScraper/2.0"))
+				.andExpect(jsonPath("$.result.structuredContent.confidenceMessage", containsString("Historical Rollup Fallback")));
+
+		// 5. query_server_resources defaults to compact dailySummary + topPeakBuckets when > 48 buckets; detail='full' returns full points
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 107, "method", "tools/call",
+								"params", Map.of("name", "query_server_resources", "arguments", Map.of(
+										"hours", 168,
+										"referenceTime", now.plus(1, ChronoUnit.HOURS).toString(),
+										"servers", List.of("edge-node-01")))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("summary"))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.dailySummary.length()").value(greaterThan(1)))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.topPeakBuckets.length()").value(12))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.totalRequests").value(8400))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.points").doesNotExist());
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 108, "method", "tools/call",
+								"params", Map.of("name", "query_server_resources", "arguments", Map.of(
+										"hours", 168,
+										"referenceTime", now.plus(1, ChronoUnit.HOURS).toString(),
+										"servers", List.of("edge-node-01"),
+										"detail", "full"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("full"))
+				.andExpect(jsonPath("$.result.structuredContent.correlation.points.length()").value(60));
 	}
 }

@@ -110,8 +110,25 @@ public class ForensicSqlExecutor {
 			int rowCount,
 			boolean truncated,
 			int appliedLimit,
-			List<Map<String, Object>> rows
-	) {}
+			List<Map<String, Object>> rows,
+			@com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+			String emptyResultHint
+	) {
+		public SqlQueryResult(
+				String dialect,
+				long executionTimeMs,
+				List<String> columns,
+				int rowCount,
+				boolean truncated,
+				int appliedLimit,
+				List<Map<String, Object>> rows) {
+			this(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, null);
+		}
+
+		public SqlQueryResult withEmptyResultHint(String hint) {
+			return new SqlQueryResult(dialect, executionTimeMs, columns, rowCount, truncated, appliedLimit, rows, hint);
+		}
+	}
 
 	public record PoolDiagnostics(
 			boolean isolatedPoolEnabled,

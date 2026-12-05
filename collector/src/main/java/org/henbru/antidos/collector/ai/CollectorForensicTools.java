@@ -11,13 +11,16 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import org.henbru.antidos.collector.advisor.AdvisorReport;
 import org.henbru.antidos.collector.advisor.AdvisorService;
 import org.henbru.antidos.collector.aggregation.AnalyticsService;
@@ -41,6 +44,7 @@ import org.henbru.antidos.collector.model.MitigationRule;
 import org.henbru.antidos.collector.model.MitigationUaRule;
 import org.henbru.antidos.collector.model.MonitoredValve;
 import org.henbru.antidos.collector.model.NetworkAnnotation;
+import org.henbru.antidos.collector.model.ResourceCorrelationPoint;
 import org.henbru.antidos.collector.model.SubnetProfile;
 import org.henbru.antidos.collector.model.UserAgentAnalyticsDto;
 import org.henbru.antidos.collector.model.UserAgentItemSummary;
@@ -388,12 +392,13 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"query_server_resources",
 				"Query Server Resource & Load Correlation",
-				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts.",
+				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts. Multi-day windows (>48 buckets) default to dailySummary + topPeakBuckets; pass detail='full' for every hourly bucket.",
 				objectSchema(Map.of(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
-						"valves", strArrayProp("Optional filter list of Valve monitor names.")
+						"valves", strArrayProp("Optional filter list of Valve monitor names."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executeQueryServerResources
@@ -981,6 +986,8 @@ public class CollectorForensicTools {
 		if (serverResourceService == null) {
 			throw new IllegalStateException("ServerResourceService is not available.");
 		}
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
 		List<String> servers = asStringList(args.get("servers"));
 		List<String> valves = asStringList(args.get("valves"));
@@ -1006,11 +1013,154 @@ public class CollectorForensicTools {
 				dto.peakGcOverheadPct() != null ? dto.peakGcOverheadPct() : "N/A"
 		);
 
+		List<ResourceCorrelationPoint> pts = dto.points() != null ? dto.points() : List.of();
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("summary", summary);
+		out.put("detailMode", detail);
 		out.put("analysisWindow", win);
-		out.put("correlation", dto);
+		if (full || pts.size() <= 48) {
+			out.put("correlation", dto);
+		} else {
+			out.put("correlation", compactResourceCorrelation(dto, pts));
+		}
 		return out;
+	}
+
+	private static Map<String, Object> compactResourceCorrelation(
+			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto,
+			List<ResourceCorrelationPoint> pts) {
+		Map<LocalDate, List<ResourceCorrelationPoint>> byDay = new TreeMap<>();
+		for (ResourceCorrelationPoint p : pts) {
+			LocalDate day = p.bucketStart().atZone(ZoneOffset.UTC).toLocalDate();
+			byDay.computeIfAbsent(day, d -> new ArrayList<>()).add(p);
+		}
+
+		List<Map<String, Object>> dailySummary = new ArrayList<>(byDay.size());
+		for (Map.Entry<LocalDate, List<ResourceCorrelationPoint>> entry : byDay.entrySet()) {
+			List<ResourceCorrelationPoint> dayPts = entry.getValue();
+			long reqs = 0L;
+			long blk = 0L;
+			double cpuSum = 0.0;
+			int cpuN = 0;
+			Double maxCpu = null;
+			Double minHeapFloor = null;
+			Double maxHeap = null;
+			Integer maxBusyThreads = null;
+			Integer maxThreads = null;
+			Double maxBusyPct = null;
+			Double peakGcPct = null;
+			Long maxRespMs = null;
+			Double maxLoad = null;
+
+			for (ResourceCorrelationPoint p : dayPts) {
+				reqs += p.totalRequests();
+				blk += p.blockedRequests();
+				if (p.avgProcessCpuPct() != null) {
+					int w = Math.max(1, p.sampleCount());
+					cpuSum += p.avgProcessCpuPct() * w;
+					cpuN += w;
+				}
+				maxCpu = maxDoubleVal(maxCpu, p.maxProcessCpuPct());
+				minHeapFloor = minDoubleVal(minHeapFloor, p.minHeapUsedPct());
+				maxHeap = maxDoubleVal(maxHeap, p.maxHeapUsedPct());
+				maxBusyThreads = maxIntVal(maxBusyThreads, p.maxBusyThreads());
+				maxThreads = maxIntVal(maxThreads, p.maxThreads());
+				maxBusyPct = maxDoubleVal(maxBusyPct, p.maxBusyThreadsPct());
+				peakGcPct = maxDoubleVal(peakGcPct, p.gcOverheadPct());
+				maxRespMs = maxLongVal(maxRespMs, p.maxResponseTimeMs());
+				maxLoad = maxDoubleVal(maxLoad, p.maxSystemLoadAvg());
+			}
+
+			Map<String, Object> dayRow = new LinkedHashMap<>();
+			dayRow.put("dateUtc", entry.getKey().toString());
+			dayRow.put("buckets", dayPts.size());
+			dayRow.put("totalRequests", reqs);
+			dayRow.put("blockedRequests", blk);
+			dayRow.put("avgProcessCpuPct", cpuN > 0 ? round1(cpuSum / cpuN) : null);
+			dayRow.put("maxProcessCpuPct", maxCpu);
+			dayRow.put("minHeapFloorPct", minHeapFloor);
+			dayRow.put("maxHeapUsedPct", maxHeap);
+			dayRow.put("maxBusyThreads", maxBusyThreads);
+			dayRow.put("maxThreads", maxThreads);
+			dayRow.put("maxBusyThreadsPct", maxBusyPct);
+			dayRow.put("peakGcOverheadPct", peakGcPct);
+			dayRow.put("maxResponseTimeMs", maxRespMs);
+			dayRow.put("maxSystemLoadAvg", maxLoad);
+			dailySummary.add(dayRow);
+		}
+
+		List<ResourceCorrelationPoint> topPeakBuckets = pts.stream()
+				.sorted(Comparator.comparingDouble(CollectorForensicTools::resourceStressScore).reversed())
+				.limit(12)
+				.sorted(Comparator.comparing(ResourceCorrelationPoint::bucketStart))
+				.toList();
+
+		Map<String, Object> compact = new LinkedHashMap<>();
+		compact.put("windowFrom", dto.windowFrom());
+		compact.put("windowTo", dto.windowTo());
+		compact.put("hours", dto.hours());
+		compact.put("bucketMinutes", dto.bucketMinutes());
+		compact.put("totalBuckets", pts.size());
+		compact.put("totalSamples", dto.totalSamples());
+		compact.put("totalRequests", dto.totalRequests());
+		compact.put("totalBlocked", dto.totalBlocked());
+		compact.put("totalMarked", dto.totalMarked());
+		compact.put("avgProcessCpuPct", dto.avgProcessCpuPct());
+		compact.put("peakProcessCpuPct", dto.peakProcessCpuPct());
+		compact.put("minHeapFloorPct", dto.minHeapFloorPct());
+		compact.put("avgHeapUsedPct", dto.avgHeapUsedPct());
+		compact.put("maxHeapPeakPct", dto.maxHeapPeakPct());
+		compact.put("heapFloorDriftPct", dto.heapFloorDriftPct());
+		compact.put("avgBusyThreadsPct", dto.avgBusyThreadsPct());
+		compact.put("peakBusyThreadsPct", dto.peakBusyThreadsPct());
+		compact.put("peakBusyThreads", dto.peakBusyThreads());
+		compact.put("maxThreads", dto.maxThreads());
+		compact.put("totalGcTimeMs", dto.totalGcTimeMs());
+		compact.put("totalGcCount", dto.totalGcCount());
+		compact.put("avgGcOverheadPct", dto.avgGcOverheadPct());
+		compact.put("peakGcOverheadPct", dto.peakGcOverheadPct());
+		compact.put("avgResponseTimeMs", dto.avgResponseTimeMs());
+		compact.put("peakResponseTimeMs", dto.peakResponseTimeMs());
+		compact.put("hasResourceTelemetry", dto.hasResourceTelemetry());
+		compact.put("hasTrafficTelemetry", dto.hasTrafficTelemetry());
+		compact.put("dailySummary", dailySummary);
+		compact.put("topPeakBuckets", topPeakBuckets);
+		compact.put("note", "Compacted " + pts.size() + " buckets into dailySummary (" + dailySummary.size()
+				+ " days) and topPeakBuckets (top " + topPeakBuckets.size()
+				+ " stress buckets). Pass detail='full' or narrow hours <= 48 with referenceTime for every bucket.");
+		return compact;
+	}
+
+	private static double resourceStressScore(ResourceCorrelationPoint p) {
+		double threads = p.maxBusyThreadsPct() != null ? p.maxBusyThreadsPct() * 2.0 : 0.0;
+		double gc = p.gcOverheadPct() != null ? p.gcOverheadPct() * 3.0 : 0.0;
+		double cpu = p.maxProcessCpuPct() != null ? p.maxProcessCpuPct() * 0.5 : 0.0;
+		double latency = p.maxResponseTimeMs() != null ? Math.min(100.0, p.maxResponseTimeMs() / 100.0) : 0.0;
+		return threads + gc + cpu + latency;
+	}
+
+	private static Double minDoubleVal(Double a, Double b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.min(a, b);
+	}
+
+	private static Double maxDoubleVal(Double a, Double b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
+	}
+
+	private static Integer maxIntVal(Integer a, Integer b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
+	}
+
+	private static Long maxLongVal(Long a, Long b) {
+		if (a == null) return b;
+		if (b == null) return a;
+		return Math.max(a, b);
 	}
 
 	private Object executeAnalyzeEndpoints(Map<String, Object> args) {
@@ -1029,6 +1179,9 @@ public class CollectorForensicTools {
 			Map<String, Object> out = new LinkedHashMap<>();
 			out.put("summary", "Endpoint drilldown (" + win.hours() + "h) for " + method + " " + drilldownPath + ".");
 			out.put("analysisWindow", win);
+			if (drilldown.topSubnets().isEmpty() && drilldown.totalRequests() > 0) {
+				out.put("note", "Aggregate totals and hourlyTimeline were loaded from endpoint_rollups because raw per-client samples in client_events no longer cover this historical window. Use compare_traffic_windows or summarize_traffic_timeline to inspect active subnets in this period.");
+			}
 			out.put("drilldown", drilldown);
 			return out;
 		}
@@ -1074,7 +1227,57 @@ public class CollectorForensicTools {
 				.toList();
 		long suspiciousCount = filteredItems.stream().filter(UserAgentItemSummary::isSuspicious).count();
 
+		DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
+		Instant earliestEvent = horizon.earliestEventSlotTime();
+		boolean windowPrecedesRawRetention = earliestEvent == null
+				|| win.from().isBefore(earliestEvent.minus(5, ChronoUnit.MINUTES));
+
+		List<Map<String, Object>> historicalRollups = List.of();
+		if (dto.totalSampledRequests() == 0 && windowPrecedesRawRetention) {
+			historicalRollups = queryHistoricalUserAgentRollups(win.from(), win.to(), suspiciousOnly, limit);
+		}
+
 		Map<String, Object> out = new LinkedHashMap<>();
+		if (!historicalRollups.isEmpty()) {
+			long rollupReqTotal = 0L;
+			for (Map<String, Object> row : historicalRollups) {
+				Object reqObj = row.get("totalRequests");
+				if (reqObj instanceof Number n) {
+					rollupReqTotal += n.longValue();
+				}
+			}
+			String scopeNote = (servers != null || valves != null)
+					? " Note: user_agent_hourly_rollups stores fleet-wide aggregates, so servers/valves filters do not narrow this fallback."
+					: "";
+			String msg = "Historical Rollup Fallback: Raw per-client samples in client_events start at "
+					+ (earliestEvent != null ? earliestEvent : "N/A")
+					+ ", so fleet-wide hourly User-Agent rollups from user_agent_hourly_rollups were returned instead."
+					+ scopeNote;
+			out.put("summary", String.format(Locale.ROOT,
+					"User-Agent historical rollups (%dh): %d distinct UAs (%d requests across returned items).",
+					win.hours(), historicalRollups.size(), rollupReqTotal));
+			out.put("dataSource", "user_agent_hourly_rollups");
+			out.put("analysisWindow", win);
+			out.put("totalSampledRequests", 0L);
+			out.put("totalSampledEvents", 0);
+			out.put("distinctUserAgents", historicalRollups.size());
+			out.put("hasLowSamplingConfidence", true);
+			out.put("confidenceMessage", msg);
+			out.put("indicatorStats", dto.indicatorStats());
+			out.put("families", dto.families());
+			out.put("returnedItemsCount", historicalRollups.size());
+			out.put("historicalFleetRollups", historicalRollups);
+			out.put("userAgents", List.of());
+			return out;
+		}
+
+		String confidenceMessage = dto.confidenceMessage();
+		if (dto.totalSampledRequests() == 0 && earliestEvent != null && win.to().isBefore(earliestEvent)) {
+			confidenceMessage = "Outside Raw Event Retention: Requested window (" + win.from() + " .. " + win.to()
+					+ ") precedes the earliest retained client_events record (" + earliestEvent
+					+ "), and no matching user_agent_hourly_rollups rows were found.";
+		}
+
 		out.put("summary", String.format(
 				"User-Agent forensics (%dh): %d distinct UAs across %d sampled requests (%d suspicious in returned %d items).",
 				win.hours(), dto.distinctUserAgents(), dto.totalSampledRequests(), suspiciousCount, filteredItems.size()));
@@ -1083,12 +1286,61 @@ public class CollectorForensicTools {
 		out.put("totalSampledEvents", dto.totalSampledEvents());
 		out.put("distinctUserAgents", dto.distinctUserAgents());
 		out.put("hasLowSamplingConfidence", dto.hasLowSamplingConfidence());
-		out.put("confidenceMessage", dto.confidenceMessage());
+		out.put("confidenceMessage", confidenceMessage);
 		out.put("indicatorStats", dto.indicatorStats());
 		out.put("families", dto.families());
 		out.put("returnedItemsCount", filteredItems.size());
 		out.put("userAgents", filteredItems);
 		return out;
+	}
+
+	private List<Map<String, Object>> queryHistoricalUserAgentRollups(
+			Instant from, Instant to, boolean suspiciousOnly, int limit) {
+		StringBuilder sql = new StringBuilder("""
+				SELECT
+				    d.raw_user_agent,
+				    d.browser_family,
+				    d.auto_verdict,
+				    d.auto_pillar,
+				    d.manual_override,
+				    COALESCE(SUM(r.total_requests), 0) AS total_requests,
+				    COALESCE(SUM(r.blocked_requests), 0) AS blocked_requests,
+				    COALESCE(SUM(r.marked_requests), 0) AS marked_requests,
+				    COALESCE(SUM(r.authenticated_requests), 0) AS authenticated_requests,
+				    COALESCE(SUM(r.returning_requests), 0) AS returning_requests,
+				    COALESCE(MAX(r.distinct_subnets), 0) AS max_distinct_subnets,
+				    COALESCE(MAX(r.distinct_asns), 0) AS max_distinct_asns
+				FROM user_agent_hourly_rollups r
+				JOIN dim_user_agent d ON d.id = r.ua_id
+				WHERE r.bucket_start >= ? AND r.bucket_start <= ?
+				""");
+		if (suspiciousOnly) {
+			sql.append(" AND (d.manual_override = 'ALWAYS_BLOCK' OR d.auto_verdict LIKE 'SUSPICIOUS%' OR r.evaluated_verdict LIKE 'SUSPICIOUS%') ");
+		}
+		sql.append("""
+				 GROUP BY d.id, d.raw_user_agent, d.browser_family, d.auto_verdict, d.auto_pillar, d.manual_override
+				 ORDER BY total_requests DESC LIMIT ?
+				""");
+		try {
+			return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> {
+				Map<String, Object> item = new LinkedHashMap<>();
+				item.put("userAgent", rs.getString("raw_user_agent"));
+				item.put("browserFamily", rs.getString("browser_family"));
+				item.put("autoVerdict", rs.getString("auto_verdict"));
+				item.put("autoPillar", rs.getString("auto_pillar"));
+				item.put("manualOverride", rs.getString("manual_override"));
+				item.put("totalRequests", rs.getLong("total_requests"));
+				item.put("blockedRequests", rs.getLong("blocked_requests"));
+				item.put("markedRequests", rs.getLong("marked_requests"));
+				item.put("authenticatedRequests", rs.getLong("authenticated_requests"));
+				item.put("returningRequests", rs.getLong("returning_requests"));
+				item.put("maxDistinctSubnets", rs.getInt("max_distinct_subnets"));
+				item.put("maxDistinctAsns", rs.getInt("max_distinct_asns"));
+				return item;
+			}, Timestamp.from(from), Timestamp.from(to), limit);
+		} catch (Exception ignored) {
+			return List.of();
+		}
 	}
 
 	private Object executeNotesAndReports(Map<String, Object> args) {
@@ -1584,7 +1836,53 @@ public class CollectorForensicTools {
 	private Object executeForensicSql(Map<String, Object> args) {
 		String sql = asString(args.get("sql"));
 		Integer limit = asInteger(args.get("limit"));
-		return sqlExecutor.executeQuery(sql, limit);
+		ForensicSqlExecutor.SqlQueryResult res = sqlExecutor.executeQuery(sql, limit);
+		if (res.rowCount() == 0 && sql != null) {
+			String hint = buildEmptySqlResultHint(sql);
+			if (hint != null) {
+				return res.withEmptyResultHint(hint);
+			}
+		}
+		return res;
+	}
+
+	private String buildEmptySqlResultHint(String sql) {
+		String lower = sql.toLowerCase(Locale.ROOT);
+		List<String> boundsHints = new ArrayList<>();
+		boolean mentionsTransientTable = false;
+		List<String> sortedTables = new ArrayList<>(CollectorKnowledgeProvider.TIME_SERIES_COLUMNS.keySet());
+		sortedTables.sort(String::compareTo);
+		for (String table : sortedTables) {
+			if (!Pattern.compile("\\b" + Pattern.quote(table) + "\\b").matcher(lower).find()) {
+				continue;
+			}
+			if ("client_events".equals(table) || "slot_snapshots".equals(table)) {
+				mentionsTransientTable = true;
+			}
+			var boundsOpt = knowledgeProvider.queryTableTimeBounds(table);
+			if (boundsOpt.isEmpty()) {
+				continue;
+			}
+			var b = boundsOpt.get();
+			if (b.earliest() == null || b.latest() == null) {
+				boundsHints.add(table + " (" + b.timeColumn() + ", " + b.storageFormat() + "): table is empty");
+			} else {
+				String epochNote = b.storageFormat().startsWith("EPOCH_MILLIS")
+						? " [" + b.earliest().toEpochMilli() + " .. " + b.latest().toEpochMilli() + "]"
+						: "";
+				boundsHints.add(table + " (" + b.timeColumn() + ", " + b.storageFormat() + "): retained data runs from "
+						+ b.earliest() + " to " + b.latest() + epochNote);
+			}
+		}
+		if (boundsHints.isEmpty()) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder("0 rows matched. Retained table bounds: ");
+		sb.append(String.join("; ", boundsHints)).append('.');
+		if (mentionsTransientTable) {
+			sb.append(" For older dates outside raw slot retention, query client_subnet_rollups, endpoint_rollups, user_agent_hourly_rollups, or daily_reports.");
+		}
+		return sb.toString();
 	}
 
 	private long queryWindowTotalRequests(

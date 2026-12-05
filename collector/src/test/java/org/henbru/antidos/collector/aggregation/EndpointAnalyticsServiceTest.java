@@ -266,4 +266,59 @@ class EndpointAnalyticsServiceTest {
 		assertEquals(1, drilldown.topUserAgents().size());
 		assertEquals("ScraperBot/2.0", drilldown.topUserAgents().getFirst().userAgent());
 	}
+
+	@Test
+	void testHistoricalWindowAndDrilldownFallbackToEndpointRollups() {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant threeDaysAgo = now.minus(72, ChronoUnit.HOURS);
+
+		// Raw client_events only retained for today
+		clientEventRepository.batchUpsert(List.of(new ClientEvent(
+				null, testServer, testValve, 10L, now.minusSeconds(120), "198.51.100.55",
+				4, 32, null, null, null, null, "198.51.100.0/24",
+				50, 0, false, ClientEvent.STATUS_ACTIVE, true, now,
+				64512L, "Hosting Provider", "DE", ClientType.DATACENTER,
+				org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null,
+				1, 1, 0, 0, 0,
+				"GET", "/health", "Monitor/1.0",
+				false, false
+		)));
+
+		// Historical endpoint rollup 3 days ago (outside client_events retention)
+		endpointRollupRepository.batchUpsert(List.of(
+				new EndpointRollup(null, threeDaysAgo.minus(2, ChronoUnit.HOURS), testServer, testValve,
+						"/portal/course/catalog", "GET",
+						1200L, 300L, 0L, 900L, 100L, 0L, 0L, 12, 3, 2, 1, 0),
+				new EndpointRollup(null, threeDaysAgo.minus(1, ChronoUnit.HOURS), testServer, testValve,
+						"/portal/course/catalog", "GET",
+						800L, 150L, 0L, 650L, 50L, 0L, 0L, 9, 2, 2, 1, 0)
+		));
+
+		EndpointAnalyticsService.EndpointAnalyticsDashboard histDashboard =
+				endpointAnalyticsService.getEndpointAnalytics(
+						24, threeDaysAgo.plus(1, ChronoUnit.HOURS),
+						List.of(testServer), List.of(testValve), false, true, "ALL", 10);
+		assertEquals(1, histDashboard.endpoints().size());
+		assertEquals("/portal/course/catalog", histDashboard.endpoints().getFirst().cleanEndpoint());
+		assertEquals(2000L, histDashboard.endpoints().getFirst().totalRequests());
+		assertEquals(450L, histDashboard.endpoints().getFirst().blockedRequests());
+
+		EndpointAnalyticsService.EndpointDrilldownDto histDrilldown =
+				endpointAnalyticsService.getEndpointDrilldown(
+						"/portal/course/catalog", "GET", 24, threeDaysAgo.plus(1, ChronoUnit.HOURS),
+						List.of(testServer), List.of(testValve));
+		assertEquals(2000L, histDrilldown.totalRequests());
+		assertEquals(450L, histDrilldown.blockedRequests());
+		assertEquals(12, histDrilldown.distinctClients());
+		assertEquals(3, histDrilldown.distinctSubnets());
+		assertEquals(2, histDrilldown.hourlyTimeline().size());
+
+		// Unknown path with zero hits reports distinctClients == 0 (never inflated to 1)
+		EndpointAnalyticsService.EndpointDrilldownDto missingDrilldown =
+				endpointAnalyticsService.getEndpointDrilldown(
+						"/does-not-exist", "GET", 24, threeDaysAgo.plus(1, ChronoUnit.HOURS),
+						List.of(testServer), List.of(testValve));
+		assertEquals(0L, missingDrilldown.totalRequests());
+		assertEquals(0, missingDrilldown.distinctClients());
+	}
 }

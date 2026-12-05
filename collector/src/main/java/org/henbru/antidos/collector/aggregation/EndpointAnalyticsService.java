@@ -232,12 +232,15 @@ public class EndpointAnalyticsService {
 		String effStatus = (statusFilter != null && !statusFilter.isBlank()) ? statusFilter.trim().toUpperCase(Locale.ROOT) : "ALL";
 
 		List<EndpointRollupRepository.EndpointSummary> rawSummaries;
-		if (safeHours <= 24) {
-			// Query live from client_events for immediate freshness
+		if (safeHours <= 24 && isWindowCoveredByClientEvents(fromTime)) {
+			// Query live from client_events when full window is retained there
 			rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
 		} else {
-			// Query from endpoint_rollups for longer timeframes
+			// Query from endpoint_rollups for longer or historical windows
 			rawSummaries = endpointRollupRepository.findTopEndpoints(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
+			if (rawSummaries.isEmpty() && safeHours <= 24 && clientEventsOverlapWindow(fromTime, now)) {
+				rawSummaries = queryEndpointsFromClientEvents(fromTime, now, servers, valves, excludeInternal, effStatus, limit * 2);
+			}
 		}
 
 		List<EndpointHotspotDto> dtoList = new ArrayList<>();
@@ -445,6 +448,7 @@ public class EndpointAnalyticsService {
 				    SUM(request_count) AS req_count,
 				    SUM(CASE WHEN status = 'BLOCKED' THEN request_count ELSE 0 END) AS blk_count,
 				    COALESCE(SUM(authenticated_count), 0) AS auth_count,
+				    COUNT(DISTINCT client_key) AS distinct_clients,
 				    MAX(CASE WHEN client_type IN ('PRIVATE_NETWORK', 'INTERNAL_NETWORK') 
 				             OR (ip_v4_start BETWEEN 167772160 AND 184549375 OR ip_v4_start BETWEEN 2886729728 AND 2887778303 OR ip_v4_start BETWEEN 3232235520 AND 3232301055 OR ip_v4_start BETWEEN 2130706432 AND 2147483647) 
 				             THEN 1 ELSE 0 END) AS is_internal
@@ -472,8 +476,10 @@ public class EndpointAnalyticsService {
 
 		subnetSql.append(" GROUP BY subnet_group ORDER BY req_count DESC LIMIT 15");
 
+		int[] subnetDistinctClientsSum = {0};
 		List<EndpointSubnetOrigin> subnets = StorageRetryUtil.executeWithRetry("EndpointAnalyticsService.drilldownSubnets", () ->
 				jdbcTemplate.query(subnetSql.toString(), (rs, rowNum) -> {
+					subnetDistinctClientsSum[0] += rs.getInt("distinct_clients");
 					Long asn = rs.getObject("asn") != null ? rs.getLong("asn") : null;
 					return new EndpointSubnetOrigin(
 							rs.getString("subnet_group"),
@@ -530,14 +536,26 @@ public class EndpointAnalyticsService {
 				), uaParams.toArray())
 		);
 
-		// 3. Compute totals and timeline
+		// 3. Hourly timeline and aggregate fallback from endpoint_rollups
+		List<EndpointHourlyPoint> hourlyTimeline = endpointRollupRepository != null
+				? endpointRollupRepository.findEndpointTimeline(cleanEndpoint, effMethod, fromTime, now, servers, valves)
+						.stream()
+						.map(b -> new EndpointHourlyPoint(
+								b.bucketStart().toString(),
+								b.totalRequests(),
+								b.blockedRequests(),
+								b.internalRequests()))
+						.toList()
+				: Collections.emptyList();
+
+		// 4. Compute totals and ratios
 		long totalReq = 0L;
 		long blkReq = 0L;
 		long mrkReq = 0L;
 		long actReq = 0L;
 		long intReq = 0L;
 		long authReq = 0L;
-		int distinctClients = 0;
+		int distinctClients = subnetDistinctClientsSum[0];
 		int distinctSubnets = subnets.size();
 		int distinctUas = userAgents.size();
 
@@ -547,6 +565,23 @@ public class EndpointAnalyticsService {
 			authReq += s.authCount();
 			if (s.isInternal()) {
 				intReq += s.requestCount();
+			}
+		}
+
+		if (subnets.isEmpty() && endpointRollupRepository != null) {
+			var rollupSummaryOpt = endpointRollupRepository.findEndpointSummary(
+					cleanEndpoint, effMethod, fromTime, now, servers, valves);
+			if (rollupSummaryOpt.isPresent() && rollupSummaryOpt.get().totalRequests() > 0) {
+				var summary = rollupSummaryOpt.get();
+				totalReq = summary.totalRequests();
+				blkReq = summary.blockedRequests();
+				mrkReq = summary.markedRequests();
+				actReq = summary.activeRequests();
+				intReq = summary.internalRequests();
+				authReq = summary.authenticatedRequests();
+				distinctClients = summary.distinctClients();
+				distinctSubnets = summary.distinctSubnets();
+				distinctUas = summary.distinctUserAgents();
 			}
 		}
 
@@ -565,13 +600,38 @@ public class EndpointAnalyticsService {
 				authReq,
 				internalRatio,
 				authRatio,
-				Math.max(1, distinctClients),
+				totalReq > 0 ? distinctClients : 0,
 				distinctSubnets,
 				distinctUas,
 				subnets,
 				userAgents,
-				Collections.emptyList()
+				hourlyTimeline
 		);
+	}
+
+	private boolean isWindowCoveredByClientEvents(Instant fromTime) {
+		try {
+			Timestamp minTs = jdbcTemplate.queryForObject("SELECT MIN(slot_time) FROM client_events", Timestamp.class);
+			return minTs != null && !fromTime.isBefore(minTs.toInstant().minus(5, ChronoUnit.MINUTES));
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	private boolean clientEventsOverlapWindow(Instant fromTime, Instant toTime) {
+		try {
+			Timestamp[] bounds = jdbcTemplate.query(
+					"SELECT MIN(slot_time), MAX(slot_time) FROM client_events",
+					rs -> rs.next() ? new Timestamp[] { rs.getTimestamp(1), rs.getTimestamp(2) } : null);
+			if (bounds == null || bounds[0] == null || bounds[1] == null) {
+				return false;
+			}
+			Instant minTs = bounds[0].toInstant();
+			Instant maxTs = bounds[1].toInstant();
+			return !toTime.isBefore(minTs) && !fromTime.isAfter(maxTs);
+		} catch (Exception e) {
+			return false;
+		}
 	}
 
 	static String escapeSqlLike(String val) {
