@@ -110,6 +110,7 @@ public class CollectorForensicTools {
 			"diagnose_block",
 			"compare_traffic_windows",
 			"summarize_traffic_timeline",
+			"query_server_resources",
 			"query_subnet_rollups",
 			"get_forensic_reference",
 			"execute_forensic_sql"
@@ -301,7 +302,7 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"analyze_endpoints",
 				"Endpoint Hotspot & URI Drilldown",
-				"Which application URI paths receive the most traffic or blocks, and which subnets/User-Agents hit a specific path? Analyzes top normalized endpoints or drills down on a single endpointDrilldown path.",
+				"Which application URI paths receive the most traffic or blocks (overall or from specific clientTypes such as TOR_EXIT_NODE or DATACENTER), and which subnets/User-Agents hit a specific path? Analyzes top normalized endpoints or drills down on a single endpointDrilldown path.",
 				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"date", dateWindowProp(),
@@ -323,7 +324,7 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"analyze_user_agents",
 				"User-Agent Forensics & Botnet Heuristics",
-				"Which User-Agents look automated, outdated, or part of a distributed botnet wave? Evaluates sampled User-Agents for browser family, version lag, immunity, and botnet spread/concentration.",
+				"Which User-Agents look automated, spoofed (forged builds or literal-quoted strings), outdated, or part of a botnet wave — overall or filtered by clientTypes (e.g. TOR_EXIT_NODE, DATACENTER)? Evaluates sampled User-Agents against the Collector's current browser release reference, Stage-0 immunity, and spread heuristics.",
 				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"date", dateWindowProp(),
@@ -412,7 +413,9 @@ public class CollectorForensicTools {
 		tools.add(new ToolSpec(
 				"query_server_resources",
 				"Query Server Resource & Load Correlation",
-				"How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts. Multi-day windows (>48 buckets) default to dailySummary + topPeakBuckets; pass detail='full' for every hourly bucket.",
+				compact
+						? "Correlates JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC overhead, and poll latency with traffic across servers (includes perServerSummary; compacts >24 buckets into dailySummary + topPeakBuckets)."
+						: "How did JVM CPU, post-GC heap floor/peak, Tomcat busy threads, GC pause overhead, and poll latency correlate with traffic volume? Queries time-bucketed server resource rollups alongside request and block counts, including perServerSummary and peakServerId to pinpoint single-node saturation. Windows >24 buckets default to dailySummary + topPeakBuckets; pass detail='full' for every bucket.",
 				objectSchema(orderedProps(
 						"hours", boundedIntProp(1, 720, 24, "Lookback window in hours (default: 24, max: 720)."),
 						"date", dateWindowProp(),

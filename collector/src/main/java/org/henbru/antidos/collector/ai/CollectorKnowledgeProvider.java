@@ -314,7 +314,7 @@ public class CollectorKnowledgeProvider {
 		list.add(new KnowledgeResource(
 				URI_FORENSICS_FULL,
 				"Database Forensics & SQL Runbook (Full Guide)",
-				"Complete Anti-DoS Collector Database Forensics & SQL Runbook containing production query recipes, botnet signatures, and false-positive diagnostics.",
+				"Complete Anti-DoS Collector Database Forensics & SQL Runbook (~27 KB). Prefer reading antidos://docs/forensics/toc and individual chapter URIs (1-..6-..) to save context window, or append ?offset=N when paging.",
 				"text/markdown"
 		));
 		list.add(new KnowledgeResource(
@@ -345,7 +345,7 @@ public class CollectorKnowledgeProvider {
 		list.add(new KnowledgeResource(
 				URI_REPORTS_RECENT,
 				"Recent Daily Operational Reports (Key Figures)",
-				"Key figures of the most recent permanent daily reports (status, requests, blocks, peaks, incidents). Read antidos://reports/{date} for a report's section list and antidos://reports/{date}/{section} for one section.",
+				"Key figures of the most recent permanent daily reports (status, requests, blocks, peaks, incidents). Read antidos://reports/{date} or call get_forensic_reference(topic='report_toc', date=...) for sections, and get_forensic_reference(topic='report_section', date=..., section=...) to read one section.",
 				"application/json"
 		));
 		return list;
@@ -381,17 +381,46 @@ public class CollectorKnowledgeProvider {
 		}
 		String trimmed = uri.trim();
 
-		if (URI_RUNTIME_ENV.equalsIgnoreCase(trimmed)) {
+		if (URI_REPORTS_RECENT.equalsIgnoreCase(trimmed)) {
+			return new KnowledgeContent(URI_REPORTS_RECENT, "application/json", toJson(buildRecentReportsOverview()));
+		}
+		if (trimmed.regionMatches(true, 0, URI_REPORTS_PREFIX, 0, URI_REPORTS_PREFIX.length())) {
+			return readReportResource(trimmed);
+		}
+
+		String baseUri = trimmed;
+		int offset = 0;
+		int q = trimmed.indexOf('?');
+		if (q >= 0) {
+			String query = trimmed.substring(q + 1);
+			baseUri = trimmed.substring(0, q).trim();
+			for (String pair : query.split("&")) {
+				if (pair.startsWith("offset=")) {
+					try {
+						offset = Integer.parseInt(pair.substring("offset=".length()).trim());
+						if (offset < 0) {
+							throw new IllegalArgumentException("Invalid negative offset in resource URI: " + uri);
+						}
+					} catch (NumberFormatException ignored) {
+						throw new IllegalArgumentException("Invalid offset in resource URI: " + uri);
+					}
+				}
+			}
+		}
+
+		if (URI_RUNTIME_ENV.equalsIgnoreCase(baseUri)) {
 			return new KnowledgeContent(URI_RUNTIME_ENV, "application/json", buildRuntimeEnvironmentJson());
 		}
-		if (URI_SCHEMA_CATALOG.equalsIgnoreCase(trimmed)) {
-			return new KnowledgeContent(URI_SCHEMA_CATALOG, "text/markdown", buildSchemaCatalogMarkdown());
+		if (URI_SCHEMA_CATALOG.equalsIgnoreCase(baseUri)) {
+			return new KnowledgeContent(trimmed, "text/markdown",
+					paginateMarkdownIfNeeded(URI_SCHEMA_CATALOG, buildSchemaCatalogMarkdown(), offset));
 		}
-		if (URI_FORENSICS_FULL.equalsIgnoreCase(trimmed)) {
+		if (URI_FORENSICS_FULL.equalsIgnoreCase(baseUri)) {
 			String md = documentationService.getRawMarkdown(DocumentationService.DOC_FORENSICS);
-			return new KnowledgeContent(URI_FORENSICS_FULL, "text/markdown", md);
+			return new KnowledgeContent(trimmed, "text/markdown",
+					paginateMarkdownIfNeeded(URI_FORENSICS_FULL, md, offset));
 		}
-		if (URI_FORENSICS_TOC.equalsIgnoreCase(trimmed)) {
+		if (URI_FORENSICS_TOC.equalsIgnoreCase(baseUri)) {
 			List<DocumentationTocItem> toc = documentationService.getTableOfContents(DocumentationService.DOC_FORENSICS);
 			return new KnowledgeContent(URI_FORENSICS_TOC, "application/json", toJson(Map.of(
 					"document", "DB_FORENSICS_GUIDE.md",
@@ -399,11 +428,11 @@ public class CollectorKnowledgeProvider {
 					"sections", toc
 			)));
 		}
-		if (URI_ANNOTATIONS.equalsIgnoreCase(trimmed)) {
+		if (URI_ANNOTATIONS.equalsIgnoreCase(baseUri)) {
 			return new KnowledgeContent(URI_ANNOTATIONS, "application/json", buildAnnotationsJson());
 		}
-		if (trimmed.startsWith(URI_FORENSICS_SECTION_PREFIX)) {
-			String section = trimmed.substring(URI_FORENSICS_SECTION_PREFIX.length()).trim();
+		if (baseUri.startsWith(URI_FORENSICS_SECTION_PREFIX)) {
+			String section = baseUri.substring(URI_FORENSICS_SECTION_PREFIX.length()).trim();
 			if (section.isEmpty()) {
 				throw new IllegalArgumentException("Section anchor must follow " + URI_FORENSICS_SECTION_PREFIX);
 			}
@@ -412,17 +441,43 @@ public class CollectorKnowledgeProvider {
 				throw new IllegalArgumentException(
 						"Unknown forensics guide section '" + section + "'. Read " + URI_FORENSICS_TOC + " for valid section anchors.");
 			}
-			return new KnowledgeContent(trimmed, "text/markdown", sectionMd);
+			return new KnowledgeContent(trimmed, "text/markdown",
+					paginateMarkdownIfNeeded(baseUri, sectionMd, offset));
 		}
 
-		if (URI_REPORTS_RECENT.equalsIgnoreCase(trimmed)) {
+		if (URI_REPORTS_RECENT.equalsIgnoreCase(baseUri)) {
 			return new KnowledgeContent(URI_REPORTS_RECENT, "application/json", toJson(buildRecentReportsOverview()));
-		}
-		if (trimmed.regionMatches(true, 0, URI_REPORTS_PREFIX, 0, URI_REPORTS_PREFIX.length())) {
-			return readReportResource(trimmed);
 		}
 
 		throw new IllegalArgumentException("Unknown Collector resource URI: " + trimmed);
+	}
+
+	private static String paginateMarkdownIfNeeded(String baseUri, String markdown, int offset) {
+		if (markdown == null) {
+			return "";
+		}
+		int maxChars = McpRequestContext.getMaxResponseChars();
+		if (offset == 0 && (maxChars <= 0 || markdown.length() <= Math.max(512, maxChars - 350))) {
+			return markdown;
+		}
+		int total = markdown.length();
+		int start = Math.max(0, Math.min(offset, total));
+		int chunkLimit = maxChars > 0 ? Math.max(512, maxChars - 350) : REPORT_SECTION_MAX_CHARS;
+		int end = Math.min(total, start + chunkLimit);
+		if (end < total) {
+			int lastBreak = markdown.lastIndexOf('\n', end);
+			if (lastBreak > start + chunkLimit / 2) {
+				end = lastBreak + 1;
+			}
+		}
+		String slice = markdown.substring(start, end);
+		if (end < total) {
+			String budgetNote = maxChars > 0 ? " to fit maxResponseChars=" + maxChars : "";
+			slice += "\n\n[Truncated at " + (end - start) + " of " + total + " characters" + budgetNote
+					+ ". Prefer chapter URIs from " + URI_FORENSICS_TOC
+					+ " or continue with " + baseUri + "?offset=" + end + "]\n";
+		}
+		return slice;
 	}
 
 	private static final java.util.regex.Pattern REPORT_DATE_PATTERN =

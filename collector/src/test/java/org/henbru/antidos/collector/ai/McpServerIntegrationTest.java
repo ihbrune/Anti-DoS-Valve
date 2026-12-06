@@ -672,8 +672,9 @@ class McpServerIntegrationTest {
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"jsonrpc\":\"2.0\",\"id\":35,\"method\":\"tools/list\",\"params\":{}}"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.tools.length()").value(8))
+				.andExpect(jsonPath("$.result.tools.length()").value(9))
 				.andExpect(jsonPath("$.result.tools[*].name", hasItem("summarize_traffic_timeline")))
+				.andExpect(jsonPath("$.result.tools[*].name", hasItem("query_server_resources")))
 				.andExpect(jsonPath("$.result.tools[*].name", hasItem("compare_traffic_windows")))
 				.andExpect(jsonPath("$.result.tools[*].name", not(hasItem("analyze_endpoints"))));
 
@@ -2429,5 +2430,43 @@ class McpServerIntegrationTest {
 								"""))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"));
+
+		// 5. resources/read respects maxResponseChars and supports ?offset= continuation on large Markdown docs
+		MvcResult resPage1 = mockMvc.perform(post("/mcp?maxResponseChars=8000")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":148,\"method\":\"resources/read\",\"params\":{\"uri\":\"antidos://docs/forensics/full\"}}"))
+				.andExpect(status().isOk())
+				.andReturn();
+		String page1Text = objectMapper.readTree(resPage1.getResponse().getContentAsString())
+				.path("result").path("contents").get(0).path("text").asText();
+		assertTrue(page1Text.length() <= 8000, "Expected paged resource <= 8000 chars, got " + page1Text.length());
+		assertTrue(page1Text.contains("antidos://docs/forensics/full?offset="), "Expected ?offset= continuation link");
+
+		int linkIdx = page1Text.indexOf("antidos://docs/forensics/full?offset=");
+		int endLinkIdx = page1Text.indexOf("]", linkIdx);
+		String nextUri = page1Text.substring(linkIdx, endLinkIdx);
+		MvcResult resPage2 = mockMvc.perform(post("/mcp?maxResponseChars=8000")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 149, "method", "resources/read",
+								"params", Map.of("uri", nextUri)))))
+				.andExpect(status().isOk())
+				.andReturn();
+		String page2Text = objectMapper.readTree(resPage2.getResponse().getContentAsString())
+				.path("result").path("contents").get(0).path("text").asText();
+		assertFalse(page2Text.isBlank());
+		assertTrue(page2Text.length() <= 8000);
+		assertNotEquals(page1Text, page2Text);
+
+		// 6. SERVER_INSTRUCTIONS highlights query_server_resources and uses RFC 6996 ASN 64512
+		MvcResult initRes = mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("{\"jsonrpc\":\"2.0\",\"id\":150,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"clientInfo\":{\"name\":\"test-client\"}}}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.instructions", containsString("query_server_resources")))
+				.andExpect(jsonPath("$.result.instructions", containsString("asn=64512")))
+				.andExpect(jsonPath("$.result.instructions", not(containsString("7922"))))
+				.andReturn();
+		assertNotNull(initRes);
 	}
 }
