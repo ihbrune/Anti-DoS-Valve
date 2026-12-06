@@ -311,10 +311,17 @@ public class CollectorKnowledgeProvider {
 				"Relational schema reference, column semantics, IPv4 integer / IPv6 hex storage rules, and live row counts per Collector table.",
 				"text/markdown"
 		));
+		String fullGuideRaw = documentationService != null
+				? documentationService.getRawMarkdown(DocumentationService.DOC_FORENSICS)
+				: null;
+		String fullGuideSizeHint = (fullGuideRaw != null && !fullGuideRaw.isEmpty())
+				? " (~" + Math.max(1, Math.round(fullGuideRaw.length() / 1024.0)) + " KB)"
+				: "";
 		list.add(new KnowledgeResource(
 				URI_FORENSICS_FULL,
 				"Database Forensics & SQL Runbook (Full Guide)",
-				"Complete Anti-DoS Collector Database Forensics & SQL Runbook (~27 KB). Prefer reading antidos://docs/forensics/toc and individual chapter URIs (1-..6-..) to save context window, or append ?offset=N when paging.",
+				"Complete Anti-DoS Collector Database Forensics & SQL Runbook" + fullGuideSizeHint
+						+ ". Prefer reading antidos://docs/forensics/toc and individual chapter URIs (1-..6-..) to save context window, or append ?offset=N when paging.",
 				"text/markdown"
 		));
 		list.add(new KnowledgeResource(
