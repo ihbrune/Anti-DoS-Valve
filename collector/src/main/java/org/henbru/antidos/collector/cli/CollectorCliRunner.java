@@ -332,8 +332,48 @@ public class CollectorCliRunner {
 			System.out.println("--------------------------------------------------------------------------------");
 
 			SqliteToPostgresMigrator migrator = new SqliteToPostgresMigrator();
-			SqliteToPostgresMigrator.MigrationReport report = migrator.migrate(config);
+			SqliteToPostgresMigrator.MigrationProgressListener progress =
+					new SqliteToPostgresMigrator.MigrationProgressListener() {
+						@Override
+						public void onPhase(String message) {
+							System.out.println("[INFO] " + message);
+							System.out.flush();
+						}
 
+						@Override
+						public void onTableStart(int index, int totalTables, String tableName, long sourceRows) {
+							System.out.printf("[%2d/%2d] %-30s (%,d rows)...%n",
+									index, totalTables, tableName, sourceRows);
+							System.out.flush();
+						}
+
+						@Override
+						public void onTableProgress(String tableName, long processedRows, long totalRows, long elapsedMs) {
+							double pct = totalRows > 0 ? (processedRows * 100.0) / totalRows : 0.0;
+							long rowsPerSec = elapsedMs > 0 ? (processedRows * 1000L) / elapsedMs : 0L;
+							System.out.printf("        ... %,d / %,d (%.1f%%, %,d rows/s)%n",
+									processedRows, totalRows, pct, rowsPerSec);
+							System.out.flush();
+						}
+
+						@Override
+						public void onTableComplete(SqliteToPostgresMigrator.TableResult r, long elapsedMs) {
+							if ("SKIPPED".equals(r.status())) {
+								System.out.printf("        -> SKIPPED %-25s (%s)%n", r.tableName(), r.detail());
+							} else if (r.migratedRows() > 0) {
+								long rowsPerSec = elapsedMs > 0 ? (r.migratedRows() * 1000L) / elapsedMs : r.migratedRows();
+								System.out.printf("        -> %-7s %,d rows in %,d ms (%,d rows/s)%n",
+										r.status(), r.migratedRows(), elapsedMs, rowsPerSec);
+							} else {
+								System.out.printf("        -> %-7s (%,d ms)%n", r.status(), elapsedMs);
+							}
+							System.out.flush();
+						}
+					};
+
+			SqliteToPostgresMigrator.MigrationReport report = migrator.migrate(config, progress);
+			System.out.println("--------------------------------------------------------------------------------");
+			System.out.println("Summary:");
 			for (SqliteToPostgresMigrator.TableResult r : report.tableResults()) {
 				System.out.printf("  %-30s | %-8s | src: %8d | migrated: %8d | %s%n",
 						r.tableName(), r.status(), r.sourceRows(), r.migratedRows(), r.detail());

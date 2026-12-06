@@ -115,11 +115,18 @@ public class SqliteToPostgresMigrator {
 			boolean isSerialNextVal) {
 	}
 
+	record ForeignKeyMeta(
+			String fkColumn,
+			String pkTable,
+			String pkColumn) {
+	}
+
 	record TableMeta(
 			String name,
 			List<ColumnMeta> columns,
 			List<String> primaryKeyColumns,
-			List<List<String>> uniqueConstraints) {
+			List<List<String>> uniqueConstraints,
+			List<ForeignKeyMeta> foreignKeys) {
 	}
 
 	static final Set<String> KNOWLEDGE_TABLES = Set.of(
@@ -141,12 +148,30 @@ public class SqliteToPostgresMigrator {
 	private static final Set<String> IGNORED_TABLES = Set.of(
 			"flyway_schema_history");
 
+	public interface MigrationProgressListener {
+		MigrationProgressListener NOOP = new MigrationProgressListener() {};
+
+		default void onPhase(String message) {}
+
+		default void onTableStart(int index, int totalTables, String tableName, long sourceRows) {}
+
+		default void onTableProgress(String tableName, long processedRows, long totalRows, long elapsedMs) {}
+
+		default void onTableComplete(TableResult result, long elapsedMs) {}
+	}
+
 	public MigrationReport migrate(MigrationConfig config) throws SQLException {
+		return migrate(config, MigrationProgressListener.NOOP);
+	}
+
+	public MigrationReport migrate(MigrationConfig config, MigrationProgressListener progress) throws SQLException {
+		MigrationProgressListener listener = progress != null ? progress : MigrationProgressListener.NOOP;
 		long startedAt = System.currentTimeMillis();
 		String sourceJdbcUrl = resolveSqliteJdbcUrl(config.source());
 		validateTargetUrl(config.targetUrl());
 
 		if (!config.dryRun()) {
+			listener.onPhase("Initializing target PostgreSQL schema via Flyway...");
 			ensurePostgresSchemaWithFlyway(config);
 		}
 
@@ -161,7 +186,11 @@ public class SqliteToPostgresMigrator {
 		if (config.targetPassword() != null) {
 			pgProps.setProperty("password", config.targetPassword());
 		}
+		if (!config.targetUrl().contains("reWriteBatchedInserts")) {
+			pgProps.setProperty("reWriteBatchedInserts", "true");
+		}
 
+		listener.onPhase("Connecting to SQLite and PostgreSQL databases...");
 		try (Connection sqliteConn = DriverManager.getConnection(sourceJdbcUrl, sqliteConfig.toProperties());
 				Connection pgConn = DriverManager.getConnection(config.targetUrl(), pgProps)) {
 
@@ -172,52 +201,62 @@ public class SqliteToPostgresMigrator {
 				}
 			}
 
+			listener.onPhase("Discovering tables and foreign-key dependencies...");
 			List<String> orderedTables = discoverTopologicallySortedTables(pgConn);
 			Set<String> sqliteTables = listSqliteTables(sqliteConn);
 
 			if (config.mode() == MigrationMode.FULL && !config.dryRun() && !config.truncate()) {
+				listener.onPhase("Checking that target PostgreSQL tables are empty...");
 				ensureTargetTablesEmpty(pgConn, orderedTables, sqliteTables, config);
 			}
 
 			if (config.mode() == MigrationMode.FULL && config.truncate() && !config.dryRun()) {
+				listener.onPhase("Truncating target PostgreSQL tables...");
 				truncateTargetTables(pgConn, orderedTables);
 			}
 
+			List<String> candidateTables = orderedTables.stream()
+					.filter(t -> !IGNORED_TABLES.contains(t))
+					.toList();
+			int totalTables = candidateTables.size();
 			List<TableResult> results = new ArrayList<>();
 			long totalMigrated = 0;
 
-			for (String tableName : orderedTables) {
-				if (IGNORED_TABLES.contains(tableName)) {
-					continue;
-				}
+			for (int idx = 0; idx < totalTables; idx++) {
+				String tableName = candidateTables.get(idx);
+				int tableIndex = idx + 1;
+
 				if (!sqliteTables.contains(tableName)) {
-					results.add(new TableResult(tableName, 0, 0, "SKIPPED", "not present in source SQLite"));
+					TableResult skipped = new TableResult(tableName, 0, 0, "SKIPPED", "not present in source SQLite");
+					results.add(skipped);
+					listener.onTableComplete(skipped, 0);
 					continue;
 				}
 				if (config.scope() == MigrationScope.KNOWLEDGE && !KNOWLEDGE_TABLES.contains(tableName)) {
-					results.add(new TableResult(tableName, 0, 0, "SKIPPED", "excluded by --scope knowledge"));
+					TableResult skipped = new TableResult(tableName, 0, 0, "SKIPPED", "excluded by --scope knowledge");
+					results.add(skipped);
+					listener.onTableComplete(skipped, 0);
 					continue;
 				}
 				if (config.skipEvents() && EVENT_LOG_TABLES.contains(tableName)) {
-					results.add(new TableResult(tableName, 0, 0, "SKIPPED", "excluded by --skip-events"));
+					TableResult skipped = new TableResult(tableName, 0, 0, "SKIPPED", "excluded by --skip-events");
+					results.add(skipped);
+					listener.onTableComplete(skipped, 0);
 					continue;
 				}
 
+				long tableStart = System.currentTimeMillis();
 				TableMeta pgMeta = loadPostgresTableMeta(pgConn, tableName);
 				Set<String> sqliteCols = listSqliteColumns(sqliteConn, tableName);
 				long sourceCount = countRows(sqliteConn, tableName);
+				listener.onTableStart(tableIndex, totalTables, tableName, sourceCount);
 
-				if (config.mode() == MigrationMode.FULL) {
-					TableResult result = migrateTableFull(
-							sqliteConn, pgConn, pgMeta, sqliteCols, sourceCount, config);
-					results.add(result);
-					totalMigrated += result.migratedRows();
-				} else {
-					TableResult result = migrateTableDelta(
-							sqliteConn, pgConn, pgMeta, sqliteCols, sourceCount, config);
-					results.add(result);
-					totalMigrated += result.migratedRows();
-				}
+				TableResult result = config.mode() == MigrationMode.FULL
+						? migrateTableFull(sqliteConn, pgConn, pgMeta, sqliteCols, sqliteTables, sourceCount, config, listener)
+						: migrateTableDelta(sqliteConn, pgConn, pgMeta, sqliteCols, sqliteTables, sourceCount, config, listener);
+				results.add(result);
+				totalMigrated += result.migratedRows();
+				listener.onTableComplete(result, System.currentTimeMillis() - tableStart);
 			}
 
 			long elapsed = System.currentTimeMillis() - startedAt;
@@ -318,8 +357,10 @@ public class SqliteToPostgresMigrator {
 			Connection pgConn,
 			TableMeta pgMeta,
 			Set<String> sqliteCols,
+			Set<String> sqliteTables,
 			long sourceCount,
-			MigrationConfig config) throws SQLException {
+			MigrationConfig config,
+			MigrationProgressListener listener) throws SQLException {
 		List<ColumnMeta> sharedCols = pgMeta.columns().stream()
 				.filter(c -> sqliteCols.contains(c.name()))
 				.toList();
@@ -336,13 +377,19 @@ public class SqliteToPostgresMigrator {
 				.map(c -> quoteIdentifier(c.name()))
 				.collect(Collectors.joining(", "));
 		String placeholders = String.join(", ", Collections.nCopies(sharedCols.size(), "?"));
-		String selectSql = "SELECT " + colList + " FROM " + quoteIdentifier(pgMeta.name());
+		String selectSql = buildSqliteSelectSql(pgMeta.name(), sharedCols, pgMeta, sqliteTables, sqliteCols);
 		String insertSql = "INSERT INTO " + quoteIdentifier(pgMeta.name())
 				+ " (" + colList + ") VALUES (" + placeholders + ")";
 
-		long migrated = executeBatchCopy(sqliteConn, pgConn, selectSql, insertSql, sharedCols, config.batchSize());
+		long migrated = executeBatchCopy(
+				sqliteConn, pgConn, pgMeta.name(), selectSql, insertSql,
+				sharedCols, config.batchSize(), sourceCount, listener);
 		resetSequences(pgConn, pgMeta);
-		return new TableResult(pgMeta.name(), sourceCount, migrated, "OK", "full insert");
+		long skippedOrphans = Math.max(0L, sourceCount - migrated);
+		String detail = skippedOrphans > 0
+				? "full insert (skipped " + skippedOrphans + " orphan rows)"
+				: "full insert";
+		return new TableResult(pgMeta.name(), sourceCount, migrated, "OK", detail);
 	}
 
 	private TableResult migrateTableDelta(
@@ -350,8 +397,10 @@ public class SqliteToPostgresMigrator {
 			Connection pgConn,
 			TableMeta pgMeta,
 			Set<String> sqliteCols,
+			Set<String> sqliteTables,
 			long sourceCount,
-			MigrationConfig config) throws SQLException {
+			MigrationConfig config,
+			MigrationProgressListener listener) throws SQLException {
 		ConflictStrategy strategy = resolveDeltaConflictStrategy(pgMeta, sqliteCols);
 		if (strategy == null) {
 			return new TableResult(
@@ -416,15 +465,51 @@ public class SqliteToPostgresMigrator {
 			}
 		}
 
-		String selectSql = "SELECT " + selectCols + " FROM " + quoteIdentifier(pgMeta.name());
-		long migrated = executeBatchCopy(sqliteConn, pgConn, selectSql, upsertSql.toString(), insertCols, config.batchSize());
+		String selectSql = buildSqliteSelectSql(pgMeta.name(), insertCols, pgMeta, sqliteTables, sqliteCols);
+		long migrated = executeBatchCopy(
+				sqliteConn, pgConn, pgMeta.name(), selectSql, upsertSql.toString(),
+				insertCols, config.batchSize(), sourceCount, listener);
 		resetSequences(pgConn, pgMeta);
+		long skippedOrphans = Math.max(0L, sourceCount - migrated);
+		String baseDetail = "upsert on (" + String.join(", ", strategy.conflictColumns()) + ")";
+		String detail = skippedOrphans > 0
+				? baseDetail + " (skipped " + skippedOrphans + " orphan rows)"
+				: baseDetail;
 		return new TableResult(
 				pgMeta.name(),
 				sourceCount,
 				migrated,
 				"OK",
-				"upsert on (" + String.join(", ", strategy.conflictColumns()) + ")");
+				detail);
+	}
+
+	static String buildSqliteSelectSql(
+			String tableName,
+			List<ColumnMeta> cols,
+			TableMeta pgMeta,
+			Set<String> sqliteTables,
+			Set<String> sqliteCols) {
+		String colList = cols.stream()
+				.map(c -> "t." + quoteIdentifier(c.name()))
+				.collect(Collectors.joining(", "));
+		StringBuilder sql = new StringBuilder();
+		sql.append("SELECT ").append(colList).append(" FROM ").append(quoteIdentifier(tableName)).append(" t");
+
+		List<String> fkPredicates = new ArrayList<>();
+		if (pgMeta.foreignKeys() != null) {
+			for (ForeignKeyMeta fk : pgMeta.foreignKeys()) {
+				if (sqliteCols.contains(fk.fkColumn()) && sqliteTables.contains(fk.pkTable())) {
+					String fkRef = "t." + quoteIdentifier(fk.fkColumn());
+					fkPredicates.add("(" + fkRef + " IS NULL OR EXISTS (SELECT 1 FROM "
+							+ quoteIdentifier(fk.pkTable()) + " p WHERE p."
+							+ quoteIdentifier(fk.pkColumn()) + " = " + fkRef + "))");
+				}
+			}
+		}
+		if (!fkPredicates.isEmpty()) {
+			sql.append(" WHERE ").append(String.join(" AND ", fkPredicates));
+		}
+		return sql.toString();
 	}
 
 	record ConflictStrategy(List<String> conflictColumns, boolean omitSurrogateSerial) {
@@ -455,13 +540,18 @@ public class SqliteToPostgresMigrator {
 	private long executeBatchCopy(
 			Connection sqliteConn,
 			Connection pgConn,
+			String tableName,
 			String selectSql,
 			String insertSql,
 			List<ColumnMeta> columns,
-			int batchSize) throws SQLException {
+			int batchSize,
+			long totalRows,
+			MigrationProgressListener listener) throws SQLException {
 		boolean previousAutoCommit = pgConn.getAutoCommit();
 		pgConn.setAutoCommit(false);
 		long count = 0;
+		long copyStart = System.currentTimeMillis();
+		long lastProgressReport = copyStart;
 		try (Statement selectStmt = sqliteConn.createStatement();
 				ResultSet rs = selectStmt.executeQuery(selectSql);
 				PreparedStatement insertPs = pgConn.prepareStatement(insertSql)) {
@@ -477,6 +567,11 @@ public class SqliteToPostgresMigrator {
 				if (pending >= batchSize) {
 					insertPs.executeBatch();
 					pending = 0;
+					long now = System.currentTimeMillis();
+					if (now - lastProgressReport >= 2_000) {
+						listener.onTableProgress(tableName, count, totalRows, now - copyStart);
+						lastProgressReport = now;
+					}
 				}
 			}
 			if (pending > 0) {
@@ -735,7 +830,20 @@ public class SqliteToPostgresMigrator {
 			}
 		}
 		uniqueConstraints.addAll(uniqueByName.values());
-		return new TableMeta(tableName, columns, pkCols, uniqueConstraints);
+
+		List<ForeignKeyMeta> foreignKeys = new ArrayList<>();
+		try (ResultSet fkRs = pgConn.getMetaData().getImportedKeys(null, "public", tableName)) {
+			while (fkRs.next()) {
+				String fkCol = fkRs.getString("FKCOLUMN_NAME");
+				String pkTable = fkRs.getString("PKTABLE_NAME");
+				String pkCol = fkRs.getString("PKCOLUMN_NAME");
+				if (fkCol != null && pkTable != null && pkCol != null && !pkTable.equals(tableName)) {
+					foreignKeys.add(new ForeignKeyMeta(fkCol, pkTable, pkCol));
+				}
+			}
+		}
+
+		return new TableMeta(tableName, columns, pkCols, uniqueConstraints, foreignKeys);
 	}
 
 	private Set<String> listSqliteTables(Connection sqliteConn) throws SQLException {

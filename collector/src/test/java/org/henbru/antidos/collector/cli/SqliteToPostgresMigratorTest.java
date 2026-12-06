@@ -17,6 +17,7 @@ import java.util.Set;
 import org.flywaydb.core.Flyway;
 import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.ColumnMeta;
 import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.ConflictStrategy;
+import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.ForeignKeyMeta;
 import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.MigrationConfig;
 import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.MigrationMode;
 import org.henbru.antidos.collector.cli.SqliteToPostgresMigrator.MigrationReport;
@@ -78,7 +79,8 @@ class SqliteToPostgresMigratorTest {
 						new ColumnMeta("target_key", "varchar", Types.VARCHAR, false, false),
 						new ColumnMeta("note_markdown", "text", Types.VARCHAR, false, false)),
 				List.of("id"),
-				List.of(List.of("target_type", "target_key")));
+				List.of(List.of("target_type", "target_key")),
+				List.of());
 
 		ConflictStrategy annotStrategy = SqliteToPostgresMigrator.resolveDeltaConflictStrategy(
 				annotationsMeta, Set.of("id", "target_type", "target_key", "note_markdown"));
@@ -92,6 +94,7 @@ class SqliteToPostgresMigratorTest {
 						new ColumnMeta("setting_key", "varchar", Types.VARCHAR, false, false),
 						new ColumnMeta("setting_value", "text", Types.VARCHAR, true, false)),
 				List.of("setting_key"),
+				List.of(),
 				List.of());
 
 		ConflictStrategy settingsStrategy = SqliteToPostgresMigrator.resolveDeltaConflictStrategy(
@@ -106,8 +109,34 @@ class SqliteToPostgresMigratorTest {
 						new ColumnMeta("id", "int8", Types.BIGINT, false, true),
 						new ColumnMeta("action", "varchar", Types.VARCHAR, false, false)),
 				List.of("id"),
+				List.of(),
 				List.of());
 		assertNull(SqliteToPostgresMigrator.resolveDeltaConflictStrategy(auditLogMeta, Set.of("id", "action")));
+	}
+
+	@Test
+	void buildsSqliteSelectWithOrphanForeignKeyFilter() {
+		List<ColumnMeta> cols = List.of(
+				new ColumnMeta("entity_id", "int8", Types.BIGINT, false, false),
+				new ColumnMeta("range_id", "int8", Types.BIGINT, false, false));
+		TableMeta matchMeta = new TableMeta(
+				"network_entity_match",
+				cols,
+				List.of("entity_id", "range_id"),
+				List.of(),
+				List.of(
+						new ForeignKeyMeta("entity_id", "network_entity", "id"),
+						new ForeignKeyMeta("range_id", "intel_range", "id")));
+
+		String sql = SqliteToPostgresMigrator.buildSqliteSelectSql(
+				"network_entity_match",
+				cols,
+				matchMeta,
+				Set.of("network_entity_match", "network_entity", "intel_range"),
+				Set.of("entity_id", "range_id"));
+
+		assertTrue(sql.contains("EXISTS (SELECT 1 FROM \"network_entity\" p WHERE p.\"id\" = t.\"entity_id\")"));
+		assertTrue(sql.contains("EXISTS (SELECT 1 FROM \"intel_range\" p WHERE p.\"id\" = t.\"range_id\")"));
 	}
 
 	@Test
