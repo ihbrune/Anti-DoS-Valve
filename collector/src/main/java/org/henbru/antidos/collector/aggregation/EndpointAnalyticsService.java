@@ -574,8 +574,8 @@ public class EndpointAnalyticsService {
 				SELECT
 				    sample_user_agent,
 				    COUNT(*) AS event_count,
-				    MAX(CASE WHEN sample_authenticated = TRUE OR sample_authenticated = 1 THEN 1 ELSE 0 END) AS auth_flag,
-				    MAX(CASE WHEN sample_returning_visitor = TRUE OR sample_returning_visitor = 1 THEN 1 ELSE 0 END) AS visitor_flag
+				    MAX(CASE WHEN sample_authenticated = TRUE THEN 1 ELSE 0 END) AS auth_flag,
+				    MAX(CASE WHEN sample_returning_visitor = TRUE THEN 1 ELSE 0 END) AS visitor_flag
 				FROM client_events
 				WHERE slot_time >= ? AND slot_time < ?
 				  AND sample_uri IS NOT NULL

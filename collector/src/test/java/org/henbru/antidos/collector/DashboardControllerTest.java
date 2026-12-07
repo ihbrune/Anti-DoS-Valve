@@ -1097,5 +1097,45 @@ class DashboardControllerTest {
 			jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE server_id = ?", srv);
 		}
 	}
+
+	@Test
+	void testEndpointDrilldownModalRendersSuccessfully() throws Exception {
+		String srv = "ep-drilldown-test-srv";
+		java.time.Instant now = java.time.Instant.now();
+		try {
+			jdbcTemplate.update(
+					"""
+					INSERT INTO client_events (
+					    server_id, valve_name, slot_key, slot_time, client_key, subnet_group,
+					    ip_version, cidr_prefix, ip_v4_start, ip_v4_end,
+					    request_count, retained_count, status, distinct_clients, distinct_user_agents,
+					    returning_count, authenticated_count, ua_mismatch_count,
+					    asn, as_org, country_code, client_type, enrichment_status,
+					    sample_method, sample_uri, sample_user_agent, sample_authenticated, sample_returning_visitor,
+					    last_updated_at
+					) VALUES (?, 'TestValve', 'slot-1', ?, '198.51.100.10', '198.51.100.0/24',
+					          4, 24, 3325256714, 3325256714,
+					          120, 120, 'ACTIVE', 1, 1,
+					          0, 12, 0,
+					          64512, 'Cloud Host', 'DE', 'DATACENTER', 'ENRICHED',
+					          'POST', '/portal/course/catalog', 'TestAgent/1.0', TRUE, FALSE, ?)
+					""",
+					srv, java.sql.Timestamp.from(now.minusSeconds(300)), java.sql.Timestamp.from(now)
+			);
+
+			mockMvc.perform(get("/analytics/endpoint-drilldown")
+							.param("endpoint", "/portal/course/catalog")
+							.param("method", "POST")
+							.param("hours", "168")
+							.param("servers", srv))
+					.andExpect(status().isOk())
+					.andExpect(content().string(containsString("id=\"endpoint-modal-wrapper\"")))
+					.andExpect(content().string(containsString("/portal/course/catalog")))
+					.andExpect(content().string(containsString("198.51.100.0/24")))
+					.andExpect(content().string(containsString("TestAgent/1.0")));
+		} finally {
+			jdbcTemplate.update("DELETE FROM client_events WHERE server_id = ?", srv);
+		}
+	}
 }
 
