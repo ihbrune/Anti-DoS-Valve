@@ -5,8 +5,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -132,6 +135,9 @@ public class CollectorKnowledgeProvider {
 
 	public record DatasetHorizon(
 			Instant wallClockNow,
+			String serverTimeZone,
+			String utcOffset,
+			String wallClockLocal,
 			Instant earliestEventSlotTime,
 			Instant latestEventSlotTime,
 			Instant earliestRollupStart,
@@ -285,9 +291,14 @@ public class CollectorKnowledgeProvider {
 		boolean historicalSnapshot = latestData != null
 				&& latestData.isBefore(now.minus(Duration.ofHours(2)));
 		Instant recommendedRef = historicalSnapshot ? latestData : now;
+		ZoneId serverZone = ZoneId.systemDefault();
+		ZonedDateTime localNow = now.atZone(serverZone);
 
 		return new DatasetHorizon(
 				now,
+				serverZone.getId(),
+				localNow.getOffset().getId(),
+				localNow.toOffsetDateTime().truncatedTo(ChronoUnit.SECONDS).toString(),
 				earliestEvent,
 				latestEvent,
 				earliestRollup,
@@ -604,8 +615,12 @@ public class CollectorKnowledgeProvider {
 		out.put("howToRead", "Read one section with get_forensic_reference(topic='report_section', date='"
 				+ report.reportDate() + "', section='<anchor>') or the resource "
 				+ URI_REPORTS_PREFIX + report.reportDate() + "/<anchor>. Read only the sections you need.");
+		String reportZone = ZoneId.systemDefault().getId();
 		out.put("scope", "FLEET_WIDE_ALL_SERVERS");
 		out.put("scopeNote", "Daily reports aggregate traffic, offenders, and mitigations across ALL monitored servers in the fleet. When investigating a single server, do not attribute fleet-wide report totals to that one node without checking server-scoped tools (summarize_traffic_timeline, analyze_endpoints, query_subnet_rollups with servers=[...]).");
+		out.put("reportTimeZone", reportZone);
+		out.put("timeZoneNote", "Timestamps and hourly buckets inside Daily Report Markdown use server local time ("
+				+ reportZone + "), whereas MCP JSON tools return UTC (...Z).");
 		out.put("contentTrust", REPORT_CONTENT_TRUST_NOTE);
 		return out;
 	}
@@ -649,8 +664,12 @@ public class CollectorKnowledgeProvider {
 		out.put("totalChars", total);
 		out.put("hasMore", hasMore);
 		out.put("nextOffset", hasMore ? end : null);
+		String reportZone = ZoneId.systemDefault().getId();
 		out.put("scope", "FLEET_WIDE_ALL_SERVERS");
 		out.put("scopeNote", "Daily reports aggregate traffic, offenders, and mitigations across ALL monitored servers in the fleet. When investigating a single server, do not attribute fleet-wide report totals to that one node without checking server-scoped tools (summarize_traffic_timeline, analyze_endpoints, query_subnet_rollups with servers=[...]).");
+		out.put("reportTimeZone", reportZone);
+		out.put("timeZoneNote", "Timestamps and hourly buckets inside Daily Report Markdown use server local time ("
+				+ reportZone + "), whereas MCP JSON tools return UTC (...Z).");
 		out.put("truncatedCells", prepared.truncatedCells());
 		out.put("contentTrust", REPORT_CONTENT_TRUST_NOTE);
 		out.put("markdown", text.substring(start, end));

@@ -1753,7 +1753,10 @@ class McpServerIntegrationTest {
 								{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24}}}
 								"""))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.earliestEventSlotTime").isNotEmpty());
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.earliestEventSlotTime").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.serverTimeZone").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.utcOffset").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.wallClockLocal").isNotEmpty());
 
 		// 2. Single-table schema metadata includes timeColumn, timestampStorage, earliest/latest bounds, and accurate endpoint_rollups columns
 		mockMvc.perform(post("/mcp")
@@ -2422,14 +2425,18 @@ class McpServerIntegrationTest {
 								{"jsonrpc":"2.0","id":146,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"report_toc","date":"2026-12-03"}}}
 								"""))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"));
+				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"))
+				.andExpect(jsonPath("$.result.structuredContent.reportTimeZone").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.timeZoneNote", containsString("server local time")));
 		mockMvc.perform(post("/mcp")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("""
 								{"jsonrpc":"2.0","id":147,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"report_section","date":"2026-12-03","section":"1"}}}
 								"""))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"));
+				.andExpect(jsonPath("$.result.structuredContent.scope").value("FLEET_WIDE_ALL_SERVERS"))
+				.andExpect(jsonPath("$.result.structuredContent.reportTimeZone").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.timeZoneNote", containsString("server local time")));
 
 		// 5. resources/read respects maxResponseChars and supports ?offset= continuation on large Markdown docs
 		MvcResult resPage1 = mockMvc.perform(post("/mcp?maxResponseChars=8000")
