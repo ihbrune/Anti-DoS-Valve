@@ -1,5 +1,5 @@
 {
-  "lastUpdated": "2026-11-15T00:00:00Z",
+  "lastUpdated": "2026-12-07T00:00:00Z",
   "families": [
     {
       "familyName": "Chrome",
@@ -38,18 +38,18 @@
     {
       "familyName": "Firefox",
       "icon": "&#x1F98A;",
-      "latestStableMajor": 153,
-      "maxPreviewMajor": 155,
+      "latestStableMajor": 161,
+      "maxPreviewMajor": 163,
       "minSupportedMajor": 140,
       "sourceName": "Mozilla Product Details API",
       "automatedSync": true,
       "sourceNotice": "Live automated feed via Mozilla Product Details API",
       "topVersions": [
-        { "family": "Firefox", "majorVersion": 155, "fullVersion": "155.0a1", "channel": "NIGHTLY", "releaseDate": "2026-11", "source": "MOZILLA_API", "isPreview": true, "isSupportedLegacy": false },
-        { "family": "Firefox", "majorVersion": 154, "fullVersion": "154.0b9", "channel": "BETA", "releaseDate": "2026-10", "source": "MOZILLA_API", "isPreview": true, "isSupportedLegacy": false },
-        { "family": "Firefox", "majorVersion": 153, "fullVersion": "153.0.1", "channel": "STABLE", "releaseDate": "2026-10", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": false },
-        { "family": "Firefox", "majorVersion": 152, "fullVersion": "152.0.2", "channel": "PREVIOUS", "releaseDate": "2026-09", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": true },
-        { "family": "Firefox", "majorVersion": 140, "fullVersion": "140.4.0esr", "channel": "ESR", "releaseDate": "2026-06", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": true }
+        { "family": "Firefox", "majorVersion": 163, "fullVersion": "163.0a1", "channel": "NIGHTLY", "releaseDate": "2026-12", "source": "MOZILLA_API", "isPreview": true, "isSupportedLegacy": false },
+        { "family": "Firefox", "majorVersion": 162, "fullVersion": "162.0b9", "channel": "BETA", "releaseDate": "2026-11", "source": "MOZILLA_API", "isPreview": true, "isSupportedLegacy": false },
+        { "family": "Firefox", "majorVersion": 161, "fullVersion": "161.0", "channel": "STABLE", "releaseDate": "2026-11", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": false },
+        { "family": "Firefox", "majorVersion": 160, "fullVersion": "160.0.2", "channel": "PREVIOUS", "releaseDate": "2026-11", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": true },
+        { "family": "Firefox", "majorVersion": 140, "fullVersion": "140.5.0esr", "channel": "ESR", "releaseDate": "2026-06", "source": "MOZILLA_API", "isPreview": false, "isSupportedLegacy": true }
       ]
     },
     {

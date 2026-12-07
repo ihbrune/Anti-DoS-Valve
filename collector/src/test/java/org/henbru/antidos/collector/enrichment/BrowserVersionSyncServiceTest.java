@@ -1,6 +1,9 @@
 package org.henbru.antidos.collector.enrichment;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.model.BrowserFamilyReference;
@@ -109,22 +112,59 @@ class BrowserVersionSyncServiceTest {
 
 	@Test
 	void testAssessFirefoxVersions() {
-		// Stable (153)
+		// Stable (161)
 		var rStable = service.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
-				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:153.0) Gecko/20100101 Firefox/153.0");
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:161.0) Gecko/20100101 Firefox/161.0");
 		assertEquals(BrowserVersionLagAssessment.CURRENT_STABLE, rStable.assessment());
-		assertEquals(153, rStable.parsedMajorVersion());
+		assertEquals(161, rStable.parsedMajorVersion());
+		assertFalse(rStable.assessment().isSuspicious());
 
-		// Beta (154)
+		// Beta (162) & Nightly (163)
 		var rBeta = service.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
-				"Mozilla/5.0 (X11; Linux x86_64; rv:154.0) Gecko/20100101 Firefox/154.0");
+				"Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0");
 		assertEquals(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, rBeta.assessment());
+		assertFalse(rBeta.assessment().isSuspicious());
+
+		// Boundary at maxPreviewMajor + 2 (165) must be PRE_RELEASE_PLAUSIBLE, not fall through to CURRENT_STABLE
+		var rBoundary = service.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:165.0) Gecko/20100101 Firefox/165.0");
+		assertEquals(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, rBoundary.assessment());
+		assertFalse(rBoundary.assessment().isSuspicious());
+
+		// Synthetic future forgery (Firefox 220)
+		var rFuture = service.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:220.0) Gecko/20100101 Firefox/220.0");
+		assertEquals(BrowserVersionLagAssessment.IMPLAUSIBLE_FUTURE, rFuture.assessment());
+		assertTrue(rFuture.assessment().isSuspicious());
 
 		// ESR (140)
 		var rEsr = service.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
 				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0");
 		assertEquals(BrowserVersionLagAssessment.SUPPORTED_LEGACY, rEsr.assessment());
 		assertFalse(rEsr.assessment().isSuspicious(), "Enterprise ESR versions must not be flagged as suspicious");
+	}
+
+	@Test
+	void testBaselineTimeDriftPreventsFalsePositiveFutureVersions() {
+		// Simulate an offline Collector running 6 months after the bundled baseline lastUpdated date (2026-12-07)
+		Clock sixMonthsLater = Clock.fixed(Instant.parse("2027-06-07T00:00:00Z"), ZoneOffset.UTC);
+		BrowserVersionSyncService offlineService = new BrowserVersionSyncService(properties, new ObjectMapper(), sixMonthsLater);
+		offlineService.init();
+
+		assertTrue(offlineService.computeBaselineDriftBuffer("Firefox") >= 15,
+				"6 months of unsynced baseline drift must add a generous forward buffer for rapid-release browsers");
+
+		// Genuine Firefox 175 shipped 6 months later must NOT be flagged as IMPLAUSIBLE_FUTURE
+		var genuineFutureRelease = offlineService.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:175.0) Gecko/20100101 Firefox/175.0");
+		assertEquals(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, genuineFutureRelease.assessment());
+		assertFalse(genuineFutureRelease.assessment().isSuspicious());
+
+		// Truly synthetic forgery (Firefox 250) must still be caught even with drift buffer
+		var forgedFuture = offlineService.assessUserAgent(UserAgentFamily.FIREFOX_DESKTOP,
+				"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:250.0) Gecko/20100101 Firefox/250.0");
+		assertEquals(BrowserVersionLagAssessment.IMPLAUSIBLE_FUTURE, forgedFuture.assessment());
+		assertTrue(forgedFuture.assessment().isSuspicious());
 	}
 
 	@Test

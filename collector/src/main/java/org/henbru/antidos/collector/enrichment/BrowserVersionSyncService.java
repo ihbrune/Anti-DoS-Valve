@@ -8,6 +8,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -49,16 +51,24 @@ public class BrowserVersionSyncService {
 	private final CollectorProperties properties;
 	private final ObjectMapper objectMapper;
 	private final HttpClient httpClient;
+	private final Clock clock;
 
 	private final Map<String, BrowserFamilyReference> familyReferences = new ConcurrentHashMap<>();
+	private final Set<String> liveSyncedFamilies = ConcurrentHashMap.newKeySet();
+	private Instant baselineLastUpdated = null;
 	private Instant lastSynced = null;
 	private boolean lastSyncSuccessful = false;
 	private String lastSyncMessage = "Initialized from bundled baseline";
 
 	@Autowired
 	public BrowserVersionSyncService(CollectorProperties properties, ObjectMapper objectMapper) {
+		this(properties, objectMapper, Clock.systemUTC());
+	}
+
+	BrowserVersionSyncService(CollectorProperties properties, ObjectMapper objectMapper, Clock clock) {
 		this.properties = properties;
 		this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+		this.clock = clock != null ? clock : Clock.systemUTC();
 		this.httpClient = HttpClient.newBuilder()
 				.connectTimeout(Duration.ofSeconds(8))
 				.followRedirects(HttpClient.Redirect.NORMAL)
@@ -75,7 +85,7 @@ public class BrowserVersionSyncService {
 	/**
 	 * Daily scheduled background sync of browser release intelligence feeds.
 	 */
-	@Scheduled(fixedDelay = 86400000L, initialDelay = 60000L)
+	@Scheduled(fixedDelay = 86400000L, initialDelay = 5000L)
 	public void scheduledSync() {
 		if (properties != null && properties.getBrowserReference().isEnabled()) {
 			syncAll();
@@ -211,6 +221,7 @@ public class BrowserVersionSyncService {
 					Instant.now(), chromeVersions
 			);
 			familyReferences.put("Chrome", chromeRef);
+			liveSyncedFamilies.add("Chrome");
 
 			// Edge follows Chromium Core
 			List<BrowserVersionEntry> edgeVersions = new ArrayList<>();
@@ -226,6 +237,7 @@ public class BrowserVersionSyncService {
 					Instant.now(), edgeVersions
 			);
 			familyReferences.put("Edge", edgeRef);
+			liveSyncedFamilies.add("Edge");
 		}
 	}
 
@@ -274,6 +286,7 @@ public class BrowserVersionSyncService {
 							Instant.now(), ffVersions
 					);
 					familyReferences.put("Firefox", ffRef);
+					liveSyncedFamilies.add("Firefox");
 					return true;
 				}
 			}
@@ -352,6 +365,14 @@ public class BrowserVersionSyncService {
 		try (InputStream is = getClass().getResourceAsStream("/browser-versions-baseline.json")) {
 			if (is != null) {
 				JsonNode root = objectMapper.readTree(is);
+				String updatedStr = root.path("lastUpdated").asText("");
+				if (!updatedStr.isBlank()) {
+					try {
+						this.baselineLastUpdated = Instant.parse(updatedStr);
+					} catch (Exception ignored) {
+						log.debug("Could not parse baseline lastUpdated timestamp: {}", updatedStr);
+					}
+				}
 				JsonNode familiesNode = root.get("families");
 				if (familiesNode != null && familiesNode.isArray()) {
 					for (JsonNode famNode : familiesNode) {
@@ -456,14 +477,15 @@ public class BrowserVersionSyncService {
 		}
 
 		int lag = ref.latestStableMajor() - majorVersion;
+		int maxPlausiblePreview = ref.maxPreviewMajor() + 2 + computeBaselineDriftBuffer(targetFamily);
 
-		// 1. Plausible Preview (Beta, Dev, Canary, STP)
-		if (majorVersion > ref.latestStableMajor() && majorVersion <= (ref.maxPreviewMajor() + 1)) {
+		// 1. Plausible Preview (Beta, Dev, Canary, Nightly, STP, or within unsynced baseline drift buffer)
+		if (majorVersion > ref.latestStableMajor() && majorVersion <= maxPlausiblePreview) {
 			return new UserAgentVersionAssessmentResult(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, majorVersion, lag, targetFamily);
 		}
 
 		// 2. Implausible Future Version (synthetic forgery)
-		if (majorVersion > (ref.maxPreviewMajor() + 2)) {
+		if (majorVersion > maxPlausiblePreview) {
 			return new UserAgentVersionAssessmentResult(BrowserVersionLagAssessment.IMPLAUSIBLE_FUTURE, majorVersion, lag, targetFamily);
 		}
 
@@ -553,6 +575,30 @@ public class BrowserVersionSyncService {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Computes a conservative forward-drift buffer when a browser family is still backed by the
+	 * bundled baseline (e.g. offline deployments, startup catch-up before the first API sync, or
+	 * temporary Mozilla/Google API failures). Prevents genuine newer browser releases from being
+	 * misclassified as {@link BrowserVersionLagAssessment#IMPLAUSIBLE_FUTURE}.
+	 */
+	int computeBaselineDriftBuffer(String targetFamily) {
+		if (targetFamily == null || liveSyncedFamilies.contains(targetFamily) || baselineLastUpdated == null) {
+			return 0;
+		}
+		long elapsedHours = Duration.between(baselineLastUpdated, clock.instant()).toHours();
+		if (elapsedHours <= 0) {
+			return 0;
+		}
+		double elapsedMonths = elapsedHours / (24.0 * 30.0);
+		if ("Safari".equals(targetFamily)) {
+			return (int) Math.ceil(elapsedMonths / 12.0);
+		}
+		// Rapid-release browsers (Chrome, Edge, Firefox) can ship up to ~2 major versions per month
+		// on accelerated release cadences; 2.5 majors/month prevents drift false positives while
+		// still rejecting synthetic future forgeries.
+		return (int) Math.ceil(elapsedMonths * 2.5);
 	}
 
 	private int extractVersionWithRegex(String ua, Pattern pattern) {
