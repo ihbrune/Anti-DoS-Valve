@@ -102,7 +102,7 @@ public class CollectorForensicTools {
 			"report_toc", "report_section"
 	);
 	private static final List<String> TIMELINE_INTERVALS = List.of("auto", "hour", "day");
-	private static final List<String> TIMELINE_GROUPINGS = List.of("none", "asn", "subnet", "clientType");
+	private static final List<String> TIMELINE_GROUPINGS = List.of("none", "asn", "subnet", "clientType", "valve");
 	private static final int MAX_HOURLY_TIMELINE_HOURS = 72;
 	private static final Set<String> COMPACT_TOOL_NAMES = Set.of(
 			"get_collector_overview",
@@ -398,7 +398,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp (defaults to the snapshot horizon on offline snapshots or the current UTC time)."),
 						"interval", enumProp(TIMELINE_INTERVALS, "auto", "Bucket size: 'hour', 'day' (UTC calendar days), or 'auto' (hour for windows up to 48h, day beyond)."),
-						"groupBy", enumProp(TIMELINE_GROUPINGS, "none", "Optional Top-N breakdown of the whole window: 'asn', 'subnet', or 'clientType' ('none' returns only the timeline)."),
+						"groupBy", enumProp(TIMELINE_GROUPINGS, "none", "Optional Top-N breakdown of the whole window: 'asn', 'subnet', 'clientType', or 'valve' ('none' returns only the timeline)."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
@@ -988,6 +988,7 @@ public class CollectorForensicTools {
 			case "asn" -> "ASN";
 			case "subnet" -> "SUBNET";
 			case "clienttype" -> "CLIENT_TYPE";
+			case "valve" -> "VALVE";
 			default -> null;
 		};
 		if (dimension != null) {
@@ -998,10 +999,14 @@ public class CollectorForensicTools {
 				Map<String, Object> row = new LinkedHashMap<>();
 				row.put("key", "ASN".equals(dimension) && g.key() != null && g.key().chars().allMatch(Character::isDigit)
 						? "AS" + g.key() : g.key());
-				if (g.label() != null && !g.label().isBlank()) {
+				if ("ASN".equals(dimension) && g.label() != null && !g.label().isBlank()) {
 					row.put("asOrg", g.label());
 				}
 				row.put("totalRequests", g.totalRequests());
+				if ("VALVE".equals(dimension)) {
+					row.put("activeRequests", Math.max(0L, g.totalRequests() - g.blockedRequests() - g.markedRequests()));
+					row.put("blockedPercent", percentOf(g.blockedRequests(), g.totalRequests()));
+				}
 				row.put("blockedRequests", g.blockedRequests());
 				row.put("markedRequests", g.markedRequests());
 				row.put("sharePercent", percentOf(g.totalRequests(), windowTotal));
@@ -1011,6 +1016,9 @@ public class CollectorForensicTools {
 			out.put("groupBy", groupByArg);
 			out.put("topGroupsLimit", groupLimit);
 			out.put("topGroups", groups);
+			if ("VALVE".equals(dimension)) {
+				notes.add("Pipeline note: requests traverse valves in pipelineOrder on each server, so an upstream MARKING/monitoring valve (e.g. SUBNET-MONITORING) counts requests as active BEFORE a downstream BLOCKING valve rejects them. Net pass-through is the difference, not the sum.");
+			}
 		}
 		out.put("notes", notes);
 		return out;

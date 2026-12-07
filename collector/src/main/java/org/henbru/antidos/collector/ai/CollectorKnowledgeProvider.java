@@ -921,6 +921,11 @@ public class CollectorKnowledgeProvider {
 			info.put("timestampStorage", bounds.storageFormat());
 			info.put("earliestTimestamp", bounds.earliest());
 			info.put("latestTimestamp", bounds.latest());
+			if (bounds.storageFormat() != null && bounds.storageFormat().startsWith("EPOCH_MILLIS")) {
+				info.put("sqlTimeTip", "Use unixepoch('YYYY-MM-DDTHH:MM:SSZ') * 1000 for " + bounds.timeColumn()
+						+ " bounds and datetime(" + bounds.timeColumn()
+						+ "/1000, 'unixepoch') in SELECT; avoid computing 13-digit epoch millis manually.");
+			}
 		});
 		info.put("columns", TABLE_COLUMNS_REF.getOrDefault(matched, "Consult DB_FORENSICS_GUIDE.md or PRAGMA/information_schema."));
 		if ("server_resource_rollups".equals(matched)) {

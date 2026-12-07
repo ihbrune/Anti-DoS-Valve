@@ -585,6 +585,10 @@ public class ForensicSqlExecutor {
 		for (int idx = 0; idx < tokens.size(); idx++) {
 			String token = tokens.get(idx);
 			if (FORBIDDEN_KEYWORDS.contains(token)) {
+				if ("RETURNING".equals(token) && idx > 0 && "AS".equals(tokens.get(idx - 1))) {
+					throw new IllegalArgumentException(
+							"Forbidden SQL keyword 'RETURNING' is not permitted in read-only forensic queries (it is also a reserved SQL keyword; use a different column alias such as 'AS ret').");
+				}
 				throw new IllegalArgumentException(
 						"Forbidden SQL keyword '" + token + "' is not permitted in read-only forensic queries.");
 			}

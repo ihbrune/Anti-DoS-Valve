@@ -523,9 +523,11 @@ public class SubnetRollupRepository {
 			case "ASN" -> "asn";
 			case "SUBNET" -> "subnet_group";
 			case "CLIENT_TYPE" -> "client_type";
+			case "VALVE" -> "valve_name";
 			default -> throw new IllegalArgumentException("Unsupported group dimension: " + dimension);
 		};
-		StringBuilder sql = new StringBuilder("SELECT " + groupExpr + " AS grp, MAX(as_org) AS label, "
+		String labelExpr = "ASN".equalsIgnoreCase(dimension) ? "MAX(as_org)" : "NULL";
+		StringBuilder sql = new StringBuilder("SELECT " + groupExpr + " AS grp, " + labelExpr + " AS label, "
 				+ "SUM(total_requests) AS total_reqs, SUM(blocked_requests) AS blocked_reqs, "
 				+ "SUM(COALESCE(marked_requests, 0)) AS marked_reqs, COUNT(DISTINCT subnet_group) AS subnets_cnt "
 				+ "FROM client_subnet_rollups WHERE 1=1 ");

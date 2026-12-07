@@ -1767,6 +1767,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.structuredContent.timeColumn").value("slot_time"))
 				.andExpect(jsonPath("$.result.structuredContent.timestampStorage", containsString("EPOCH_MILLIS")))
+				.andExpect(jsonPath("$.result.structuredContent.sqlTimeTip", containsString("unixepoch(")))
 				.andExpect(jsonPath("$.result.structuredContent.earliestTimestamp").isNotEmpty())
 				.andExpect(jsonPath("$.result.structuredContent.latestTimestamp").isNotEmpty());
 
@@ -1778,6 +1779,28 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.structuredContent.columns", containsString("clean_endpoint")))
 				.andExpect(jsonPath("$.result.structuredContent.columns", containsString("sample_method")));
+
+		// 2b. summarize_traffic_timeline supports groupBy='valve' and execute_forensic_sql permits 'AS returning'
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":1031,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"hours":72,"groupBy":"valve"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.groupBy").value("valve"))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].key").value("Production-Web-Valve"))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].activeRequests").isNumber())
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].blockedPercent").isNumber())
+				.andExpect(jsonPath("$.result.structuredContent.notes[1]", containsString("pipelineOrder")));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":1032,"method":"tools/call","params":{"name":"execute_forensic_sql","arguments":{"sql":"SELECT SUM(returning_requests) AS returning FROM client_subnet_rollups"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(true))
+				.andExpect(jsonPath("$.result.content[0].text", containsString("AS ret")));
 
 		// 3. Zero-row SQL query against client_events surfaces retained bounds in emptyResultHint
 		long beforeRetentionMs = threeDaysAgo.minus(1, ChronoUnit.HOURS).toEpochMilli();
@@ -2465,12 +2488,14 @@ class McpServerIntegrationTest {
 		assertTrue(page2Text.length() <= 8000);
 		assertNotEquals(page1Text, page2Text);
 
-		// 6. SERVER_INSTRUCTIONS highlights query_server_resources and uses RFC 6996 ASN 64512
+		// 6. SERVER_INSTRUCTIONS highlights query_server_resources, serverTimeZone, pipelineOrder, and uses RFC 6996 ASN 64512
 		MvcResult initRes = mockMvc.perform(post("/mcp")
 						.contentType(MediaType.APPLICATION_JSON)
 						.content("{\"jsonrpc\":\"2.0\",\"id\":150,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"clientInfo\":{\"name\":\"test-client\"}}}"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.instructions", containsString("query_server_resources")))
+				.andExpect(jsonPath("$.result.instructions", containsString("serverTimeZone")))
+				.andExpect(jsonPath("$.result.instructions", containsString("pipelineOrder")))
 				.andExpect(jsonPath("$.result.instructions", containsString("asn=64512")))
 				.andExpect(jsonPath("$.result.instructions", not(containsString("7922"))))
 				.andReturn();
