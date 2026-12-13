@@ -5,6 +5,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 
 import org.flywaydb.core.Flyway;
 import org.henbru.antidos.collector.config.CollectorProperties;
@@ -880,6 +881,72 @@ class AutoMitigationServiceTest {
 		List<MitigationAuditEntry> audits = mitigationService.getRecentAuditEntries(20);
 		assertTrue(audits.stream().anyMatch(a -> "PRUNE_TO_CAP".equals(a.getAction())
 				&& a.getDetails().contains("2 unused, 2 deterred, 1 observing, 0 persistent")));
+	}
+
+	@Test
+	void testRepeatOffenderTtlBackoffCappedAtValveMaxTtl() {
+		Instant now = Instant.now();
+		valveRepository.upsert(new MonitoredValve(
+				"Srv01", "PRIMARY", "Mitigation valve", 1, "BLOCKING", false, false, 429,
+				100, 60, 5, 0.8f, 32, 64, 1000, 1000, null, null, null, null,
+				"/antidos-status", "127.0.0.1", now, 1));
+		valveRepository.updateDynamicMitigationStats("Srv01", "PRIMARY", true, "/antidos-status", 0, 0L, 0L);
+		jdbcTemplate.update(
+				"UPDATE monitored_valves SET mitigation_max_ttl_seconds = 10800 WHERE server_id = 'Srv01' AND valve_name = 'PRIMARY'"
+		);
+		insertSubnetRollup("198.51.10.0/24", 64512L, "Test Hosting AS", 1500, 0, 0, now.minus(Duration.ofMinutes(15)));
+		insertSubnetRollup("198.51.20.0/24", 64512L, "Test Hosting AS", 1500, 0, 0, now.minus(Duration.ofMinutes(15)));
+		insertSubnetRollup("198.51.30.0/24", 64512L, "Test Hosting AS", 1500, 0, 0, now.minus(Duration.ofMinutes(15)));
+
+		autoMitigationService.updateSettings(
+				true, false, 3, 3000L, 2, "", 20.0, 10L, 20L, 100, 60, false, 24, "OPERATOR"
+		);
+		AutoMitigationService.EffectiveAutoSettings cfg = autoMitigationService.getEffectiveSettings();
+
+		// 1st offense: 60m
+		autoMitigationService.evaluateAndEnforce(cfg);
+		MitigationRule first = ruleRepository.findByCidrAndScope("198.51.10.0/24", "ALL").orElseThrow();
+		long firstTtlMin = Duration.between(first.updatedAt(), first.expiresAt()).toMinutes();
+		assertTrue(firstTtlMin >= 59 && firstTtlMin <= 61, "Expected ~60m, got " + firstTtlMin);
+
+		// Expire and trigger 2nd offense: 120m (2x)
+		jdbcTemplate.update("UPDATE mitigation_rules SET status = 'EXPIRED', expires_at = ? WHERE cidr IN ('198.51.10.0/24','198.51.20.0/24','198.51.30.0/24')",
+				Timestamp.from(now.minus(Duration.ofMinutes(1))));
+		autoMitigationService.evaluateAndEnforce(cfg);
+		MitigationRule second = ruleRepository.findByCidrAndScope("198.51.10.0/24", "ALL").orElseThrow();
+		long secondTtlMin = Duration.between(second.updatedAt(), second.expiresAt()).toMinutes();
+		assertTrue(secondTtlMin >= 119 && secondTtlMin <= 121, "Expected ~120m, got " + secondTtlMin);
+
+		// Expire and trigger 3rd offense: 4x = 240m -> capped at Valve mitigationMaxTtlSeconds (180m)
+		jdbcTemplate.update("UPDATE mitigation_rules SET status = 'EXPIRED', expires_at = ? WHERE cidr IN ('198.51.10.0/24','198.51.20.0/24','198.51.30.0/24')",
+				Timestamp.from(now.minus(Duration.ofMinutes(1))));
+		autoMitigationService.evaluateAndEnforce(cfg);
+		MitigationRule third = ruleRepository.findByCidrAndScope("198.51.10.0/24", "ALL").orElseThrow();
+		long thirdTtlMin = Duration.between(third.updatedAt(), third.expiresAt()).toMinutes();
+		assertTrue(thirdTtlMin >= 179 && thirdTtlMin <= 181, "Expected cap at ~180m, got " + thirdTtlMin);
+	}
+
+	@Test
+	void testSupernettingRespectsMinIpv4Prefix() {
+		List<String> sevenSubnets = List.of(
+				"198.51.0.0/24", "198.51.1.0/24", "198.51.2.0/24",
+				"198.51.3.0/24", "198.51.4.0/24", "198.51.5.0/24", "198.51.6.0/24"
+		);
+		AutoMitigationService.CarpetAttackCandidate candidate = new AutoMitigationService.CarpetAttackCandidate(
+				64512L, "Test Hosting AS", 7, 7000L, 0L, 0.0, sevenSubnets
+		);
+
+		// minV4Prefix = 16 -> consolidates into single /16
+		List<String> super16 = autoMitigationService.consolidateIntoSupernets(sevenSubnets, Set.of(), candidate, 16);
+		assertEquals(List.of("198.51.0.0/16"), super16);
+
+		// minV4Prefix = 20 -> consolidates into /20 (strictest Valve limit)
+		List<String> super20 = autoMitigationService.consolidateIntoSupernets(sevenSubnets, Set.of(), candidate, 20);
+		assertEquals(List.of("198.51.0.0/20"), super20);
+
+		// minV4Prefix = 24 -> supernetting disabled, keeps all /24s
+		List<String> noSuper = autoMitigationService.consolidateIntoSupernets(sevenSubnets, Set.of(), candidate, 24);
+		assertEquals(sevenSubnets, noSuper);
 	}
 
 	private long countAudits(String action) {

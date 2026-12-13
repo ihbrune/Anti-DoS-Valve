@@ -2,8 +2,14 @@ package org.henbru.antidos.collector.storage;
 
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import org.henbru.antidos.collector.model.MitigationAuditEntry;
 import org.henbru.antidos.collector.model.MitigationRule;
@@ -359,6 +365,33 @@ public class MitigationRuleRepository {
 				""",
 				Integer.class, source, Timestamp.from(since));
 		return ruleCount != null ? ruleCount : 0;
+	}
+
+	public Set<String> findRecentlyExpiredOrRevokedCidrs(Collection<String> cidrs, Instant since) {
+		if (cidrs == null || cidrs.isEmpty() || since == null) {
+			return Set.of();
+		}
+		List<String> list = new ArrayList<>(cidrs);
+		Set<String> result = new HashSet<>();
+		Timestamp sinceTs = Timestamp.from(since);
+		for (int from = 0; from < list.size(); from += 400) {
+			List<String> chunk = list.subList(from, Math.min(from + 400, list.size()));
+			String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+			String sql = "SELECT cidr FROM mitigation_rules WHERE status IN ('EXPIRED', 'REVOKED') AND updated_at >= ? AND cidr IN ("
+					+ placeholders + ")";
+			Object[] args = new Object[chunk.size() + 1];
+			args[0] = sinceTs;
+			for (int i = 0; i < chunk.size(); i++) {
+				args[i + 1] = chunk.get(i);
+			}
+			jdbcTemplate.query(sql, rs -> {
+				String cidr = rs.getString("cidr");
+				if (cidr != null) {
+					result.add(cidr.toLowerCase(Locale.ROOT));
+				}
+			}, args);
+		}
+		return result;
 	}
 
 	public List<MitigationRule> findHistoricalRulesFiltered(String search, String status, int offset, int limit) {

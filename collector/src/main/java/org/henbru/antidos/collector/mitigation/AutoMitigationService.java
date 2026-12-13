@@ -1,5 +1,7 @@
 package org.henbru.antidos.collector.mitigation;
 
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -12,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.henbru.antidos.collector.config.CollectorProperties;
@@ -61,6 +64,11 @@ public class AutoMitigationService {
 	private final JdbcTemplate jdbcTemplate;
 
 	private final AtomicBoolean scanRunning = new AtomicBoolean(false);
+
+	private static final int SUPERNET_MIN_CHILD_SUBNETS = 6;
+	private static final Duration REPEAT_OFFENDER_WINDOW = Duration.ofHours(24);
+	private record RepeatOffenderState(int blockCount, Instant lastBlockedAt) {}
+	private final ConcurrentHashMap<String, RepeatOffenderState> repeatOffenders = new ConcurrentHashMap<>();
 
 	private static final long RADAR_CACHE_TTL_MS = 60_000L;
 	private volatile List<CarpetRadarEntry> cachedRadar;
@@ -486,40 +494,65 @@ public class AutoMitigationService {
 			selectedByAsn.get(s.asn()).add(s.subnet());
 		}
 
+		int minV4Prefix = mitigationService.getEffectiveMinIpv4Prefix();
+		int maxValveTtlMinutes = Math.max(1, mitigationService.getEffectiveMaxTtlSeconds() / 60);
+		Instant repeatCutoff = now.minus(REPEAT_OFFENDER_WINDOW);
+		repeatOffenders.entrySet().removeIf(e -> e.getValue().lastBlockedAt().isBefore(repeatCutoff));
+
 		for (Map.Entry<Long, List<String>> entry : selectedByAsn.entrySet()) {
-			List<String> targetSubnets = entry.getValue();
-			if (targetSubnets.isEmpty()) {
+			List<String> rawTargetSubnets = entry.getValue();
+			if (rawTargetSubnets.isEmpty()) {
 				continue;
 			}
 			CarpetAttackCandidate c = candidatesByAsn.get(entry.getKey());
-			String batchId = "AUTO-ASN-" + c.asn() + "-" + (now.toEpochMilli() / 1000L);
+			List<String> targetSubnets = consolidateIntoSupernets(rawTargetSubnets, activeCidrs, c, minV4Prefix);
+			if (targetSubnets.isEmpty()) {
+				continue;
+			}
+
+			Set<String> recentlyExpiredCidrs = mitigationService.findRecentlyExpiredOrRevokedCidrs(targetSubnets, repeatCutoff);
+			Map<Integer, List<String>> subnetsByTtl = new LinkedHashMap<>();
+			for (String cidr : targetSubnets) {
+				int ttlMinutes = computeEscalatedTtlMinutes(
+						cidr, config.defaultTtlMinutes(), maxValveTtlMinutes, recentlyExpiredCidrs, now);
+				subnetsByTtl.computeIfAbsent(ttlMinutes, k -> new ArrayList<>()).add(cidr);
+			}
+
+			String baseBatchId = "AUTO-ASN-" + c.asn() + "-" + (now.toEpochMilli() / 1000L);
 			String reason = "Carpet attack from ASN " + c.asn() + " (" + (c.asOrg() != null ? c.asOrg() : "Unknown")
 					+ "): " + c.activeSubnets() + " subnets, " + c.totalRequests() + " reqs, returning ratio "
 					+ String.format("%.2f%%", c.returningRatioPct());
 
-			if (config.dryRun()) {
-				log.info("[DRY-RUN] Would block {} subnet(s) for ASN {} (Batch: {}, TTL: {}m). Reason: {}",
-						targetSubnets.size(), c.asn(), batchId, config.defaultTtlMinutes(), reason);
-				mitigationService.recordAudit(null, "ASN-" + c.asn(), "AUTO_WOULD_BLOCK",
-						"[DRY-RUN SIMULATION] Would block " + targetSubnets.size() + " subnets ("
-								+ String.join(", ", targetSubnets) + "). " + reason,
-						config.defaultTtlMinutes() * 60, "AUTO_ENGINE");
-				if (notificationService != null) {
-					notificationService.sendDryRunAlert(c.asn(), c.asOrg(), targetSubnets, batchId, config.defaultTtlMinutes(), reason);
-				}
-			} else {
-				log.warn("[AUTO-BLOCK] Blocking {} subnets for ASN {} (Batch: {}, TTL: {}m). Reason: {}",
-						targetSubnets.size(), c.asn(), batchId, config.defaultTtlMinutes(), reason);
-				mitigationService.createBatchBlocks(
-						targetSubnets,
-						config.defaultTtlMinutes(),
-						reason,
-						MitigationRule.SOURCE_AUTO_CARPET,
-						batchId,
-						"AUTO_ENGINE"
-				);
-				if (notificationService != null) {
-					notificationService.sendAutoBlockAlert(c.asn(), c.asOrg(), targetSubnets, batchId, config.defaultTtlMinutes(), reason);
+			for (Map.Entry<Integer, List<String>> ttlEntry : subnetsByTtl.entrySet()) {
+				int ttlMinutes = ttlEntry.getKey();
+				List<String> groupSubnets = ttlEntry.getValue();
+				String batchId = subnetsByTtl.size() > 1 ? baseBatchId + "-T" + ttlMinutes : baseBatchId;
+
+				if (config.dryRun()) {
+					log.info("[DRY-RUN] Would block {} subnet(s) for ASN {} (Batch: {}, TTL: {}m). Reason: {}",
+							groupSubnets.size(), c.asn(), batchId, ttlMinutes, reason);
+					mitigationService.recordAudit(null, "ASN-" + c.asn(), "AUTO_WOULD_BLOCK",
+							"[DRY-RUN SIMULATION] Would block " + groupSubnets.size() + " subnets ("
+									+ String.join(", ", groupSubnets) + "). " + reason,
+							ttlMinutes * 60, "AUTO_ENGINE");
+					if (notificationService != null) {
+						notificationService.sendDryRunAlert(c.asn(), c.asOrg(), groupSubnets, batchId, ttlMinutes, reason);
+					}
+				} else {
+					log.warn("[AUTO-BLOCK] Blocking {} subnets for ASN {} (Batch: {}, TTL: {}m). Reason: {}",
+							groupSubnets.size(), c.asn(), batchId, ttlMinutes, reason);
+					mitigationService.createBatchBlocks(
+							groupSubnets,
+							ttlMinutes,
+							reason,
+							MitigationRule.SOURCE_AUTO_CARPET,
+							batchId,
+							"AUTO_ENGINE"
+					);
+					recordRepeatOffenderBlocks(groupSubnets, now);
+					if (notificationService != null) {
+						notificationService.sendAutoBlockAlert(c.asn(), c.asOrg(), groupSubnets, batchId, ttlMinutes, reason);
+					}
 				}
 			}
 		}
@@ -950,6 +983,124 @@ public class AutoMitigationService {
 					java.sql.Timestamp.from(cutoff), asn, Math.max(1, limit));
 		} catch (Exception e) {
 			return List.of();
+		}
+	}
+
+	/**
+	 * Consolidates multiple IPv4 {@code /24} subnets from the same {@code /16} (or stricter
+	 * {@code minV4Prefix}) into a single supernet when at least {@link #SUPERNET_MIN_CHILD_SUBNETS}
+	 * child {@code /24}s are triggered in the same carpet wave and returning-visitor ratio is low.
+	 * Strictly respects {@code minV4Prefix} across all active mitigation-capable Valves to avoid
+	 * Valve sync rejections.
+	 */
+	List<String> consolidateIntoSupernets(
+			List<String> targetSubnets,
+			Set<String> activeCidrs,
+			CarpetAttackCandidate candidate,
+			int minV4Prefix
+	) {
+		if (targetSubnets == null || targetSubnets.isEmpty() || minV4Prefix >= 24) {
+			return targetSubnets != null ? targetSubnets : List.of();
+		}
+		if (candidate != null && candidate.returningRatioPct() > 5.0) {
+			return targetSubnets;
+		}
+		int supernetPrefix = Math.max(16, minV4Prefix);
+		Map<String, List<String>> childrenBySupernet = new LinkedHashMap<>();
+		for (String cidr : targetSubnets) {
+			String supernet = computeIpv4Supernet(cidr, supernetPrefix);
+			if (supernet != null) {
+				childrenBySupernet.computeIfAbsent(supernet, k -> new ArrayList<>()).add(cidr);
+			}
+		}
+		Set<String> consolidatedSupernets = new HashSet<>();
+		for (Map.Entry<String, List<String>> e : childrenBySupernet.entrySet()) {
+			if (e.getValue().size() >= SUPERNET_MIN_CHILD_SUBNETS
+					|| (activeCidrs != null && activeCidrs.contains(e.getKey().toLowerCase(Locale.ROOT)))) {
+				consolidatedSupernets.add(e.getKey());
+			}
+		}
+		if (consolidatedSupernets.isEmpty()) {
+			return targetSubnets;
+		}
+		List<String> result = new ArrayList<>();
+		Set<String> emittedSupernets = new HashSet<>();
+		for (String cidr : targetSubnets) {
+			String supernet = computeIpv4Supernet(cidr, supernetPrefix);
+			if (supernet != null && consolidatedSupernets.contains(supernet)) {
+				if (emittedSupernets.add(supernet)
+						&& (activeCidrs == null || !activeCidrs.contains(supernet.toLowerCase(Locale.ROOT)))) {
+					result.add(supernet);
+				}
+			} else {
+				result.add(cidr);
+			}
+		}
+		if (result.size() < targetSubnets.size()) {
+			log.info("[AUTO-SUPERNET] Consolidated {} subnet(s) into {} rule(s) using /{}-prefix (minV4Prefix={})",
+					targetSubnets.size(), result.size(), supernetPrefix, minV4Prefix);
+		}
+		return result;
+	}
+
+	private static String computeIpv4Supernet(String cidr, int targetPrefix) {
+		if (cidr == null || !cidr.endsWith("/24") || targetPrefix >= 24 || targetPrefix < 8) {
+			return null;
+		}
+		String ipPart = cidr.substring(0, cidr.length() - 3);
+		try {
+			InetAddress addr = InetAddress.getByName(ipPart);
+			if (!(addr instanceof Inet4Address)) {
+				return null;
+			}
+			byte[] b = addr.getAddress();
+			int ipInt = ((b[0] & 0xFF) << 24) | ((b[1] & 0xFF) << 16) | ((b[2] & 0xFF) << 8) | (b[3] & 0xFF);
+			int mask = 0xFFFFFFFF << (32 - targetPrefix);
+			int netInt = ipInt & mask;
+			return ((netInt >>> 24) & 0xFF) + "."
+					+ ((netInt >>> 16) & 0xFF) + "."
+					+ ((netInt >>> 8) & 0xFF) + "."
+					+ (netInt & 0xFF) + "/" + targetPrefix;
+		} catch (Exception e) {
+			return null;
+		}
+	}
+
+	private int computeEscalatedTtlMinutes(
+			String cidr,
+			int baseTtlMinutes,
+			int maxValveTtlMinutes,
+			Set<String> recentlyExpiredCidrs,
+			Instant now
+	) {
+		int safeBase = Math.max(1, baseTtlMinutes);
+		String key = cidr.toLowerCase(Locale.ROOT);
+		RepeatOffenderState state = repeatOffenders.get(key);
+		int priorCount = 0;
+		if (state != null && !state.lastBlockedAt().isBefore(now.minus(REPEAT_OFFENDER_WINDOW))) {
+			priorCount = state.blockCount();
+		} else if (recentlyExpiredCidrs != null && recentlyExpiredCidrs.contains(key)) {
+			priorCount = 1;
+		}
+		long multiplier = 1L << Math.min(priorCount, 6);
+		long escalated = (long) safeBase * multiplier;
+		int capped = (int) Math.min(escalated, Math.max(1, maxValveTtlMinutes));
+		if (capped > safeBase) {
+			log.info("[AUTO-BACKOFF] Escalating TTL for repeat offender {} from {}m to {}m (priorCount={}, valveMax={}m)",
+					cidr, safeBase, capped, priorCount, maxValveTtlMinutes);
+		}
+		return capped;
+	}
+
+	private void recordRepeatOffenderBlocks(List<String> cidrs, Instant now) {
+		for (String cidr : cidrs) {
+			String key = cidr.toLowerCase(Locale.ROOT);
+			repeatOffenders.compute(key, (k, prev) -> {
+				if (prev == null || prev.lastBlockedAt().isBefore(now.minus(REPEAT_OFFENDER_WINDOW))) {
+					return new RepeatOffenderState(1, now);
+				}
+				return new RepeatOffenderState(prev.blockCount() + 1, now);
+			});
 		}
 	}
 }

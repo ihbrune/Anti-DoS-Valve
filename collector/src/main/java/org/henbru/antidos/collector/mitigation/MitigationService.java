@@ -510,6 +510,10 @@ public class MitigationService {
 		return computeMaxTtlSeconds(getMitigationCapableValves());
 	}
 
+	public Set<String> findRecentlyExpiredOrRevokedCidrs(Collection<String> cidrs, Instant since) {
+		return ruleRepository.findRecentlyExpiredOrRevokedCidrs(cidrs, since);
+	}
+
 	private int computeMaxTtlSeconds(List<MonitoredValve> valves) {
 		int min = 86400;
 		for (MonitoredValve v : valves) {

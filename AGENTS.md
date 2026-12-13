@@ -99,3 +99,12 @@ Whenever a new configuration parameter is added to the Valve, the following area
 4. **HTML Configurator:** Form field in [anti-dos-valve-config-helper.html](anti-dos-valve-config-helper.html).
 5. **Documentation:** Parameter reference table in [README.md](README.md) and demo configuration in [docker/server.xml](docker/server.xml).
 6. **Unit Tests:** Parameter binding and behavioral tests in [AntiDoSValveTest.java](valve/src/test/java/org/henbru/antidos/AntiDoSValveTest.java).
+
+---
+
+## 6. Checklist for New Features & Behavioral Changes
+
+Whenever a new user-facing feature, mitigation heuristic, or operational behavior is added, keep the documentation in sync (strictly in **English**):
+1. **Collector Features & Admin Workflows:** Document in [collector/DASHBOARD_GUIDE.md](collector/DASHBOARD_GUIDE.md) (and [collector/SETUP_GUIDE.md](collector/SETUP_GUIDE.md) if deployment/configuration steps are affected).
+2. **Valve Features & Pipeline Behavior:** Document in [README.md](README.md).
+3. **Forensic / Schema Changes:** Document new tables or diagnostic queries in [collector/DB_FORENSICS_GUIDE.md](collector/DB_FORENSICS_GUIDE.md) where relevant.
