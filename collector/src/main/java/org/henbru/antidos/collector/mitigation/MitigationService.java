@@ -23,6 +23,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.henbru.antidos.collector.aggregation.UserAgentClassifier;
 import org.henbru.antidos.collector.config.CollectorProperties;
@@ -107,6 +108,9 @@ public class MitigationService {
 
 	private final AtomicBoolean deterrenceRefreshPending = new AtomicBoolean(false);
 	private final AtomicBoolean deterrenceWorkerRunning = new AtomicBoolean(false);
+	private final ReentrantLock deterrenceRefreshLock = new ReentrantLock();
+	private final Map<Long, Long> lastObservedCidrWindowHits = new HashMap<>();
+	private final Map<Long, Long> lastObservedUaWindowHits = new HashMap<>();
 	private volatile long lastDeterrenceRefreshMillis = 0L;
 
 	@Autowired
@@ -1657,14 +1661,21 @@ public class MitigationService {
 		if (properties.isViewerMode()) {
 			return;
 		}
-		Instant now = Instant.now();
-		ruleRepository.expireElapsedRules(now);
-		List<MitigationRule> activeRules = ruleRepository.findActiveRules(now);
-		lastDeterrenceRefreshMillis = System.currentTimeMillis();
-		if (!activeRules.isEmpty()) {
-			refreshCidrDeterrenceMetrics(activeRules, now);
+		deterrenceRefreshLock.lock();
+		try {
+			Instant now = Instant.now();
+			ruleRepository.expireElapsedRules(now);
+			List<MitigationRule> activeRules = ruleRepository.findActiveRules(now);
+			lastDeterrenceRefreshMillis = System.currentTimeMillis();
+			if (!activeRules.isEmpty()) {
+				refreshCidrDeterrenceMetrics(activeRules, now);
+			} else {
+				lastObservedCidrWindowHits.clear();
+			}
+			refreshUaDeterrenceMetrics(now);
+		} finally {
+			deterrenceRefreshLock.unlock();
 		}
-		refreshUaDeterrenceMetrics(now);
 	}
 
 	private void refreshCidrDeterrenceMetrics(List<MitigationRule> activeRules, Instant now) {
@@ -1711,13 +1722,16 @@ public class MitigationService {
 		}
 
 		List<MitigationRuleRepository.DeterrenceUpdate> updates = new ArrayList<>();
+		Set<Long> activeIds = new HashSet<>(activeRules.size() * 2);
 		for (MitigationRule rule : activeRules) {
+			activeIds.add(rule.id());
 			DeterrenceStatsAccumulator acc = statsByRuleId.get(rule.id());
 			long totalHits = acc != null ? acc.totalHits : 0L;
 			int peakIps = acc != null ? acc.peakIps : 0;
 			Instant lastHit = acc != null ? acc.lastHit : null;
 
-			long effectiveHits = Math.max(rule.totalBlockedHits(), totalHits);
+			long effectiveHits = computeEffectiveBlockedHits(
+					lastObservedCidrWindowHits, rule.id(), rule.totalBlockedHits(), totalHits);
 			int effectivePeakIps = Math.max(rule.peakDistinctIps(), peakIps);
 			Instant effectiveLastHit = (lastHit != null && (rule.lastHitAt() == null || lastHit.isAfter(rule.lastHitAt())))
 					? lastHit
@@ -1741,6 +1755,8 @@ public class MitigationService {
 			}
 		}
 
+		lastObservedCidrWindowHits.keySet().retainAll(activeIds);
+
 		if (!updates.isEmpty()) {
 			ruleRepository.batchUpdateDeterrenceTelemetry(updates, now);
 		}
@@ -1753,6 +1769,7 @@ public class MitigationService {
 		uaRuleRepository.expireElapsedRules(now);
 		List<MitigationUaRule> activeUaRules = uaRuleRepository.findActiveRules(now);
 		if (activeUaRules.isEmpty()) {
+			lastObservedUaWindowHits.clear();
 			return;
 		}
 
@@ -1814,12 +1831,15 @@ public class MitigationService {
 
 		Instant recentCutoff = now.minusSeconds(DETERRENCE_WINDOW_SECONDS);
 		List<MitigationUaRuleRepository.UaDeterrenceUpdate> uaUpdates = new ArrayList<>();
+		Set<Long> activeUaIds = new HashSet<>(activeUaRules.size() * 2);
 		for (MitigationUaRule rule : activeUaRules) {
+			activeUaIds.add(rule.id());
 			DeterrenceStatsAccumulator acc = statsByRuleId.get(rule.id());
 			long totalHits = acc != null ? acc.totalHits : 0L;
 			Instant lastHit = acc != null ? acc.lastHit : null;
 
-			long effectiveHits = Math.max(rule.totalBlockedHits(), totalHits);
+			long effectiveHits = computeEffectiveBlockedHits(
+					lastObservedUaWindowHits, rule.id(), rule.totalBlockedHits(), totalHits);
 			Instant effectiveLastHit = (lastHit != null && (rule.lastHitAt() == null || lastHit.isAfter(rule.lastHitAt())))
 					? lastHit
 					: rule.lastHitAt();
@@ -1841,9 +1861,33 @@ public class MitigationService {
 			}
 		}
 
+		lastObservedUaWindowHits.keySet().retainAll(activeUaIds);
+
 		if (!uaUpdates.isEmpty()) {
 			uaRuleRepository.batchUpdateDeterrenceTelemetry(uaUpdates, now);
 		}
+	}
+
+	/**
+	 * Accumulates lifetime blocked hits across {@code client_events} retention purges.
+	 * When the current window total drops below the previously observed window total
+	 * (due to old event purging), the baseline resets to the current window so subsequent
+	 * hits continue to increment {@code storedHits}.
+	 */
+	private long computeEffectiveBlockedHits(
+			Map<Long, Long> lastObservedWindowHits,
+			long ruleId,
+			long storedHits,
+			long currentWindowHits) {
+		Long prevObserved = lastObservedWindowHits.put(ruleId, currentWindowHits);
+		if (prevObserved == null) {
+			return Math.max(storedHits, currentWindowHits);
+		}
+		if (currentWindowHits >= prevObserved) {
+			long delta = currentWindowHits - prevObserved;
+			return Math.max(storedHits + delta, currentWindowHits);
+		}
+		return Math.max(storedHits, currentWindowHits);
 	}
 
 	private static final class DeterrenceStatsAccumulator {

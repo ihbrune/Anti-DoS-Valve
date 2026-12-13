@@ -1060,4 +1060,85 @@ class MitigationServiceTest {
 		assertEquals(15L, refreshed.totalBlockedHits());
 		assertNotNull(refreshed.lastHitAt());
 	}
+
+	@Test
+	void testUaDeterrenceAccumulatesHitsAcrossClientEventRetentionPurges() {
+		MitigationUaRuleRepository uaRepo = new MitigationUaRuleRepository(jdbcTemplate);
+		UserAgentMemoryRepository uaMemRepo = new UserAgentMemoryRepository(jdbcTemplate);
+		SystemSettingsRepository settingsRepo = new SystemSettingsRepository(jdbcTemplate);
+		org.henbru.antidos.collector.storage.ClientEventRepository eventRepo =
+				new org.henbru.antidos.collector.storage.ClientEventRepository(jdbcTemplate);
+		CollectorProperties props = new CollectorProperties();
+		props.setDefaultMitigationTtlMinutes(60);
+		props.setMitigationToken("secret-mitigation-token");
+		MitigationService svc = new MitigationService(
+				props,
+				ruleRepository,
+				valveRepository,
+				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				null,
+				null,
+				jdbcTemplate,
+				uaRepo,
+				uaMemRepo,
+				settingsRepo
+		);
+
+		String botUa = "Mozilla/5.0 (compatible; RetentionTestBot/1.0; +https://example.com/bot)";
+		MitigationUaRule createdRule = svc.createOrUpdateUaBlock(
+				botUa,
+				60,
+				"Retention freeze regression test",
+				MitigationUaRule.SOURCE_MANUAL,
+				null,
+				false,
+				"TEST"
+		);
+		// Simulate historical lifetime hits already accumulated before older client_events were purged
+		Instant now = Instant.now();
+		jdbcTemplate.update(
+				"UPDATE mitigation_ua_rules SET total_blocked_hits = 1000, last_hit_at = ? WHERE id = ?",
+				java.sql.Timestamp.from(now.minusSeconds(300)),
+				createdRule.id()
+		);
+
+		String syntheticKey = "UA:" + createdRule.uaHash32();
+		Instant oldSlot = now.minusSeconds(120);
+		eventRepo.batchUpsert(List.of(new org.henbru.antidos.collector.model.ClientEvent(
+				null, "Pub01", "EDGE_VALVE", 2001L, oldSlot, syntheticKey,
+				200, 0, true, org.henbru.antidos.collector.model.ClientEvent.STATUS_BLOCKED,
+				true, now.minusSeconds(120), 7, 1, 0, 0, 0, "GET", "/portal/catalog", botUa, false, false
+		)));
+
+		// 1. Initial refresh: window (200) < stored (1000), baseline is anchored at 200
+		svc.refreshDeterrenceMetrics();
+		assertEquals(1000L, svc.getUaRuleById(createdRule.id()).orElseThrow().totalBlockedHits());
+
+		// 2. New hits arrive (+50 -> window = 250, still < 1000): must advance stored hits to 1050
+		Instant newSlot = now.minusSeconds(30);
+		eventRepo.batchUpsert(List.of(new org.henbru.antidos.collector.model.ClientEvent(
+				null, "Pub01", "EDGE_VALVE", 2002L, newSlot, syntheticKey,
+				50, 0, true, org.henbru.antidos.collector.model.ClientEvent.STATUS_BLOCKED,
+				true, now, 7, 1, 0, 0, 0, "GET", "/portal/catalog", botUa, false, false
+		)));
+		svc.refreshDeterrenceMetrics();
+		assertEquals(1050L, svc.getUaRuleById(createdRule.id()).orElseThrow().totalBlockedHits());
+
+		// 3. Simulate retention purge of the older slot (-200 -> window drops to 50)
+		jdbcTemplate.update(
+				"DELETE FROM client_events WHERE client_key = ? AND slot_key = ?",
+				syntheticKey, 2001L
+		);
+		svc.refreshDeterrenceMetrics();
+		assertEquals(1050L, svc.getUaRuleById(createdRule.id()).orElseThrow().totalBlockedHits());
+
+		// 4. Subsequent hits (+25 -> window = 75) must continue incrementing from 1050 -> 1075
+		eventRepo.batchUpsert(List.of(new org.henbru.antidos.collector.model.ClientEvent(
+				null, "Pub01", "EDGE_VALVE", 2003L, now, syntheticKey,
+				25, 0, true, org.henbru.antidos.collector.model.ClientEvent.STATUS_BLOCKED,
+				true, now, 7, 1, 0, 0, 0, "GET", "/portal/catalog", botUa, false, false
+		)));
+		svc.refreshDeterrenceMetrics();
+		assertEquals(1075L, svc.getUaRuleById(createdRule.id()).orElseThrow().totalBlockedHits());
+	}
 }
