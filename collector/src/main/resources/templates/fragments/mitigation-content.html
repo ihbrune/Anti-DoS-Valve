@@ -195,6 +195,19 @@
                                     th:text="${#numbers.formatInteger(mv.dynamicUaBlocksBypassedRequests, 1, 'COMMA')} + ' auth/returning bypassed'">0
                                     auth/returning bypassed</span>
                             </div>
+                            <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center;">
+                                <span title="Minimum allowed IPv4 / IPv6 prefix lengths enforced by this Valve (mitigationMinPrefixV4 / mitigationMinPrefixV6)"
+                                    th:text="'Min Prefix: /' + ${mv.mitigationMinPrefixV4} + ' · /' + ${mv.mitigationMinPrefixV6}">Min Prefix: /16 · /32</span>
+                                <span>&bull;</span>
+                                <span title="Maximum rule TTL enforced by this Valve (mitigationMaxTtlSeconds)"
+                                    th:text="'Max TTL: ' + (${mv.mitigationMaxTtlSeconds >= 3600 ? (mv.mitigationMaxTtlSeconds / 3600) + 'h' : (mv.mitigationMaxTtlSeconds / 60) + 'm'})">Max TTL: 24h</span>
+                                <span>&bull;</span>
+                                <span title="Maximum active dynamic rules allowed on this Valve (mitigationMaxActiveBlocks)"
+                                    th:text="'Cap: ' + ${#numbers.formatInteger(mv.mitigationMaxActiveBlocks, 1, 'COMMA')}">Cap: 5,000</span>
+                                <span th:if="${!mv.mitigationBypassPrivateIPs}" class="badge badge-warning"
+                                    style="font-size: 9px; padding: 1px 4px;"
+                                    title="mitigationBypassPrivateIPs is false: dynamic rules also apply to RFC 1918 / ULA private IPs">PRIV ENFORCED</span>
+                            </div>
                         </div>
                         <div>
                             <span

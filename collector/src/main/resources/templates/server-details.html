@@ -591,6 +591,16 @@
                                 <code style="word-break: break-all; color: var(--color-success);"
                                     th:text="${rv.mitigationBypassIPs}">198.51.100.250</code>
                             </div>
+                            <div th:if="${rv.dynamicMitigationEnabled}" style="display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap;">
+                                <span style="min-width: 150px; font-weight: 600; color: var(--text-muted);">Dynamic Mitigation Guardrails:</span>
+                                <span>
+                                    <code th:text="'Min Prefix: /' + ${rv.mitigationMinPrefixV4} + ' (IPv4), /' + ${rv.mitigationMinPrefixV6} + ' (IPv6)'">Min Prefix: /16 (IPv4), /32 (IPv6)</code>
+                                    &bull;
+                                    <code th:text="'Max TTL: ' + (${rv.mitigationMaxTtlSeconds >= 3600 ? (rv.mitigationMaxTtlSeconds / 3600) + 'h' : (rv.mitigationMaxTtlSeconds / 60) + 'm'}) + ' (' + ${#numbers.formatInteger(rv.mitigationMaxTtlSeconds, 1, 'COMMA')} + 's)'">Max TTL: 24h (86,400s)</code>
+                                    &bull;
+                                    <code th:text="'Max Active Blocks: ' + ${#numbers.formatInteger(rv.mitigationMaxActiveBlocks, 1, 'COMMA')}">Max Active Blocks: 5,000</code>
+                                </span>
+                            </div>
                             <div th:if="${rv.alwaysForbiddenIPs != null and !rv.alwaysForbiddenIPs.isBlank()}"
                                 style="display: flex; gap: 8px; align-items: baseline;">
                                 <span style="min-width: 150px; font-weight: 600; color: var(--text-muted);">Always Forbidden IPs:</span>
