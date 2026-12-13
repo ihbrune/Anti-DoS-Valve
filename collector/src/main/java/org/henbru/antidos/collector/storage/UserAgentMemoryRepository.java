@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import org.henbru.antidos.collector.aggregation.UserAgentPatternUtil;
 import org.henbru.antidos.collector.model.UserAgentAutoVerdict;
 import org.henbru.antidos.collector.model.UserAgentFamily;
 import org.henbru.antidos.collector.model.UserAgentHourlyPoint;
@@ -140,9 +141,57 @@ public class UserAgentMemoryRepository {
 				UserAgentManualOverride.fromString(rs.getString("manual_override")),
 				rs.getString("operator_note"),
 				rs.getString("updated_by"),
-				updatedAt != null ? updatedAt.toInstant() : Instant.now()
+				updatedAt != null ? updatedAt.toInstant() : Instant.now(),
+				rs.getString("override_pattern")
 		);
 	};
+
+	private record OverridePatternRule(
+			String overridePattern,
+			String manualOverride,
+			String operatorNote,
+			String updatedBy
+	) {}
+
+	private List<OverridePatternRule> loadActiveOverridePatterns() {
+		return jdbcTemplate.query("""
+				SELECT override_pattern, manual_override, operator_note, updated_by
+				FROM dim_user_agent
+				WHERE override_pattern IS NOT NULL
+				  AND override_pattern != ''
+				  AND manual_override != 'AUTO'
+				ORDER BY updated_at DESC
+				""",
+				(rs, rowNum) -> new OverridePatternRule(
+						rs.getString("override_pattern"),
+						rs.getString("manual_override"),
+						rs.getString("operator_note"),
+						rs.getString("updated_by")
+				));
+	}
+
+	private static OverridePatternRule findMatchingOverridePattern(
+			String rawUserAgent,
+			List<OverridePatternRule> patterns
+	) {
+		if (patterns == null || patterns.isEmpty()) {
+			return null;
+		}
+		for (OverridePatternRule rule : patterns) {
+			if (UserAgentPatternUtil.matchesPattern(rawUserAgent, rule.overridePattern())) {
+				return rule;
+			}
+		}
+		return null;
+	}
+
+	private static String buildInheritedNote(OverridePatternRule rule) {
+		String base = "Inherited from version pattern '" + rule.overridePattern() + "'";
+		if (rule.operatorNote() != null && !rule.operatorNote().isBlank()) {
+			return base + " (" + rule.operatorNote().trim() + ")";
+		}
+		return base;
+	}
 
 	@NonNull
 	private static final RowMapper<UserAgentHourlyPoint> HOURLY_MAPPER = (rs, rowNum) -> {
@@ -207,11 +256,16 @@ public class UserAgentMemoryRepository {
 		int hash32 = computeUaHash32(trimmed);
 		Timestamp ts = Timestamp.from(seenAt != null ? seenAt : Instant.now());
 
+		OverridePatternRule matched = findMatchingOverridePattern(trimmed, loadActiveOverridePatterns());
+		String inheritedOverride = matched != null ? matched.manualOverride() : UserAgentManualOverride.AUTO.name();
+		String inheritedNote = matched != null ? buildInheritedNote(matched) : null;
+		String inheritedBy = matched != null ? matched.updatedBy() : null;
+
 		String insertSql = """
 				INSERT INTO dim_user_agent (
 				    user_agent_hash, ua_hash_32, raw_user_agent, browser_family, parsed_major_version,
-				    is_bot, first_seen_at, last_seen_at, manual_override, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AUTO', ?)
+				    is_bot, first_seen_at, last_seen_at, manual_override, operator_note, updated_by, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (user_agent_hash) DO NOTHING
 				""";
 
@@ -229,7 +283,18 @@ public class UserAgentMemoryRepository {
 					ps.setBoolean(6, family != null && family.isAutomated());
 					ps.setTimestamp(7, ts);
 					ps.setTimestamp(8, ts);
-					ps.setTimestamp(9, ts);
+					ps.setString(9, inheritedOverride);
+					if (inheritedNote != null) {
+						ps.setString(10, inheritedNote);
+					} else {
+						ps.setNull(10, Types.VARCHAR);
+					}
+					if (inheritedBy != null) {
+						ps.setString(11, inheritedBy);
+					} else {
+						ps.setNull(11, Types.VARCHAR);
+					}
+					ps.setTimestamp(12, ts);
 				})
 		);
 
@@ -243,11 +308,12 @@ public class UserAgentMemoryRepository {
 			return Map.of();
 		}
 
+		List<OverridePatternRule> activePatterns = loadActiveOverridePatterns();
 		String insertSql = """
 				INSERT INTO dim_user_agent (
 				    user_agent_hash, ua_hash_32, raw_user_agent, browser_family, parsed_major_version,
-				    is_bot, first_seen_at, last_seen_at, manual_override, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AUTO', ?)
+				    is_bot, first_seen_at, last_seen_at, manual_override, operator_note, updated_by, updated_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (user_agent_hash) DO NOTHING
 				""";
 
@@ -260,6 +326,7 @@ public class UserAgentMemoryRepository {
 					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
 						ProfileSeed s = chunk.get(i);
 						Timestamp ts = Timestamp.from(s.seenAt() != null ? s.seenAt() : Instant.now());
+						OverridePatternRule matched = findMatchingOverridePattern(s.rawUserAgent(), activePatterns);
 						ps.setString(1, s.hash());
 						ps.setInt(2, s.hash32());
 						ps.setString(3, s.rawUserAgent());
@@ -272,7 +339,19 @@ public class UserAgentMemoryRepository {
 						ps.setBoolean(6, s.family() != null && s.family().isAutomated());
 						ps.setTimestamp(7, ts);
 						ps.setTimestamp(8, ts);
-						ps.setTimestamp(9, ts);
+						ps.setString(9, matched != null ? matched.manualOverride() : UserAgentManualOverride.AUTO.name());
+						if (matched != null) {
+							ps.setString(10, buildInheritedNote(matched));
+							if (matched.updatedBy() != null) {
+								ps.setString(11, matched.updatedBy());
+							} else {
+								ps.setNull(11, Types.VARCHAR);
+							}
+						} else {
+							ps.setNull(10, Types.VARCHAR);
+							ps.setNull(11, Types.VARCHAR);
+						}
+						ps.setTimestamp(12, ts);
 					}
 
 					@Override
@@ -504,23 +583,40 @@ public class UserAgentMemoryRepository {
 			String operatorNote,
 			String updatedBy
 	) {
+		updateManualOverride(rawUserAgent, family, parsedMajorVersion, override, operatorNote, updatedBy, false);
+	}
+
+	public void updateManualOverride(
+			String rawUserAgent,
+			UserAgentFamily family,
+			Integer parsedMajorVersion,
+			UserAgentManualOverride override,
+			String operatorNote,
+			String updatedBy,
+			boolean applyToFutureVersions
+	) {
 		String trimmed = rawUserAgent != null ? rawUserAgent.trim() : "";
 		String hash = computeSha256Hex(trimmed);
 		int hash32 = computeUaHash32(trimmed);
 		Timestamp nowTs = Timestamp.from(Instant.now());
 		String cleanNote = (operatorNote != null && !operatorNote.isBlank()) ? operatorNote.trim() : null;
 		UserAgentManualOverride effectiveOverride = override != null ? override : UserAgentManualOverride.AUTO;
+		String actor = updatedBy != null ? updatedBy : "ADMIN";
+		String overridePattern = (applyToFutureVersions && effectiveOverride != UserAgentManualOverride.AUTO)
+				? UserAgentPatternUtil.normalizeVersionPattern(trimmed)
+				: null;
 
 		String sql = """
 				INSERT INTO dim_user_agent (
 				    user_agent_hash, ua_hash_32, raw_user_agent, browser_family, parsed_major_version, is_bot,
-				    first_seen_at, last_seen_at, manual_override, operator_note, updated_by, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				    first_seen_at, last_seen_at, manual_override, operator_note, updated_by, updated_at, override_pattern
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (user_agent_hash) DO UPDATE SET
 				    manual_override = EXCLUDED.manual_override,
 				    operator_note = EXCLUDED.operator_note,
 				    updated_by = EXCLUDED.updated_by,
-				    updated_at = EXCLUDED.updated_at
+				    updated_at = EXCLUDED.updated_at,
+				    override_pattern = EXCLUDED.override_pattern
 				""";
 
 		StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.updateManualOverride", () ->
@@ -539,9 +635,68 @@ public class UserAgentMemoryRepository {
 					ps.setTimestamp(8, nowTs);
 					ps.setString(9, effectiveOverride.name());
 					ps.setString(10, cleanNote);
-					ps.setString(11, updatedBy != null ? updatedBy : "ADMIN");
+					ps.setString(11, actor);
 					ps.setTimestamp(12, nowTs);
+					if (overridePattern != null) {
+						ps.setString(13, overridePattern);
+					} else {
+						ps.setNull(13, Types.VARCHAR);
+					}
 				})
+		);
+
+		if (overridePattern != null) {
+			propagateOverrideToExistingAutoProfiles(hash, overridePattern, effectiveOverride, cleanNote, actor, nowTs);
+		}
+	}
+
+	private void propagateOverrideToExistingAutoProfiles(
+			String sourceHash,
+			String overridePattern,
+			UserAgentManualOverride effectiveOverride,
+			String cleanNote,
+			String actor,
+			Timestamp nowTs
+	) {
+		List<Long> matchingIds = new ArrayList<>();
+		jdbcTemplate.query(
+				"SELECT id, raw_user_agent FROM dim_user_agent WHERE manual_override = 'AUTO' AND user_agent_hash != ?",
+				rs -> {
+					if (UserAgentPatternUtil.matchesPattern(rs.getString("raw_user_agent"), overridePattern)) {
+						matchingIds.add(rs.getLong("id"));
+					}
+				},
+				sourceHash
+		);
+		if (matchingIds.isEmpty()) {
+			return;
+		}
+		String inheritedNote = buildInheritedNote(
+				new OverridePatternRule(overridePattern, effectiveOverride.name(), cleanNote, actor));
+		StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.propagateOverrideToExistingAutoProfiles", () ->
+				jdbcTemplate.batchUpdate("""
+						UPDATE dim_user_agent
+						SET manual_override = ?,
+						    operator_note = COALESCE(NULLIF(operator_note, ''), ?),
+						    updated_by = ?,
+						    updated_at = ?
+						WHERE id = ? AND manual_override = 'AUTO'
+						""",
+						new BatchPreparedStatementSetter() {
+							@Override
+							public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+								ps.setString(1, effectiveOverride.name());
+								ps.setString(2, inheritedNote);
+								ps.setString(3, actor);
+								ps.setTimestamp(4, nowTs);
+								ps.setLong(5, matchingIds.get(i));
+							}
+
+							@Override
+							public int getBatchSize() {
+								return matchingIds.size();
+							}
+						})
 		);
 	}
 

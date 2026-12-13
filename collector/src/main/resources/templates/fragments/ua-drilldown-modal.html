@@ -165,6 +165,23 @@
 
                             <div style="margin-bottom: 10px;">
                                 <label
+                                    style="display: flex; align-items: flex-start; gap: 6px; font-size: 11px; color: var(--text-secondary); cursor: pointer;">
+                                    <input type="checkbox" name="applyToFutureVersions" value="true"
+                                        th:checked="${drilldown.hasOverridePattern()}"
+                                        th:disabled="${viewerMode or aiAgentMode}"
+                                        style="margin-top: 2px;">
+                                    <span>
+                                        <strong>Apply to future versions</strong>
+                                        <span style="display: block; font-size: 10.5px; color: var(--text-muted);">
+                                            Automatically inherit this override for versions matching
+                                            <code th:text="${versionPatternPreview}">Pattern</code>
+                                        </span>
+                                    </span>
+                                </label>
+                            </div>
+
+                            <div style="margin-bottom: 10px;">
+                                <label
                                     style="display: block; font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">
                                     Operator Note (Optional)
                                 </label>

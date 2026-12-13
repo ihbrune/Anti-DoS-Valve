@@ -281,6 +281,8 @@ public class DashboardController {
 			model.addAttribute("drilldown", analyticsService.getUserAgentDrilldown(userAgent, hours));
 		}
 		model.addAttribute("overrideOptions", org.henbru.antidos.collector.model.UserAgentManualOverride.values());
+		model.addAttribute("versionPatternPreview",
+				org.henbru.antidos.collector.aggregation.UserAgentPatternUtil.normalizeVersionPattern(userAgent));
 		return "fragments/ua-drilldown-modal :: uaDrilldownModal";
 	}
 
@@ -289,6 +291,7 @@ public class DashboardController {
 			@RequestParam("ua") String userAgent,
 			@RequestParam("manualOverride") String manualOverrideStr,
 			@RequestParam(name = "operatorNote", required = false) String operatorNote,
+			@RequestParam(name = "applyToFutureVersions", defaultValue = "false") boolean applyToFutureVersions,
 			@RequestParam(name = "hours", defaultValue = "168") int hours,
 			HttpServletResponse response,
 			Model model) {
@@ -311,7 +314,7 @@ public class DashboardController {
 			String actor = org.henbru.antidos.collector.security.CollectorAuthContext.getEffectiveActor(
 					properties.getMode().isOperator() ? "OPERATOR" : "ADMIN");
 			if (userAgentMemoryService != null) {
-				userAgentMemoryService.updateManualOverride(userAgent, override, operatorNote, actor);
+				userAgentMemoryService.updateManualOverride(userAgent, override, operatorNote, actor, applyToFutureVersions);
 				model.addAttribute("drilldown", userAgentMemoryService.getUserAgentDrilldown(userAgent, hours));
 			}
 			model.addAttribute("uaModalSuccess", "Saved override '" + override.displayName() + "' to persistent User-Agent memory.");
@@ -325,6 +328,8 @@ public class DashboardController {
 			}
 		}
 		model.addAttribute("overrideOptions", org.henbru.antidos.collector.model.UserAgentManualOverride.values());
+		model.addAttribute("versionPatternPreview",
+				org.henbru.antidos.collector.aggregation.UserAgentPatternUtil.normalizeVersionPattern(userAgent));
 		return "fragments/ua-drilldown-modal :: uaDrilldownModal";
 	}
 

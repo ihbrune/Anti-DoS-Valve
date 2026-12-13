@@ -364,4 +364,57 @@ class UserAgentMemoryServiceTest {
 		UserAgentProfile syntheticProfile = memoryRepository.findByRawUserAgent(syntheticSpreadUa).orElseThrow();
 		assertEquals(320, syntheticProfile.last24hDistinctSubnets());
 	}
+
+	@Test
+	void testVersionPatternNormalizationAndOverrideInheritance() {
+		String scannerV9 = "Mozilla/5.0 [en] (X11, U; Greenbone OS 25.0.9)";
+		String scannerV10 = "Mozilla/5.0 [en] (X11, U; Greenbone OS 25.0.10)";
+		String scannerV8ExistingAuto = "Mozilla/5.0 [en] (X11, U; Greenbone OS 25.0.8)";
+		String unrelatedUa = "Mozilla/5.0 [en] (X11, U; OtherScanner 1.0)";
+
+		String pattern = UserAgentPatternUtil.normalizeVersionPattern(scannerV9);
+		assertEquals("Mozilla/* [en] (X11, U; Greenbone OS *)", pattern);
+		assertTrue(UserAgentPatternUtil.matchesPattern(scannerV10, pattern));
+		assertTrue(UserAgentPatternUtil.matchesPattern(scannerV8ExistingAuto, pattern));
+		assertFalse(UserAgentPatternUtil.matchesPattern(unrelatedUa, pattern));
+
+		// Pre-existing AUTO row for 25.0.8
+		memoryRepository.ensureProfileExists(scannerV8ExistingAuto, UserAgentFamily.UNKNOWN, null, Instant.now());
+		assertEquals(UserAgentManualOverride.AUTO,
+				memoryRepository.findByRawUserAgent(scannerV8ExistingAuto).orElseThrow().effectiveOverride());
+
+		// Operator sets ALWAYS_ALLOW on 25.0.9 with applyToFutureVersions = true
+		memoryService.updateManualOverride(scannerV9, UserAgentManualOverride.ALWAYS_ALLOW, "Authorized scanner", "ADMIN", true);
+
+		UserAgentProfile v9Profile = memoryRepository.findByRawUserAgent(scannerV9).orElseThrow();
+		assertEquals(UserAgentManualOverride.ALWAYS_ALLOW, v9Profile.effectiveOverride());
+		assertEquals(pattern, v9Profile.overridePattern());
+
+		// Existing AUTO 25.0.8 must be protected retroactively
+		UserAgentProfile v8Profile = memoryRepository.findByRawUserAgent(scannerV8ExistingAuto).orElseThrow();
+		assertEquals(UserAgentManualOverride.ALWAYS_ALLOW, v8Profile.effectiveOverride());
+		assertTrue(v8Profile.operatorNote().contains("Inherited from version pattern"));
+
+		// Newly seen 25.0.10 via ensureProfileExists & ensureProfilesBatch must inherit ALWAYS_ALLOW
+		memoryRepository.ensureProfileExists(scannerV10, UserAgentFamily.UNKNOWN, null, Instant.now());
+		UserAgentProfile v10Profile = memoryRepository.findByRawUserAgent(scannerV10).orElseThrow();
+		assertEquals(UserAgentManualOverride.ALWAYS_ALLOW, v10Profile.effectiveOverride());
+		assertTrue(v10Profile.operatorNote().contains("Authorized scanner"));
+
+		String scannerV11 = "Mozilla/5.0 [en] (X11, U; Greenbone OS 25.0.11)";
+		memoryRepository.ensureProfilesBatch(List.of(
+				new UserAgentMemoryRepository.ProfileSeed(
+						UserAgentMemoryRepository.computeSha256Hex(scannerV11),
+						UserAgentMemoryRepository.computeUaHash32(scannerV11),
+						scannerV11, UserAgentFamily.UNKNOWN, null, Instant.now()),
+				new UserAgentMemoryRepository.ProfileSeed(
+						UserAgentMemoryRepository.computeSha256Hex(unrelatedUa),
+						UserAgentMemoryRepository.computeUaHash32(unrelatedUa),
+						unrelatedUa, UserAgentFamily.UNKNOWN, null, Instant.now())
+		));
+		assertEquals(UserAgentManualOverride.ALWAYS_ALLOW,
+				memoryRepository.findByRawUserAgent(scannerV11).orElseThrow().effectiveOverride());
+		assertEquals(UserAgentManualOverride.AUTO,
+				memoryRepository.findByRawUserAgent(unrelatedUa).orElseThrow().effectiveOverride());
+	}
 }

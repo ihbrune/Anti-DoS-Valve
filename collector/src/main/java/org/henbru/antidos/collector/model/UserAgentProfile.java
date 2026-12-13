@@ -46,8 +46,59 @@ public record UserAgentProfile(
 		UserAgentManualOverride manualOverride,
 		String operatorNote,
 		String updatedBy,
-		Instant updatedAt
+		Instant updatedAt,
+		String overridePattern
 ) {
+	public UserAgentProfile(
+			Long id,
+			String userAgentHash,
+			int uaHash32,
+			String rawUserAgent,
+			UserAgentFamily browserFamily,
+			Integer parsedMajorVersion,
+			boolean bot,
+			Instant firstSeenAt,
+			Instant lastSeenAt,
+			long totalLifetimeRequests,
+			long totalBlockedRequests,
+			long totalMarkedRequests,
+			long totalAuthenticatedSamples,
+			long totalAuthenticatedRequests,
+			long totalInternalRequests,
+			long totalCrawlerRequests,
+			long last24hRequests,
+			int last24hEvents,
+			long last24hBlockedRequests,
+			long last24hMarkedRequests,
+			int last24hDistinctSubnets,
+			int last24hDistinctAsns,
+			int last24hAuthSamples,
+			long last24hAuthRequests,
+			long last24hInternalRequests,
+			long last24hCrawlerRequests,
+			long last24hDatacenterRequests,
+			long last24hResidentialRequests,
+			long last24hReturningRequests,
+			long last24hUaMismatchRequests,
+			UserAgentAutoVerdict autoVerdict,
+			String autoPillar,
+			String autoVerdictReason,
+			Instant autoEvaluatedAt,
+			UserAgentManualOverride manualOverride,
+			String operatorNote,
+			String updatedBy,
+			Instant updatedAt
+	) {
+		this(id, userAgentHash, uaHash32, rawUserAgent, browserFamily, parsedMajorVersion, bot,
+				firstSeenAt, lastSeenAt, totalLifetimeRequests, totalBlockedRequests, totalMarkedRequests,
+				totalAuthenticatedSamples, totalAuthenticatedRequests, totalInternalRequests, totalCrawlerRequests,
+				last24hRequests, last24hEvents, last24hBlockedRequests, last24hMarkedRequests,
+				last24hDistinctSubnets, last24hDistinctAsns, last24hAuthSamples, last24hAuthRequests,
+				last24hInternalRequests, last24hCrawlerRequests, last24hDatacenterRequests,
+				last24hResidentialRequests, last24hReturningRequests, last24hUaMismatchRequests,
+				autoVerdict, autoPillar, autoVerdictReason, autoEvaluatedAt, manualOverride,
+				operatorNote, updatedBy, updatedAt, null);
+	}
 	private static final DateTimeFormatter TS_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
 
 	public UserAgentManualOverride effectiveOverride() {

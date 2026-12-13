@@ -328,6 +328,16 @@ public class UserAgentMemoryService {
 			String operatorNote,
 			String updatedBy
 	) {
+		updateManualOverride(rawUserAgent, override, operatorNote, updatedBy, false);
+	}
+
+	public void updateManualOverride(
+			String rawUserAgent,
+			UserAgentManualOverride override,
+			String operatorNote,
+			String updatedBy,
+			boolean applyToFutureVersions
+	) {
 		if (!properties.canModifyOperationalData() || CollectorAuthContext.isAiAgent()) {
 			throw new IllegalStateException("Modifying User-Agent manual overrides is disabled in " + properties.getMode() + " mode.");
 		}
@@ -341,8 +351,9 @@ public class UserAgentMemoryService {
 			major = browserVersionSyncService.assessUserAgent(family, trimmed).parsedMajorVersion();
 		}
 		String actor = updatedBy != null && !updatedBy.isBlank() ? updatedBy : CollectorAuthContext.getEffectiveActor("ADMIN");
-		memoryRepository.updateManualOverride(trimmed, family, major, override, operatorNote, actor);
-		log.info("User-Agent manual override set by '{}': override={}, ua='{}'", actor, override, trimmed);
+		memoryRepository.updateManualOverride(trimmed, family, major, override, operatorNote, actor, applyToFutureVersions);
+		log.info("User-Agent manual override set by '{}': override={}, applyToFutureVersions={}, ua='{}'",
+				actor, override, applyToFutureVersions, trimmed);
 	}
 
 	public Map<String, UserAgentProfile> getProfilesMap(List<String> rawUserAgents) {
@@ -928,6 +939,10 @@ public class UserAgentMemoryService {
 		String operatorNote = existingProfile.map(UserAgentProfile::operatorNote).orElse(null);
 		String updatedBy = existingProfile.map(UserAgentProfile::updatedBy).orElse(null);
 		Instant updatedAt = existingProfile.map(UserAgentProfile::updatedAt).orElse(null);
+		String overridePattern = existingProfile.map(UserAgentProfile::overridePattern).orElse(null);
+		String effectivePatternForDto = (overridePattern != null && !overridePattern.isBlank())
+				? overridePattern
+				: null;
 
 		List<UserAgentHourlyPoint> hourlyHistory = new ArrayList<>();
 		boolean historyFromLiveEvents = false;
@@ -1062,7 +1077,8 @@ public class UserAgentMemoryService {
 				topOrigins,
 				hourlyHistory,
 				historyFromLiveEvents,
-				mitigationRules
+				mitigationRules,
+				effectivePatternForDto
 		);
 	}
 
