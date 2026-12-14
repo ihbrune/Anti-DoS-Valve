@@ -2028,6 +2028,18 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.datasetHorizon.historicalSnapshot").value(true))
 				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.activeUaRulesCount").value(1))
 				.andExpect(jsonPath("$.result.structuredContent.activeMitigationsSummary.evaluatedAt").isNotEmpty());
+
+		// 5. Historical snapshot preflight_mitigation_check evaluates 24h rollups & active rules against snapshot time
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 1161, "method", "tools/call",
+								"params", Map.of("name", "preflight_mitigation_check", "arguments", Map.of(
+										"cidrs", List.of("198.51.100.0/24"),
+										"userAgent", "ScraperBot/1.0"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.referenceTime").isNotEmpty())
+				.andExpect(jsonPath("$.result.structuredContent.cidrPreflight.totalObservedRequests24h").value(greaterThan(0)));
 	}
 
 	@Test
@@ -2201,6 +2213,13 @@ class McpServerIntegrationTest {
 						b, 0L, 2000L, 0L, 2000L, 0L));
 			}
 		}
+		Instant peakHour = peakTs.truncatedTo(ChronoUnit.HOURS);
+		rollups.add(new ClientSubnetRollup(
+				0L, peakHour, peakHour.plus(1, ChronoUnit.HOURS), 60,
+				"blog-node-01", "BLOG-VALVE", "198.51.100.99/24",
+				1200L, 1100L, 100L, 0L, 8, 1, 5, 80, 4,
+				64512L, "Example Transit", "DE", ClientType.DATACENTER,
+				peakHour, 0L, 1200L, 0L, 1200L, 0L));
 		subnetRollupRepository.batchUpsert(rollups);
 
 		serverResourceRollupRepository.batchUpsert(List.of(
@@ -2249,6 +2268,17 @@ class McpServerIntegrationTest {
 		String resCorrText = objectMapper.readTree(resCorr.getResponse().getContentAsString())
 				.path("result").path("content").get(0).path("text").asText();
 		assertTrue(resCorrText.length() < 12_000, "Compacted multi-day resource response must be small, got " + resCorrText.length());
+
+		// 1b. Fine-grained (5m) query_server_resources explains why hourly traffic attaches to :00 buckets
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(objectMapper.writeValueAsString(Map.of(
+								"jsonrpc", "2.0", "id", 1301, "method", "tools/call",
+								"params", Map.of("name", "query_server_resources", "arguments", Map.of(
+										"hours", 3, "referenceTime", peakHour.plus(2, ChronoUnit.HOURS).toString(), "detail", "full"))))))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.trafficBucketGranularityNote", containsString("60-minute buckets")));
 
 		// 2. execute_forensic_sql echoes 13-digit epoch-ms literals as UTC & schema table ref explains bucket_minutes = 5
 		mockMvc.perform(post("/mcp")

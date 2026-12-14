@@ -181,7 +181,7 @@ collector:
     firefox-api-url: ${COLLECTOR_BROWSER_FIREFOX_API_URL:https://product-details.mozilla.org/1.0/firefox_versions.json}
     sync-interval-hours: ${COLLECTOR_BROWSER_SYNC_INTERVAL_HOURS:24}
     safari-versions:
-      - "27.2 STP"
+      - "27.2"
       - "26.6"
       - "26.1"
       - "18.6"

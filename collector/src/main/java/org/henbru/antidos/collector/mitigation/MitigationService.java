@@ -546,6 +546,10 @@ public class MitigationService {
 	// =========================================================================
 
 	public PreflightCheckResult evaluatePreflight(Collection<String> rawInputs) {
+		return evaluatePreflight(rawInputs, Instant.now());
+	}
+
+	public PreflightCheckResult evaluatePreflight(Collection<String> rawInputs, Instant referenceTime) {
 		if (rawInputs == null || rawInputs.isEmpty()) {
 			return new PreflightCheckResult(List.of(), List.of("No CIDR or IP specified."), List.of(), 0L, 0L, false);
 		}
@@ -560,7 +564,8 @@ public class MitigationService {
 		long totalObsReq = 0L;
 		long totalAuthReq = 0L;
 
-		Instant cutoff24h = Instant.now().minus(Duration.ofHours(24));
+		Instant asOf = referenceTime != null ? referenceTime : Instant.now();
+		Instant cutoff24h = asOf.minus(Duration.ofHours(24));
 
 		for (String raw : rawInputs) {
 			if (raw == null || raw.isBlank()) {
@@ -594,9 +599,9 @@ public class MitigationService {
 						       MAX(CASE WHEN client_type = 'SEARCH_ENGINE' THEN 1 ELSE 0 END) AS is_se
 						FROM client_subnet_rollups
 						WHERE (subnet_group = ? OR subnet_group = ?)
-						  AND bucket_start >= ?
+						  AND bucket_start >= ? AND bucket_start <= ?
 						""",
-						norm.canonicalCidr(), subnetGroup, Timestamp.from(cutoff24h));
+						norm.canonicalCidr(), subnetGroup, Timestamp.from(cutoff24h), Timestamp.from(asOf));
 
 				long reqs = ((Number) row.get("tot_req")).longValue();
 				long auths = ((Number) row.get("auth_req")).longValue();
@@ -615,8 +620,8 @@ public class MitigationService {
 								SELECT DISTINCT server_id, valve_name
 								FROM client_subnet_rollups
 								WHERE (subnet_group = ? OR subnet_group = ?)
-								  AND bucket_start >= ?
-								""", norm.canonicalCidr(), subnetGroup, Timestamp.from(cutoff24h));
+								  AND bucket_start >= ? AND bucket_start <= ?
+								""", norm.canonicalCidr(), subnetGroup, Timestamp.from(cutoff24h), Timestamp.from(asOf));
 						if (!reportingValves.isEmpty()) {
 							boolean allAnonOnly = true;
 							for (Map<String, Object> rv : reportingValves) {
@@ -2316,6 +2321,11 @@ public class MitigationService {
 	}
 
 	public UaPreflightCheckResult evaluateUaPreflight(String rawUserAgent) {
+		return evaluateUaPreflight(rawUserAgent, Instant.now());
+	}
+
+	public UaPreflightCheckResult evaluateUaPreflight(String rawUserAgent, Instant referenceTime) {
+		Instant asOf = referenceTime != null ? referenceTime : Instant.now();
 		String trimmed = rawUserAgent != null ? rawUserAgent.trim() : "";
 		List<PreflightWarning> warnings = new ArrayList<>();
 		if ("-".equals(trimmed)) {
@@ -2334,7 +2344,7 @@ public class MitigationService {
 		String targetLabel = formatUaAuditTarget(uaHash32, effectiveRaw);
 		boolean alreadyBlocked = uaRuleRepository != null
 				&& uaRuleRepository.findByHashAndScope(sha256, "ALL")
-						.map(r -> r.isCurrentlyActive(Instant.now()))
+						.map(r -> r.isCurrentlyActive(asOf))
 						.orElse(false);
 		if (alreadyBlocked) {
 			warnings.add(new PreflightWarning("WARNING", targetLabel,

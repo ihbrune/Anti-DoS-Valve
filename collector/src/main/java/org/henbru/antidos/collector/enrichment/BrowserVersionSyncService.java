@@ -299,7 +299,7 @@ public class BrowserVersionSyncService {
 	private void applyConfiguredSafariMatrix() {
 		List<String> configured = properties != null ? properties.getBrowserReference().getSafariVersions() : null;
 		if (configured == null || configured.isEmpty()) {
-			configured = List.of("27.2 STP", "26.6", "26.1", "18.6", "17.6");
+			configured = List.of("27.2", "26.6", "26.1", "18.6", "17.6");
 		}
 
 		List<BrowserVersionEntry> versions = new ArrayList<>();

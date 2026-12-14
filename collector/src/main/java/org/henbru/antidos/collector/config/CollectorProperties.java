@@ -480,7 +480,7 @@ public class CollectorProperties {
 		private boolean enabled = true;
 		private String chromeApiUrl = "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions";
 		private String firefoxApiUrl = "https://product-details.mozilla.org/1.0/firefox_versions.json";
-		private List<String> safariVersions = new ArrayList<>(List.of("27.2 STP", "26.6", "26.1", "18.6", "17.6"));
+		private List<String> safariVersions = new ArrayList<>(List.of("27.2", "26.6", "26.1", "18.6", "17.6"));
 		private int syncIntervalHours = 24;
 
 		public boolean isEnabled() { return enabled; }

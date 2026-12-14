@@ -169,7 +169,7 @@ class BrowserVersionSyncServiceTest {
 
 	@Test
 	void testAssessSafariVersions() {
-		// Current Safari 26 (Tahoe)
+		// Recent Safari 26 (Tahoe) - within 1-major tolerance of Safari 27
 		var rSafari26 = service.assessUserAgent(UserAgentFamily.SAFARI_DESKTOP,
 				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Safari/605.1.15");
 		assertEquals(BrowserVersionLagAssessment.CURRENT_STABLE, rSafari26.assessment());
@@ -181,10 +181,10 @@ class BrowserVersionSyncServiceTest {
 		assertEquals(BrowserVersionLagAssessment.SUPPORTED_LEGACY, rSafari18.assessment());
 		assertEquals(18, rSafari18.parsedMajorVersion());
 
-		// Plausible Preview Safari 27
+		// Current Stable Safari 27
 		var rSafari27 = service.assessUserAgent(UserAgentFamily.SAFARI_DESKTOP,
 				"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15");
-		assertEquals(BrowserVersionLagAssessment.PRE_RELEASE_PLAUSIBLE, rSafari27.assessment());
+		assertEquals(BrowserVersionLagAssessment.CURRENT_STABLE, rSafari27.assessment());
 		assertEquals(27, rSafari27.parsedMajorVersion());
 	}
 

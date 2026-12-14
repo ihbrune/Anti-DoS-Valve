@@ -1139,6 +1139,11 @@ public class CollectorForensicTools {
 			out.put("aggregationNote",
 					"Fleet-level peakBusyThreads/maxThreads sum thread pools across active nodes in the bucket; inspect perServerSummary and each bucket's peakServerId (peakServerBusyThreads/peakServerMaxThreads) for exact single-node saturation.");
 		}
+		if (dto.bucketMinutes() < 60 && dto.hasTrafficTelemetry()) {
+			out.put("trafficBucketGranularityNote",
+					"Traffic rollups are stored in 60-minute buckets (:00:00Z), so at " + dto.bucketMinutes()
+							+ "-minute resource granularity all hourly requests appear in each hour's :00 bucket while intermediate buckets show totalRequests=0.");
+		}
 		int maxChars = McpRequestContext.getMaxResponseChars();
 		if (full || pts.size() <= 24) {
 			Map<String, Object> fullCorr = fullCorrelationMap(dto, pts);
@@ -1874,14 +1879,15 @@ public class CollectorForensicTools {
 		List<String> cidrs = asStringList(args.get("cidrs"));
 		String ua = asString(args.get("userAgent"));
 
+		Instant mitigationAsOf = resolveMitigationReferenceTime(knowledgeProvider.resolveDatasetHorizon(), null);
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("referenceTime", mitigationAsOf);
 		if (cidrs != null && !cidrs.isEmpty()) {
-			out.put("cidrPreflight", mitigationService.evaluatePreflight(cidrs));
+			out.put("cidrPreflight", mitigationService.evaluatePreflight(cidrs, mitigationAsOf));
 		}
 		if (ua != null) {
-			out.put("userAgentPreflight", mitigationService.evaluateUaPreflight(ua));
+			out.put("userAgentPreflight", mitigationService.evaluateUaPreflight(ua, mitigationAsOf));
 		}
-		Instant mitigationAsOf = resolveMitigationReferenceTime(knowledgeProvider.resolveDatasetHorizon(), null);
 		List<MitigationRule> activeCidrs = mitigationService.peekActiveRules(mitigationAsOf);
 		List<MitigationUaRule> activeUas = mitigationService.peekActiveUaRules(mitigationAsOf);
 		out.put("activeCidrRulesCount", activeCidrs.size());

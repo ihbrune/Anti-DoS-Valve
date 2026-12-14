@@ -277,7 +277,7 @@ collector:
     # firefox-api-url: "https://product-details.mozilla.org/1.0/firefox_versions.json"
     # Configurable Safari version matrix (top 5 most recent versions):
     safari-versions:
-      - "27.2 STP"
+      - "27.2"
       - "26.6"
       - "26.1"
       - "18.6"
