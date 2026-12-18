@@ -1286,8 +1286,9 @@ public class DailyReportService {
 
 		// 9. Overall Status Classification (strictly based on hard HTTP 429 blocks, never soft marking/simulation)
 		String status;
-		double blockRateFleet = totalRequests > 0 ? (totalBlocked * 100.0) / totalRequests : 0.0;
-		double markRateFleet = totalRequests > 0 ? (totalMarked * 100.0) / totalRequests : 0.0;
+		long rateDenominator = netIncomingRequests > 0 ? netIncomingRequests : totalRequests;
+		double blockRateFleet = rateDenominator > 0 ? (totalBlocked * 100.0) / rateDenominator : 0.0;
+		double markRateFleet = rateDenominator > 0 ? (totalMarked * 100.0) / rateDenominator : 0.0;
 		double errorPollRate = pollSummary.totalPolls() > 0 ? (pollSummary.errorPolls() * 100.0) / pollSummary.totalPolls() : 0.0;
 
 		if (!outages.isEmpty() && errorPollRate > 2.0) {
@@ -1477,15 +1478,15 @@ public class DailyReportService {
 		sb.append("| :--- | :--- | :--- |\n");
 		sb.append("| **Total Requests** | **").append(numFmt.format(totalRequests)).append("** | Aggregate requests recorded across all monitored Valves and nodes |\n");
 		if (netIncomingRequests > 0) {
-			double netBlockRate = (totalBlocked * 100.0) / netIncomingRequests;
 			sb.append("| **Net Incoming Requests (Deduplicated)** | **").append(numFmt.format(netIncomingRequests))
-					.append("** | Deduplicated server total (`PRE_BLOCK` blocked + `NET_ENTRY` base Valve); net block rate **")
-					.append(String.format(Locale.US, "%.2f%%", netBlockRate)).append("** |\n");
+					.append("** | Deduplicated server total (`PRE_BLOCK` blocked + `NET_ENTRY` base Valve) |\n");
 		}
 		sb.append("| **Blocked Requests** | **").append(numFmt.format(totalBlocked)).append("** | Denied abusive requests (HTTP 429) |\n");
-		sb.append("| **Fleet Block Rate** | **").append(String.format(Locale.US, "%.2f%%", blockRateFleet)).append("** | Ratio of denied requests to total fleet traffic |\n");
+		sb.append("| **Fleet Block Rate** | **").append(String.format(Locale.US, "%.2f%%", blockRateFleet)).append("** | Ratio of denied requests to ")
+				.append(netIncomingRequests > 0 ? "deduplicated net incoming requests" : "total fleet traffic").append(" |\n");
 		sb.append("| **Marked / Simulated Requests** | **").append(numFmt.format(totalMarked)).append("** | Soft-marked or simulation-mode threshold hits (no HTTP 429) |\n");
-		sb.append("| **Fleet Mark Rate** | **").append(String.format(Locale.US, "%.2f%%", markRateFleet)).append("** | Ratio of soft-marked/simulated requests to total fleet traffic |\n");
+		sb.append("| **Fleet Mark Rate** | **").append(String.format(Locale.US, "%.2f%%", markRateFleet)).append("** | Ratio of soft-marked/simulated requests to ")
+				.append(netIncomingRequests > 0 ? "deduplicated net incoming requests" : "total fleet traffic").append(" |\n");
 		sb.append("| **Affected Incident Slots** | **").append(numFmt.format(fleetBlockedSlots)).append(" of ").append(numFmt.format(fleetTotalSlots))
 				.append(" (").append(String.format(Locale.US, "%.2f%%", fleetSlotRatio)).append(")** | Time slots with active HTTP 429 rate-limit mitigation |\n");
 		if (fleetMarkedSlots > 0 || totalMarked > 0) {
