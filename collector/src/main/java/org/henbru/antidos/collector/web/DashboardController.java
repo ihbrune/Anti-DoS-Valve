@@ -941,6 +941,8 @@ public class DashboardController {
 		model.addAttribute("runtimeValvesMap", runtimeValvesMap);
 		model.addAttribute("activeValvesCount", activeValvesCount);
 		model.addAttribute("inactiveValvesCount", inactiveValvesCount);
+		model.addAttribute("trafficAccountingRoles",
+				org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.classifyServerPipeline(runtimeValves));
 		model.addAttribute("selectedValve", effectiveValve);
 		model.addAttribute("selectedStatus", effectiveStatus);
 		model.addAttribute("recentSlots", recentSlots);

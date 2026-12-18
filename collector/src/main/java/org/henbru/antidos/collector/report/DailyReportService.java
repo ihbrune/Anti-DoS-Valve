@@ -551,6 +551,7 @@ public class DailyReportService {
 
 		// 2. Aggregate Slot Snapshots & Client Events (Fleet Totals)
 		long totalRequests = 0;
+		long netIncomingRequests = 0;
 		long totalBlocked = 0;
 		long totalMarked = 0;
 		long fleetBlockedSlots = 0;
@@ -563,6 +564,7 @@ public class DailyReportService {
 					"SELECT COALESCE(SUM(total_requests), 0) FROM slot_snapshots WHERE start_time >= ? AND start_time < ?",
 					Long.class, Timestamp.from(startInstant), Timestamp.from(endInstant));
 			totalRequests = reqSum != null ? reqSum : 0L;
+			netIncomingRequests = computeNetIncomingRequests(startInstant, endInstant, totalRequests);
 
 			Long blockedReqSum = jdbcTemplate.queryForObject(
 					"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE status = 'BLOCKED' AND slot_time >= ? AND slot_time < ?",
@@ -1304,7 +1306,7 @@ public class DailyReportService {
 		String noteMarkdown = dayNote.map(DailyReportNote::noteMarkdown).orElse(null);
 
 		String markdown = buildMarkdownReport(
-				reportDate, status, totalRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
+				reportDate, status, totalRequests, netIncomingRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
 				fleetBlockedSlots, fleetMarkedSlots, fleetTotalSlots,
 				serverCount, distinctBlockedClients, distinctMarkedClients, totalIncidents, totalMarkedIncidents,
 				fleetPeakReqRate, fleetPeakReqRaw, fleetPeakReqDuration, peakReqServer, peakReqValve, fleetPeakReqTime,
@@ -1348,10 +1350,57 @@ public class DailyReportService {
 		return report;
 	}
 
+	private long computeNetIncomingRequests(Instant startInstant, Instant endInstant, long fallbackTotal) {
+		try {
+			List<MonitoredValve> activeValves = valveRepository.findAllActive();
+			if (activeValves == null || activeValves.isEmpty()) {
+				return fallbackTotal;
+			}
+			Map<String, List<MonitoredValve>> byServer = new LinkedHashMap<>();
+			for (MonitoredValve mv : activeValves) {
+				byServer.computeIfAbsent(mv.serverId(), k -> new ArrayList<>()).add(mv);
+			}
+			Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roleByServerValve = new HashMap<>();
+			for (Map.Entry<String, List<MonitoredValve>> entry : byServer.entrySet()) {
+				Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roles =
+						org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.classifyServerPipeline(entry.getValue());
+				for (Map.Entry<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> r : roles.entrySet()) {
+					roleByServerValve.put(entry.getKey() + "\0" + r.getKey(), r.getValue());
+				}
+			}
+			long[] baseSum = {0L};
+			jdbcTemplate.query(
+					"SELECT server_id, valve_name, COALESCE(SUM(total_requests), 0) AS reqs FROM slot_snapshots WHERE start_time >= ? AND start_time < ? GROUP BY server_id, valve_name",
+					rs -> {
+						var role = roleByServerValve.get(rs.getString("server_id") + "\0" + rs.getString("valve_name"));
+						if (role == org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role.NET_ENTRY) {
+							baseSum[0] += rs.getLong("reqs");
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+			long[] preBlockSum = {0L};
+			jdbcTemplate.query(
+					"SELECT server_id, valve_name, COALESCE(SUM(request_count), 0) AS reqs FROM client_events WHERE status = 'BLOCKED' AND slot_time >= ? AND slot_time < ? GROUP BY server_id, valve_name",
+					rs -> {
+						var role = roleByServerValve.get(rs.getString("server_id") + "\0" + rs.getString("valve_name"));
+						if (role == org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role.PRE_BLOCK) {
+							preBlockSum[0] += rs.getLong("reqs");
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+			long net = baseSum[0] + preBlockSum[0];
+			return net > 0 ? net : fallbackTotal;
+		} catch (Exception e) {
+			log.debug("Failed to compute deduplicated net incoming requests: {}", e.getMessage());
+			return fallbackTotal;
+		}
+	}
+
 	private String buildMarkdownReport(
 			LocalDate date,
 			String status,
 			long totalRequests,
+			long netIncomingRequests,
 			long totalBlocked,
 			long totalMarked,
 			double blockRateFleet,
@@ -1427,6 +1476,12 @@ public class DailyReportService {
 		sb.append("| Metric | Daily Value | Context & Observations |\n");
 		sb.append("| :--- | :--- | :--- |\n");
 		sb.append("| **Total Requests** | **").append(numFmt.format(totalRequests)).append("** | Aggregate requests recorded across all monitored Valves and nodes |\n");
+		if (netIncomingRequests > 0) {
+			double netBlockRate = (totalBlocked * 100.0) / netIncomingRequests;
+			sb.append("| **Net Incoming Requests (Deduplicated)** | **").append(numFmt.format(netIncomingRequests))
+					.append("** | Deduplicated server total (`PRE_BLOCK` blocked + `NET_ENTRY` base Valve); net block rate **")
+					.append(String.format(Locale.US, "%.2f%%", netBlockRate)).append("** |\n");
+		}
 		sb.append("| **Blocked Requests** | **").append(numFmt.format(totalBlocked)).append("** | Denied abusive requests (HTTP 429) |\n");
 		sb.append("| **Fleet Block Rate** | **").append(String.format(Locale.US, "%.2f%%", blockRateFleet)).append("** | Ratio of denied requests to total fleet traffic |\n");
 		sb.append("| **Marked / Simulated Requests** | **").append(numFmt.format(totalMarked)).append("** | Soft-marked or simulation-mode threshold hits (no HTTP 429) |\n");

@@ -380,6 +380,17 @@
                             <span th:if="${rv.alwaysAllowPrivateIPs}" class="badge badge-success"
                             title="Private IP addresses (RFC 1918 / ULA) are always permitted and never
                             rate-limited">PRIVATE IPs: BYPASS</span>
+                            <th:block th:if="${trafficAccountingRoles != null and trafficAccountingRoles.containsKey(rv.valveName)}">
+                                <span th:if="${trafficAccountingRoles.get(rv.valveName).name() == 'NET_ENTRY'}"
+                                    class="badge badge-success"
+                                    title="Included in Net Incoming Requests: total requests from this Valve form the deduplicated baseline for this server">NET TOTAL: BASE</span>
+                                <span th:if="${trafficAccountingRoles.get(rv.valveName).name() == 'PRE_BLOCK'}"
+                                    class="badge badge-info"
+                                    title="Included in Net Incoming Requests: requests blocked here never reach the base Valve, so blocked counts are added to the server total">NET TOTAL: +BLOCKED</span>
+                                <span th:if="${trafficAccountingRoles.get(rv.valveName).name() == 'DOWNSTREAM'}"
+                                    class="badge badge-secondary"
+                                    title="Excluded from Net Incoming Requests to avoid double-counting requests already counted upstream">NET TOTAL: EXCLUDED</span>
+                            </th:block>
                         </div>
                         <div style="font-size: 11px; color: var(--text-muted);">
                             Last Synced: <span style="font-weight: 600; color: var(--text-secondary);"
