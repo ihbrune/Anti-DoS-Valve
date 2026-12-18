@@ -2783,6 +2783,19 @@ public class MitigationService {
 				}
 			}
 
+			int spreadMinSubnets = properties.getUserAgentHeuristics().getSpreadMinSubnets();
+			int spreadMinAsns = properties.getUserAgentHeuristics().getSpreadMinAsns();
+			if (settingsRepository != null) {
+				spreadMinSubnets = Math.max(1, settingsRepository.getInt(
+						org.henbru.antidos.collector.aggregation.UserAgentMemoryService.KEY_SPREAD_MIN_SUBNETS)
+						.orElse(spreadMinSubnets));
+				spreadMinAsns = Math.max(1, settingsRepository.getInt(
+						org.henbru.antidos.collector.aggregation.UserAgentMemoryService.KEY_SPREAD_MIN_ASNS)
+						.orElse(spreadMinAsns));
+			}
+			int fastTrackMinSubnets = spreadMinSubnets * 2;
+			int fastTrackMinAsns = spreadMinAsns * 2;
+
 			int evaluated = 0;
 			int activated = 0;
 			int dryRunLogged = 0;
@@ -2820,6 +2833,16 @@ public class MitigationService {
 						matchReason = autoVerdict.displayName() + " (" + p.last24hRequests() + " req/24h, "
 								+ p.last24hDistinctSubnets() + " subnets, " + p.last24hDistinctAsns() + " ASNs)";
 					}
+				} else if (override == UserAgentManualOverride.AUTO
+						&& autoVerdict == UserAgentAutoVerdict.SUSPICIOUS_ULTRA_SPREAD
+						&& config.blockPillar1Spread()
+						&& p.last24hAuthRequests() == 0L
+						&& p.last24hAuthSamples() == 0
+						&& p.last24hDistinctSubnets() >= fastTrackMinSubnets
+						&& p.last24hDistinctAsns() >= fastTrackMinAsns) {
+					matchReason = autoVerdict.displayName() + " [2x Spread Fast-Track] (" + p.last24hRequests() + " req/24h, "
+							+ p.last24hDistinctSubnets() + " subnets >= " + fastTrackMinSubnets + ", "
+							+ p.last24hDistinctAsns() + " ASNs >= " + fastTrackMinAsns + ", 0 auth)";
 				}
 
 				if (matchReason == null) {

@@ -1141,4 +1141,57 @@ class MitigationServiceTest {
 		svc.refreshDeterrenceMetrics();
 		assertEquals(1075L, svc.getUaRuleById(createdRule.id()).orElseThrow().totalBlockedHits());
 	}
+
+	@Test
+	void testAutoUaPillar1DoubleSpreadFastTrack() {
+		UserAgentMemoryRepository uaMemRepo = new UserAgentMemoryRepository(jdbcTemplate);
+		MitigationUaRuleRepository uaRuleRepo = new MitigationUaRuleRepository(jdbcTemplate);
+		SystemSettingsRepository settingsRepo = new SystemSettingsRepository(jdbcTemplate);
+		CollectorProperties props = new CollectorProperties();
+		props.getUserAgentHeuristics().setSpreadMinSubnets(100);
+		props.getUserAgentHeuristics().setSpreadMinAsns(20);
+		props.setDefaultMitigationTtlMinutes(60);
+		props.setMitigationToken("secret-mitigation-token");
+		MitigationService svc = new MitigationService(
+				props, ruleRepository, valveRepository,
+				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				null, null, jdbcTemplate, uaRuleRepo, uaMemRepo, settingsRepo);
+
+		Instant now = Instant.now();
+		String fastTrackUa = "Mozilla/5.0 Chrome/155.0.0.0 ExtremeSpreadBot";
+		String below2xUa = "Mozilla/5.0 Chrome/156.0.0.0 ModerateSpreadBot";
+		String withAuthUa = "Mozilla/5.0 Chrome/157.0.0.0 AuthSpreadBot";
+
+		uaMemRepo.batchUpdateProfilesPreservingOverrides(List.of(
+				// 4798 reqs < 5000, but 546 >= 200 subnets, 136 >= 40 ASNs, 0 auth -> MUST fast-track
+				new UserAgentProfile(null, UserAgentMemoryRepository.computeSha256Hex(fastTrackUa),
+						UserAgentMemoryRepository.computeUaHash32(fastTrackUa), fastTrackUa, UserAgentFamily.CHROME_DESKTOP,
+						155, false, now, now, 15847, 0, 0, 0, 0, 0, 0,
+						4798, 734, 0, 0, 546, 136, 0, 0, 0, 0, 0, 4798, 0, 0,
+						UserAgentAutoVerdict.SUSPICIOUS_ULTRA_SPREAD, "PILLAR_1", "Extreme spread", now,
+						UserAgentManualOverride.AUTO, null, null, now),
+				// 4000 reqs < 5000, 150 < 200 subnets -> MUST NOT fast-track
+				new UserAgentProfile(null, UserAgentMemoryRepository.computeSha256Hex(below2xUa),
+						UserAgentMemoryRepository.computeUaHash32(below2xUa), below2xUa, UserAgentFamily.CHROME_DESKTOP,
+						156, false, now, now, 4000, 0, 0, 0, 0, 0, 0,
+						4000, 500, 0, 0, 150, 50, 0, 0, 0, 0, 0, 4000, 0, 0,
+						UserAgentAutoVerdict.SUSPICIOUS_ULTRA_SPREAD, "PILLAR_1", "Moderate spread", now,
+						UserAgentManualOverride.AUTO, null, null, now),
+				// 4000 reqs < 5000, >= 2x spread, but has auth -> MUST NOT fast-track
+				new UserAgentProfile(null, UserAgentMemoryRepository.computeSha256Hex(withAuthUa),
+						UserAgentMemoryRepository.computeUaHash32(withAuthUa), withAuthUa, UserAgentFamily.CHROME_DESKTOP,
+						157, false, now, now, 4000, 0, 0, 1, 1, 0, 0,
+						4000, 500, 0, 0, 300, 60, 1, 1, 0, 0, 0, 3999, 0, 0,
+						UserAgentAutoVerdict.SUSPICIOUS_ULTRA_SPREAD, "PILLAR_1", "Spread with auth", now,
+						UserAgentManualOverride.AUTO, null, null, now)
+		));
+
+		svc.updateUaAutoSettings(true, false, 90, 50, 5000, true, true, true, true, false, "admin");
+		MitigationService.AutoUaEvaluationResult res = svc.evaluateAutoUaMitigation("admin");
+		assertEquals(1, res.rulesActivated());
+		List<MitigationUaRule> active = svc.getActiveUaRules();
+		assertEquals(1, active.size());
+		assertEquals(fastTrackUa, active.getFirst().rawUserAgent());
+		assertTrue(active.getFirst().reason().contains("[2x Spread Fast-Track]"));
+	}
 }
