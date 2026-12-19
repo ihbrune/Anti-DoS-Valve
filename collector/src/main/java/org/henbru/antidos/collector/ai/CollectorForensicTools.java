@@ -360,9 +360,10 @@ public class CollectorForensicTools {
 				"preflight_mitigation_check",
 				"Read-Only Mitigation Preflight Check",
 				"Is it safe to block candidate CIDRs or a User-Agent without locking out authenticated users, crawlers, or private networks? Performs a read-only dry-run safety check and lists active dynamic rules.",
-				objectSchema(Map.of(
+				objectSchema(orderedProps(
 						"cidrs", strArrayProp("Optional list of candidate IPv4/IPv6 addresses or CIDRs (e.g. [\"198.51.100.0/24\"]) to evaluate."),
-						"userAgent", strProp("Optional raw User-Agent string (or '<EMPTY>') to evaluate for dynamic UA blocking.")
+						"userAgent", strProp("Optional raw User-Agent string (or '<EMPTY>') to evaluate for dynamic UA blocking."),
+						"detail", detailProp()
 				), List.of()),
 				false,
 				this::executePreflightCheck
@@ -679,13 +680,16 @@ public class CollectorForensicTools {
 			out.put("browserBaselineHint", browserBaselineHint);
 		}
 		out.put("analysisWindow", win);
-		out.put("windowMetrics", Map.of(
-				"totalRequests", totalRequests,
-				"totalBlockedRequests", blockedRequests,
-				"distinctBlockedClients", distinctBlockedClients,
-				"totalMarkedRequests", markedRequests,
-				"distinctMarkedClients", distinctMarkedClients
-		));
+		Map<String, Object> windowMetrics = new LinkedHashMap<>();
+		windowMetrics.put("totalRequests", totalRequests);
+		windowMetrics.put("totalBlockedRequests", blockedRequests);
+		windowMetrics.put("distinctBlockedClients", distinctBlockedClients);
+		windowMetrics.put("totalMarkedRequests", markedRequests);
+		windowMetrics.put("distinctMarkedClients", distinctMarkedClients);
+		windowMetrics.put("countScope", "DEDUPLICATED_SLOT_SNAPSHOTS");
+		windowMetrics.put("countScopeNote",
+				"Per-server deduplicated across cascaded Valves (max regular Valve + pure-mitigation Valves) from slot_snapshots; lower than gross multi-Valve rollup sums.");
+		out.put("windowMetrics", windowMetrics);
 		out.put("fleetEndpoints", fleetMap);
 		out.put("monitoredValvesCount", monitoredValves.size());
 		if (full && !monitoredValves.isEmpty()) {
@@ -978,6 +982,9 @@ public class CollectorForensicTools {
 		totals.put("markedRequests", marked);
 		totals.put("blockedPercent", percentOf(blocked, total));
 		totals.put("distinctSubnets", distinctSubnetsTotal);
+		totals.put("countScope", "GROSS_ALL_VALVES_ROLLUPS");
+		totals.put("countScopeNote",
+				"Sum of client_subnet_rollups across all matched Valves without pipeline deduplication. When multiple Valves cascade on a server, each request is counted once per Valve.");
 		out.put("totals", totals);
 		if (peakBucket != null) {
 			out.put("peakBucketUtc", peakBucket);
@@ -1141,8 +1148,9 @@ public class CollectorForensicTools {
 		}
 		if (dto.bucketMinutes() < 60 && dto.hasTrafficTelemetry()) {
 			out.put("trafficBucketGranularityNote",
-					"Traffic rollups are stored in 60-minute buckets (:00:00Z), so at " + dto.bucketMinutes()
-							+ "-minute resource granularity all hourly requests appear in each hour's :00 bucket while intermediate buckets show totalRequests=0.");
+					"Traffic counts come primarily from sub-hourly slot_snapshots aligned to " + dto.bucketMinutes()
+							+ "-minute buckets (deduplicated per server across cascaded Valves). Only older buckets lacking "
+							+ "slot_snapshots coverage are backfilled from 60-minute buckets in client_subnet_rollups (:00:00Z).");
 		}
 		int maxChars = McpRequestContext.getMaxResponseChars();
 		if (full || pts.size() <= 24) {
@@ -1180,6 +1188,9 @@ public class CollectorForensicTools {
 		target.put("totalRequests", dto.totalRequests());
 		target.put("totalBlocked", dto.totalBlocked());
 		target.put("totalMarked", dto.totalMarked());
+		target.put("countScope", "DEDUPLICATED_SLOT_AND_ROLLUP_BACKFILL");
+		target.put("countScopeNote",
+				"Per-server deduplicated across cascaded Valves (max regular Valve + pure-mitigation Valves) using slot_snapshots with hourly client_subnet_rollups backfill for uncovered buckets.");
 		putIfNotNull(target, "avgProcessCpuPct", dto.avgProcessCpuPct());
 		putIfNotNull(target, "peakProcessCpuPct", dto.peakProcessCpuPct());
 		putIfNotNull(target, "minHeapFloorPct", dto.minHeapFloorPct());
@@ -1876,11 +1887,14 @@ public class CollectorForensicTools {
 		if (mitigationService == null) {
 			throw new IllegalStateException("MitigationService is not available.");
 		}
+		String detail = resolveDetailMode(args);
+		boolean full = "full".equals(detail);
 		List<String> cidrs = asStringList(args.get("cidrs"));
 		String ua = asString(args.get("userAgent"));
 
 		Instant mitigationAsOf = resolveMitigationReferenceTime(knowledgeProvider.resolveDatasetHorizon(), null);
 		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("detailMode", detail);
 		out.put("referenceTime", mitigationAsOf);
 		if (cidrs != null && !cidrs.isEmpty()) {
 			out.put("cidrPreflight", mitigationService.evaluatePreflight(cidrs, mitigationAsOf));
@@ -1891,9 +1905,13 @@ public class CollectorForensicTools {
 		List<MitigationRule> activeCidrs = mitigationService.peekActiveRules(mitigationAsOf);
 		List<MitigationUaRule> activeUas = mitigationService.peekActiveUaRules(mitigationAsOf);
 		out.put("activeCidrRulesCount", activeCidrs.size());
-		out.put("activeCidrRules", capList(activeCidrs, 50));
 		out.put("activeUaRulesCount", activeUas.size());
-		out.put("activeUaRules", capList(activeUas, 50));
+		if (full) {
+			out.put("activeCidrRules", capList(activeCidrs, 50));
+			out.put("activeUaRules", capList(activeUas, 50));
+		} else {
+			out.put("activeRulesNote", "Summary mode omits activeCidrRules/activeUaRules lists; pass detail='full' to list up to 50 rules of each.");
+		}
 		out.put("aiGuardrailsPolicy", Map.of(
 				"minIpv4Prefix", properties.getSecurity().getAiGuardrails().getMinIpv4Prefix(),
 				"minIpv6Prefix", properties.getSecurity().getAiGuardrails().getMinIpv6Prefix(),
@@ -2019,16 +2037,21 @@ public class CollectorForensicTools {
 		WindowSummary recentTotals = queryWindowRollupSummary(recentFromTs, recentToTs, false, servers, valves);
 		WindowSummary baseTotals = queryWindowRollupSummary(baseFromTs, recentFromTs, false, servers, valves);
 
-		double recentReqPerHour = round1(recentTotals.totalRequests / (double) recentHours);
-		double baseReqPerHour = round1(baseTotals.totalRequests / (double) baselineHours);
-		double recentBlkPerHour = round1(recentTotals.blockedRequests / (double) recentHours);
-		double baseBlkPerHour = round1(baseTotals.blockedRequests / (double) baselineHours);
+		boolean recentPartial = recentTotals.populatedHours > 0 && recentTotals.populatedHours < recentHours;
+		boolean baselinePartial = baseTotals.populatedHours > 0 && baseTotals.populatedHours < baselineHours;
+		long effectiveRecentHours = recentPartial ? recentTotals.populatedHours : recentHours;
+		long effectiveBaselineHours = baselinePartial ? baseTotals.populatedHours : baselineHours;
+
+		double recentReqPerHour = round1(recentTotals.totalRequests / (double) effectiveRecentHours);
+		double baseReqPerHour = round1(baseTotals.totalRequests / (double) effectiveBaselineHours);
+		double recentBlkPerHour = round1(recentTotals.blockedRequests / (double) effectiveRecentHours);
+		double baseBlkPerHour = round1(baseTotals.blockedRequests / (double) effectiveBaselineHours);
 		Double overallSurge = baseReqPerHour > 0 ? round1(recentReqPerHour / baseReqPerHour) : null;
 
 		Map<Long, AsnBucket> recentAsns = queryAsnBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<Long, AsnBucket> baseAsns = queryAsnBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingAsns = buildWindowMovers(
-				recentAsns, baseAsns, recentHours, baselineHours, limit,
+				recentAsns, baseAsns, effectiveRecentHours, effectiveBaselineHours, limit,
 				(asn, r, b, rRate, bRate, delta, surge, changeType) -> {
 					Map<String, Object> m = new LinkedHashMap<>();
 					m.put("asn", asn);
@@ -2049,7 +2072,7 @@ public class CollectorForensicTools {
 		Map<String, SubnetBucket> recentSubnets = querySubnetBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<String, SubnetBucket> baseSubnets = querySubnetBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingSubnets = buildWindowMovers(
-				recentSubnets, baseSubnets, recentHours, baselineHours, limit,
+				recentSubnets, baseSubnets, effectiveRecentHours, effectiveBaselineHours, limit,
 				(subnet, r, b, rRate, bRate, delta, surge, changeType) -> {
 					Map<String, Object> m = new LinkedHashMap<>();
 					m.put("subnetGroup", subnet);
@@ -2071,7 +2094,7 @@ public class CollectorForensicTools {
 		Map<String, EndpointBucket> recentEndpoints = queryEndpointBuckets(recentFromTs, recentToTs, false, servers, valves);
 		Map<String, EndpointBucket> baseEndpoints = queryEndpointBuckets(baseFromTs, recentFromTs, false, servers, valves);
 		List<Map<String, Object>> topSurgingEndpoints = buildWindowMovers(
-				recentEndpoints, baseEndpoints, recentHours, baselineHours, limit,
+				recentEndpoints, baseEndpoints, effectiveRecentHours, effectiveBaselineHours, limit,
 				(key, r, b, rRate, bRate, delta, surge, changeType) -> {
 					Map<String, Object> m = new LinkedHashMap<>();
 					m.put("method", r.method);
@@ -2087,10 +2110,16 @@ public class CollectorForensicTools {
 					return m;
 				});
 
+		String recentLabel = recentPartial
+				? recentHours + "h (partial: " + effectiveRecentHours + "/" + recentHours + "h)"
+				: recentHours + "h";
+		String baseLabel = baselinePartial
+				? baselineHours + "h (partial: " + effectiveBaselineHours + "/" + baselineHours + "h)"
+				: baselineHours + "h";
 		String summaryText = String.format(
-				"Window comparison (%dh recent vs. preceding %dh baseline): %.1f req/h vs. %.1f req/h (%s) | Top surging subnets: %d, ASNs: %d, endpoints: %d.",
-				recentHours,
-				baselineHours,
+				"Window comparison (%s recent vs. preceding %s baseline): %.1f req/h vs. %.1f req/h (%s) | Top surging subnets: %d, ASNs: %d, endpoints: %d.",
+				recentLabel,
+				baseLabel,
 				recentReqPerHour,
 				baseReqPerHour,
 				overallSurge != null ? overallSurge + "x" : "no baseline traffic",
@@ -2102,22 +2131,38 @@ public class CollectorForensicTools {
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("summary", summaryText);
 		out.put("recentWindow", recentWin);
-		out.put("baselineWindow", Map.of(
-				"from", baselineFrom,
-				"to", baselineTo,
-				"hours", baselineHours
-		));
-		out.put("rateComparison", Map.of(
-				"recentTotalRequests", recentTotals.totalRequests,
-				"baselineTotalRequests", baseTotals.totalRequests,
-				"recentReqPerHour", recentReqPerHour,
-				"baselineReqPerHour", baseReqPerHour,
-				"overallSurgeMultiplier", overallSurge != null ? overallSurge : 0.0,
-				"recentBlockedPerHour", recentBlkPerHour,
-				"baselineBlockedPerHour", baseBlkPerHour,
-				"recentActiveSubnets", recentTotals.distinctSubnets,
-				"baselineActiveSubnets", baseTotals.distinctSubnets
-		));
+		Map<String, Object> baselineWindowMap = new LinkedHashMap<>();
+		baselineWindowMap.put("from", baselineFrom);
+		baselineWindowMap.put("to", baselineTo);
+		baselineWindowMap.put("hours", baselineHours);
+		baselineWindowMap.put("populatedHours", baseTotals.populatedHours);
+		baselineWindowMap.put("effectiveHours", effectiveBaselineHours);
+		baselineWindowMap.put("isPartialWindow", baselinePartial);
+		out.put("baselineWindow", baselineWindowMap);
+		if (recentPartial || baselinePartial) {
+			out.put("partialWindowNote",
+					"Hourly rates (req/h, blocked/h) and surge multipliers divide by populated hour buckets (effectiveHours) instead of nominal window hours to avoid distorting partial days.");
+		}
+		Map<String, Object> rateComparison = new LinkedHashMap<>();
+		rateComparison.put("recentTotalRequests", recentTotals.totalRequests);
+		rateComparison.put("baselineTotalRequests", baseTotals.totalRequests);
+		rateComparison.put("recentPopulatedHours", recentTotals.populatedHours);
+		rateComparison.put("recentEffectiveHours", effectiveRecentHours);
+		rateComparison.put("recentIsPartialWindow", recentPartial);
+		rateComparison.put("baselinePopulatedHours", baseTotals.populatedHours);
+		rateComparison.put("baselineEffectiveHours", effectiveBaselineHours);
+		rateComparison.put("baselineIsPartialWindow", baselinePartial);
+		rateComparison.put("recentReqPerHour", recentReqPerHour);
+		rateComparison.put("baselineReqPerHour", baseReqPerHour);
+		rateComparison.put("overallSurgeMultiplier", overallSurge != null ? overallSurge : 0.0);
+		rateComparison.put("recentBlockedPerHour", recentBlkPerHour);
+		rateComparison.put("baselineBlockedPerHour", baseBlkPerHour);
+		rateComparison.put("recentActiveSubnets", recentTotals.distinctSubnets);
+		rateComparison.put("baselineActiveSubnets", baseTotals.distinctSubnets);
+		rateComparison.put("countScope", "GROSS_ALL_VALVES_ROLLUPS");
+		rateComparison.put("countScopeNote",
+				"Sum of client_subnet_rollups across all matched Valves without pipeline deduplication. Hourly rates divide by populated hour buckets (effectiveHours) when a window is partial.");
+		out.put("rateComparison", rateComparison);
 		out.put("topSurgingAsns", topSurgingAsns);
 		out.put("topSurgingSubnets", topSurgingSubnets);
 		out.put("topSurgingEndpoints", topSurgingEndpoints);
@@ -2137,8 +2182,8 @@ public class CollectorForensicTools {
 	private <K, V extends RateCarrier> List<Map<String, Object>> buildWindowMovers(
 			Map<K, V> recentMap,
 			Map<K, V> baseMap,
-			int recentHours,
-			int baselineHours,
+			long recentHours,
+			long baselineHours,
 			int limit,
 			MoverMapper<K, V> mapper) {
 		record Scored<K, V>(K key, V recent, V base, double rRate, double bRate, double delta, Double surge, String type) {}
@@ -2168,7 +2213,7 @@ public class CollectorForensicTools {
 				.toList();
 	}
 
-	private record WindowSummary(long totalRequests, long blockedRequests, long distinctSubnets) {}
+	private record WindowSummary(long totalRequests, long blockedRequests, long distinctSubnets, long populatedHours) {}
 
 	private record AsnBucket(String asOrg, long totalRequests, long blockedRequests, long authRequests, long distinctSubnets)
 			implements RateCarrier {}
@@ -2182,7 +2227,7 @@ public class CollectorForensicTools {
 	private WindowSummary queryWindowRollupSummary(
 			Timestamp from, Timestamp to, boolean inclusiveEnd, List<String> servers, List<String> valves) {
 		StringBuilder sql = new StringBuilder(
-				"SELECT COALESCE(SUM(total_requests), 0), COALESCE(SUM(blocked_requests), 0), COUNT(DISTINCT subnet_group) "
+				"SELECT COALESCE(SUM(total_requests), 0), COALESCE(SUM(blocked_requests), 0), COUNT(DISTINCT subnet_group), COUNT(DISTINCT bucket_start) "
 						+ "FROM client_subnet_rollups WHERE bucket_start >= ? AND bucket_start "
 						+ (inclusiveEnd ? "<= ?" : "< ?"));
 		List<Object> params = new ArrayList<>();
@@ -2192,9 +2237,9 @@ public class CollectorForensicTools {
 		appendInFilter(sql, params, "valve_name", valves);
 		try {
 			return jdbcTemplate.queryForObject(sql.toString(), (rs, rowNum) ->
-					new WindowSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3)), params.toArray());
+					new WindowSummary(rs.getLong(1), rs.getLong(2), rs.getLong(3), rs.getLong(4)), params.toArray());
 		} catch (Exception e) {
-			return new WindowSummary(0L, 0L, 0L);
+			return new WindowSummary(0L, 0L, 0L, 0L);
 		}
 	}
 

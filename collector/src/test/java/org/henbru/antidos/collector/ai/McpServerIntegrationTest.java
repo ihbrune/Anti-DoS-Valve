@@ -2531,4 +2531,124 @@ class McpServerIntegrationTest {
 				.andReturn();
 		assertNotNull(initRes);
 	}
+
+	@Test
+	void partialDayRateCountScopeAndPreflightSummaryWorkEndToEnd() throws Exception {
+		// Seed 4 hours of recent partial-day traffic (2026-12-19 00:00..03:00Z, 1000 req/h)
+		// vs. 24 full hours on baseline day (2026-12-18, 500 req/h)
+		Instant baseDay = Instant.parse("2026-12-18T00:00:00Z");
+		List<ClientSubnetRollup> rows = new java.util.ArrayList<>();
+		for (int h = 0; h < 24; h++) {
+			Instant s = baseDay.plus(h, ChronoUnit.HOURS);
+			rows.add(new ClientSubnetRollup(
+					0L, s, s.plus(1, ChronoUnit.HOURS), 60,
+					"edge-node-01", "VALVE-A", "198.51.100.0/24",
+					500L, 450L, 50L, 0L, 1, 1, 0, 0, 0,
+					64512L, "Example Transit Network", "DE", ClientType.DATACENTER,
+					s, 10L, 500L, 0L, 500L, 0L
+			));
+		}
+		Instant recentDay = Instant.parse("2026-12-19T00:00:00Z");
+		for (int h = 0; h < 4; h++) {
+			Instant s = recentDay.plus(h, ChronoUnit.HOURS);
+			rows.add(new ClientSubnetRollup(
+					0L, s, s.plus(1, ChronoUnit.HOURS), 60,
+					"edge-node-01", "VALVE-A", "198.51.100.0/24",
+					1000L, 800L, 200L, 0L, 1, 1, 0, 0, 0,
+					64512L, "Example Transit Network", "DE", ClientType.DATACENTER,
+					s, 10L, 1000L, 0L, 1000L, 0L
+			));
+		}
+		subnetRollupRepository.batchUpsert(rows);
+
+		slotSnapshotRepository.upsert(new SlotSnapshot(
+				0L, "edge-node-01", "VALVE-A", 1L,
+				recentDay, recentDay.plus(15, ChronoUnit.MINUTES),
+				1000L, 200, 0, 0, true, recentDay
+		));
+		serverResourceRollupRepository.batchUpsert(List.of(new ServerResourceRollup(
+				null, recentDay, 5, "edge-node-01", 10,
+				10, 15.0, 200.0, 30.0,
+				10, 20.0, 250.0, 35.0,
+				10, 0.5, 6.0, 0.8,
+				10, 40.0, 450.0, 55.0,
+				400L, 550L, 1000L,
+				10, 5, 80L, 12, 200,
+				1L, 10L, 10_000L,
+				10, 5L, 80L, 15L, recentDay
+		)));
+		jdbcTemplate.update(
+				"INSERT INTO mitigation_rules (cidr, ip_version, prefix_length, target_scope, status, source, reason, created_at, updated_at, expires_at) "
+						+ "VALUES (?, ?, ?, 'ALL', 'ACTIVE', 'MANUAL', 'active test rule', ?, ?, ?)",
+				"203.0.113.0/24", 4, 24,
+				Timestamp.from(recentDay), Timestamp.from(recentDay), Timestamp.from(recentDay.plus(7, ChronoUnit.DAYS)));
+
+		// 1. compare_traffic_windows divides partial day by 4 populated hours (1000 req/h vs 500 req/h = 2.0x)
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"compare_traffic_windows","arguments":{"date":"2026-12-19"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.isError").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.recentTotalRequests").value(4000))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.recentPopulatedHours").value(4))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.recentEffectiveHours").value(4))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.recentIsPartialWindow").value(true))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.baselineIsPartialWindow").value(false))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.recentReqPerHour").value(1000.0))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.baselineReqPerHour").value(500.0))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.overallSurgeMultiplier").value(2.0))
+				.andExpect(jsonPath("$.result.structuredContent.rateComparison.countScope").value("GROSS_ALL_VALVES_ROLLUPS"))
+				.andExpect(jsonPath("$.result.structuredContent.partialWindowNote").exists())
+				.andExpect(jsonPath("$.result.structuredContent.summary", containsString("partial: 4/24h")));
+
+		// 2. countScope metadata present across overview, timeline, and server resources
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"date":"2026-12-19"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.windowMetrics.countScope").value("DEDUPLICATED_SLOT_SNAPSHOTS"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":203,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"date":"2026-12-19","interval":"hour"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.totals.countScope").value("GROSS_ALL_VALVES_ROLLUPS"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":204,"method":"tools/call","params":{"name":"query_server_resources","arguments":{"hours":3,"referenceTime":"2026-12-19T03:00:00Z","detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.correlation.countScope").value("DEDUPLICATED_SLOT_AND_ROLLUP_BACKFILL"))
+				.andExpect(jsonPath("$.result.structuredContent.trafficBucketGranularityNote", containsString("sub-hourly slot_snapshots")))
+				.andExpect(jsonPath("$.result.structuredContent.trafficBucketGranularityNote", containsString("60-minute buckets")));
+
+		// 3. preflight_mitigation_check omits full rule lists in summary mode, returns them in full mode
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":205,"method":"tools/call","params":{"name":"preflight_mitigation_check","arguments":{"cidrs":["198.51.100.0/24"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("summary"))
+				.andExpect(jsonPath("$.result.structuredContent.activeCidrRulesCount").value(1))
+				.andExpect(jsonPath("$.result.structuredContent.activeCidrRules").doesNotExist())
+				.andExpect(jsonPath("$.result.structuredContent.activeRulesNote").exists());
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":206,"method":"tools/call","params":{"name":"preflight_mitigation_check","arguments":{"cidrs":["198.51.100.0/24"],"detail":"full"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("full"))
+				.andExpect(jsonPath("$.result.structuredContent.activeCidrRules.length()").value(1));
+	}
 }
