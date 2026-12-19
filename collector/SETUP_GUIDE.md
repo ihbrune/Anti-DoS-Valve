@@ -410,7 +410,7 @@ The interaction between Tomcat Valves and the Collector is decoupled and asynchr
  |   |  * Carpet Attack Detection (Multi-subnet ASN flood analysis)           |   |
  |   |  * 8 Deterministic Safety Guardrails (Zero auth, returning ratio, etc)|   |
  |   |  * In-Memory / Database Rule Management (system_settings dominance)   |   |
- |   |  * Browser Notifications (HTML5 Desktop & In-App Toast Alerts)        |   |
+ |   |  * Multi-Target Webhook Notifications (/notifications, Slack & JSON)    |   |
  |   |  * Webhook & Slack Alert Notifications (Async Non-Blocking HTTP POST) |   |
  |   +-----------------------------------------------------------------------+   |
  |            |                                                                  |
