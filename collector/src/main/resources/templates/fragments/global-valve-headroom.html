@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+<body>
+<div th:fragment="globalValveHeadroomTab">
+    <section class="panel" style="margin-bottom: 20px;">
+        <div class="section-header" style="margin-bottom: 12px;">
+            <div class="section-title">
+                <span>&#x1F310;</span> Global Valve Headroom &amp; Peak Utilization
+            </div>
+            <div style="font-size: 12px; color: var(--text-muted);">
+                Computed from <code>slot_snapshots</code> (GLOBAL valves with <code>activeSampleThreshold = 0</code> only appear in Incident Explorer once a block occurs)
+            </div>
+        </div>
+
+        <div th:if="${globalValveHeadrooms == null or globalValveHeadrooms.isEmpty()}"
+            style="padding: 18px; color: var(--text-muted); font-size: 13px; text-align: center;">
+            No active <code>GLOBAL</code> counter-scope Valves are currently reported across the fleet.
+        </div>
+
+        <div th:if="${globalValveHeadrooms != null and !globalValveHeadrooms.isEmpty()}"
+            class="table-container" style="overflow-x: auto;">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Server / Valve</th>
+                        <th>Limit (Slot)</th>
+                        <th>Scope</th>
+                        <th>24h Peak / Utilization</th>
+                        <th>7d Peak / Utilization</th>
+                        <th>All-Time Peak</th>
+                        <th>Blocked Slots (24h / 7d / Total)</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr th:each="g : ${globalValveHeadrooms}">
+                        <td>
+                            <a th:href="@{/server/{id}(id=${g.serverId}, valve=${g.valveName})}"
+                                style="color: var(--color-primary); text-decoration: none; font-weight: 600;"
+                                th:text="${g.serverId} + ' / ' + ${g.valveName}">Pub03 / LETZTE-VERTEIDIGUNG</a>
+                            <div style="font-size: 10.5px; color: var(--text-muted);"
+                                th:text="${#numbers.formatInteger(g.totalSlots, 1, 'COMMA')} + ' snapshots recorded'">0 snapshots</div>
+                        </td>
+                        <td>
+                            <code th:text="${g.allowedRequestsPerSlot} + ' req / ' + ${g.slotLength} + 's'">300 req / 5s</code>
+                        </td>
+                        <td>
+                            <span class="badge"
+                                th:classappend="${g.relevantAuthScope == 'UNAUTHENTICATED_ONLY' ? 'badge-warning' : 'badge-secondary'}"
+                                style="font-size: 10px;"
+                                th:text="${g.relevantAuthScope}">UNAUTHENTICATED_ONLY</span>
+                        </td>
+                        <td>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <strong th:text="${#numbers.formatInteger(g.peak24h, 1, 'COMMA')} + ' req'">0 req</strong>
+                                <span class="badge"
+                                    th:classappend="${g.util24hPct >= 90.0 ? 'badge-danger' : (g.util24hPct >= 60.0 ? 'badge-warning' : 'badge-success')}"
+                                    style="font-size: 10px;"
+                                    th:text="${#numbers.formatDecimal(g.util24hPct, 1, 1)} + '%'">0.0%</span>
+                            </div>
+                            <div style="width: 140px; height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; margin-top: 4px; overflow: hidden;">
+                                <div th:style="'height: 100%; width: ' + (${g.util24hPct > 100.0 ? 100.0 : g.util24hPct}) + '%; background: ' + (${g.util24hPct >= 90.0 ? '#ef4444' : (g.util24hPct >= 60.0 ? '#f59e0b' : '#10b981')}) + ';'"></div>
+                            </div>
+                            <div th:if="${g.peak24hAt != null}" style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px;"
+                                th:text="${#temporals.format(g.peak24hAt, 'yyyy-MM-dd HH:mm:ss')} + ' UTC'">2026-12-19 00:00:00 UTC</div>
+                        </td>
+                        <td>
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <strong th:text="${#numbers.formatInteger(g.peak7d, 1, 'COMMA')} + ' req'">0 req</strong>
+                                <span class="badge"
+                                    th:classappend="${g.util7dPct >= 90.0 ? 'badge-danger' : (g.util7dPct >= 60.0 ? 'badge-warning' : 'badge-success')}"
+                                    style="font-size: 10px;"
+                                    th:text="${#numbers.formatDecimal(g.util7dPct, 1, 1)} + '%'">0.0%</span>
+                            </div>
+                            <div style="width: 140px; height: 5px; background: rgba(255,255,255,0.08); border-radius: 3px; margin-top: 4px; overflow: hidden;">
+                                <div th:style="'height: 100%; width: ' + (${g.util7dPct > 100.0 ? 100.0 : g.util7dPct}) + '%; background: ' + (${g.util7dPct >= 90.0 ? '#ef4444' : (g.util7dPct >= 60.0 ? '#f59e0b' : '#10b981')}) + ';'"></div>
+                            </div>
+                            <div th:if="${g.peak7dAt != null}" style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px;"
+                                th:text="${#temporals.format(g.peak7dAt, 'yyyy-MM-dd HH:mm:ss')} + ' UTC'">2026-12-18 19:29:30 UTC</div>
+                        </td>
+                        <td>
+                            <strong th:text="${#numbers.formatInteger(g.peakAllTime, 1, 'COMMA')} + ' req'">0 req</strong>
+                            <div th:if="${g.peakAllTimeAt != null}" style="font-size: 10.5px; color: var(--text-muted); margin-top: 2px;"
+                                th:text="${#temporals.format(g.peakAllTimeAt, 'yyyy-MM-dd HH:mm:ss')} + ' UTC'">2026-12-18 19:29:30 UTC</div>
+                            <div style="font-size: 10px; color: var(--text-muted);"
+                                th:text="${#numbers.formatDecimal(g.utilAllTimePct, 1, 1)} + '% of current limit'">0.0% of current limit</div>
+                        </td>
+                        <td>
+                            <span class="badge"
+                                th:classappend="${g.blockedSlotsAllTime > 0 ? 'badge-danger' : 'badge-success'}"
+                                style="font-size: 11px;"
+                                th:text="${g.blockedSlots24h} + ' / ' + ${g.blockedSlots7d} + ' / ' + ${g.blockedSlotsAllTime}">0 / 0 / 0</span>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+</body>
+</html>

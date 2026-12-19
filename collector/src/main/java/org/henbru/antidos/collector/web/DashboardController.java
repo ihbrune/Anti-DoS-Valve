@@ -550,7 +550,24 @@ public class DashboardController {
 			@RequestParam(name = "assumeAuth", defaultValue = "false") boolean diagAssumeAuth,
 			@RequestParam(name = "assumeReturning", defaultValue = "false") boolean diagAssumeReturning,
 			Model model) {
-		String activeTab = "diagnosis".equalsIgnoreCase(tab) ? "diagnosis" : "incidents";
+		List<org.henbru.antidos.collector.model.MonitoredValve> activeGlobalValves = monitoredValveRepository != null
+				? monitoredValveRepository.findAllActive().stream()
+						.filter(org.henbru.antidos.collector.model.MonitoredValve::isGlobalCounterScope)
+						.sorted(java.util.Comparator.comparing(org.henbru.antidos.collector.model.MonitoredValve::serverId)
+								.thenComparing(org.henbru.antidos.collector.model.MonitoredValve::valveName))
+						.toList()
+				: List.of();
+		boolean hasGlobalValves = !activeGlobalValves.isEmpty();
+		model.addAttribute("hasGlobalValves", hasGlobalValves);
+
+		String activeTab;
+		if ("diagnosis".equalsIgnoreCase(tab)) {
+			activeTab = "diagnosis";
+		} else if ("global".equalsIgnoreCase(tab) && hasGlobalValves) {
+			activeTab = "global";
+		} else {
+			activeTab = "incidents";
+		}
 		model.addAttribute("activeTab", activeTab);
 		if ("diagnosis".equals(activeTab)) {
 			boolean runLookup = (diagIp != null && !diagIp.isBlank())
@@ -558,10 +575,63 @@ public class DashboardController {
 					|| (diagUrl != null && !diagUrl.isBlank());
 			populateDiagnosisModel(diagIp, diagUa, diagUrl, diagTargetTime, diagToleranceMinutes,
 					diagPresetHours, diagServer, diagValve, diagAssumeAuth, diagAssumeReturning, runLookup, model);
+		} else if ("global".equals(activeTab)) {
+			populateGlobalValveHeadroomModel(activeGlobalValves, model);
 		} else {
 			populateEventsModel(servers, valves, fromStr, toStr, clientQuery, clientTypes, asn, status, limit, 0, model);
 		}
 		return "events";
+	}
+
+	public record GlobalValveHeadroomSummary(
+			String serverId,
+			String valveName,
+			int allowedRequestsPerSlot,
+			int slotLength,
+			String relevantAuthScope,
+			long totalSlots,
+			long peak24h,
+			Instant peak24hAt,
+			double util24hPct,
+			long peak7d,
+			Instant peak7dAt,
+			double util7dPct,
+			long peakAllTime,
+			Instant peakAllTimeAt,
+			double utilAllTimePct,
+			long blockedSlots24h,
+			long blockedSlots7d,
+			long blockedSlotsAllTime
+	) {}
+
+	private void populateGlobalValveHeadroomModel(
+			List<org.henbru.antidos.collector.model.MonitoredValve> globalValves,
+			Model model) {
+		Instant now = Instant.now();
+		Instant since24h = now.minus(java.time.Duration.ofHours(24));
+		Instant since7d = now.minus(java.time.Duration.ofDays(7));
+		List<GlobalValveHeadroomSummary> summaries = new ArrayList<>();
+		for (var mv : globalValves) {
+			long[] counts = slotSnapshotRepository.querySlotAndBlockedCounts(mv.serverId(), mv.valveName(), since24h, since7d);
+			long[] peak24 = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), since24h);
+			long[] peak7 = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), since7d);
+			long[] peakAll = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), null);
+			double limit = Math.max(1, mv.allowedRequestsPerSlot());
+
+			summaries.add(new GlobalValveHeadroomSummary(
+					mv.serverId(),
+					mv.valveName(),
+					mv.allowedRequestsPerSlot(),
+					mv.slotLength(),
+					mv.relevantAuthScope(),
+					counts[0],
+					peak24[0], peak24[1] > 0 ? Instant.ofEpochMilli(peak24[1]) : null, (peak24[0] * 100.0) / limit,
+					peak7[0], peak7[1] > 0 ? Instant.ofEpochMilli(peak7[1]) : null, (peak7[0] * 100.0) / limit,
+					peakAll[0], peakAll[1] > 0 ? Instant.ofEpochMilli(peakAll[1]) : null, (peakAll[0] * 100.0) / limit,
+					counts[3], counts[2], counts[1]
+			));
+		}
+		model.addAttribute("globalValveHeadrooms", summaries);
 	}
 
 	@GetMapping("/fragments/block-diagnosis")

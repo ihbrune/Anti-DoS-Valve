@@ -250,5 +250,46 @@ public class SlotSnapshotRepository {
 				"DELETE FROM slot_snapshots WHERE server_id = ? AND valve_name = ?",
 				serverId, valveName);
 	}
+
+	public long[] querySlotAndBlockedCounts(String serverId, String valveName, Instant since24h, Instant since7d) {
+		try {
+			List<long[]> rows = jdbcTemplate.query("""
+					SELECT COUNT(*) AS tot,
+					       SUM(CASE WHEN blocked_counters > 0 THEN 1 ELSE 0 END) AS blk_all,
+					       SUM(CASE WHEN start_time >= ? AND blocked_counters > 0 THEN 1 ELSE 0 END) AS blk_7d,
+					       SUM(CASE WHEN start_time >= ? AND blocked_counters > 0 THEN 1 ELSE 0 END) AS blk_24h
+					FROM slot_snapshots
+					WHERE server_id = ? AND valve_name = ?
+					""",
+					(rs, rowNum) -> new long[] {
+							rs.getLong("tot"),
+							rs.getLong("blk_all"),
+							rs.getLong("blk_7d"),
+							rs.getLong("blk_24h")
+					},
+					Timestamp.from(since7d), Timestamp.from(since24h), serverId, valveName);
+			return rows.isEmpty() ? new long[] { 0L, 0L, 0L, 0L } : rows.getFirst();
+		} catch (Exception e) {
+			return new long[] { 0L, 0L, 0L, 0L };
+		}
+	}
+
+	public long[] queryPeakSlot(String serverId, String valveName, Instant since) {
+		try {
+			String sql = since != null
+					? "SELECT total_requests, start_time FROM slot_snapshots WHERE server_id = ? AND valve_name = ? AND start_time >= ? ORDER BY total_requests DESC, start_time DESC LIMIT 1"
+					: "SELECT total_requests, start_time FROM slot_snapshots WHERE server_id = ? AND valve_name = ? ORDER BY total_requests DESC, start_time DESC LIMIT 1";
+			Object[] args = since != null
+					? new Object[] { serverId, valveName, Timestamp.from(since) }
+					: new Object[] { serverId, valveName };
+			List<long[]> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
+				Timestamp ts = rs.getTimestamp("start_time");
+				return new long[] { rs.getLong("total_requests"), ts != null ? ts.getTime() : 0L };
+			}, args);
+			return rows.isEmpty() ? new long[] { 0L, 0L } : rows.getFirst();
+		} catch (Exception e) {
+			return new long[] { 0L, 0L };
+		}
+	}
 }
 

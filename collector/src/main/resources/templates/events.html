@@ -111,7 +111,7 @@
             <!-- View Mode Tabs -->
             <div class="filter-tabs"
                 style="display: flex; gap: 8px; margin-bottom: 20px; border-bottom: 1px solid var(--border-color); padding-bottom: 12px; flex-wrap: wrap;">
-                <a href="/events" class="btn" th:classappend="${activeTab != 'diagnosis' ? 'active btn-primary' : ''}"
+                <a href="/events" class="btn" th:classappend="${activeTab == 'incidents' ? 'active btn-primary' : ''}"
                     style="font-size: 13px; padding: 7px 16px; display: inline-flex; align-items: center; gap: 8px; text-decoration: none;">
                     <span>&#x1F4CB;</span> Incident Explorer
                 </a>
@@ -121,6 +121,12 @@
                     <span>&#x1F9EA;</span> Block Diagnosis (Support Lookup)
                     <span class="badge badge-info" style="font-size: 10px;">Read-Only</span>
                 </a>
+                <a th:if="${hasGlobalValves}" href="/events?tab=global" class="btn"
+                    th:classappend="${activeTab == 'global' ? 'active btn-primary' : ''}"
+                    style="font-size: 13px; padding: 7px 16px; display: inline-flex; align-items: center; gap: 8px; text-decoration: none;"
+                    title="Peak slot utilization and headroom for GLOBAL counter-scope Valves">
+                    <span>&#x1F310;</span> Global Valve Headroom
+                </a>
             </div>
 
             <!-- Block Diagnosis Support Lookup Tab -->
@@ -128,8 +134,13 @@
                 <div th:replace="~{fragments/block-diagnosis :: diagnosisTab}"></div>
             </th:block>
 
+            <!-- Global Valve Headroom Tab (only shown when active GLOBAL valves exist) -->
+            <th:block th:if="${activeTab == 'global'}">
+                <div th:replace="~{fragments/global-valve-headroom :: globalValveHeadroomTab}"></div>
+            </th:block>
+
             <!-- Incident Explorer Tab -->
-            <th:block th:if="${activeTab != 'diagnosis'}">
+            <th:block th:if="${activeTab == 'incidents'}">
                 <!-- Filter Panel -->
                 <form id="events-filter-form" hx-get="/fragments/events-table" hx-target="#events-table-container"
                     hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, annotationChanged from:body"
