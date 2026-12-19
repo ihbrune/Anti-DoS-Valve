@@ -53,6 +53,13 @@ public class CollectorPollerService {
 	private org.henbru.antidos.collector.aggregation.RollupAggregationService rollupAggregationService;
 	private org.henbru.antidos.collector.mitigation.MitigationService mitigationService;
 	private org.henbru.antidos.collector.aggregation.ServerResourceService serverResourceService;
+	private org.henbru.antidos.collector.notification.NotificationDispatcherService notificationDispatcher;
+
+	@Autowired(required = false)
+	public void setNotificationDispatcher(
+			org.henbru.antidos.collector.notification.NotificationDispatcherService notificationDispatcher) {
+		this.notificationDispatcher = notificationDispatcher;
+	}
 
 	private final java.util.concurrent.ConcurrentMap<String, Integer> knownConfigHashes = new java.util.concurrent.ConcurrentHashMap<>();
 	private final java.util.concurrent.ConcurrentMap<String, Long> systemWindowCursors = new java.util.concurrent.ConcurrentHashMap<>();
@@ -247,6 +254,13 @@ public class CollectorPollerService {
 					sys != null ? sys.tomcatBusyThreads() : null,
 					sys != null ? sys.tomcatMaxThreads() : null
 			));
+			if (notificationDispatcher != null) {
+				try {
+					notificationDispatcher.onServerPollResult(endpoint.getName(), true, null, now);
+				} catch (Exception e) {
+					log.debug("Notification health hook failed for '{}': {}", endpoint.getName(), e.getMessage());
+				}
+			}
 			if (serverResourceService != null) {
 				try {
 					serverResourceService.recordEndpointPoll(endpoint.getName(), now, overviewDuration, sys, overview.systemWindow());
@@ -384,6 +398,14 @@ public class CollectorPollerService {
 					duration,
 					0
 			));
+
+			if (notificationDispatcher != null) {
+				try {
+					notificationDispatcher.onServerPollResult(endpoint.getName(), false, errorMsg, now);
+				} catch (Exception ne) {
+					log.debug("Notification health hook failed for '{}': {}", endpoint.getName(), ne.getMessage());
+				}
+			}
 
 			int httpStatus = extractStatusCode(e);
 			pollEventLogRepository.insert(new PollEventLog(
@@ -548,6 +570,34 @@ public class CollectorPollerService {
 					pollTime
 			);
 			slotSnapshotRepository.upsert(snapshot);
+
+			if (completed && notificationDispatcher != null
+					&& slot.totalRequests() >= properties.getSurgeMinRequests()
+					&& (effectiveBlockedCounters > 0 || effectiveMarkedCounters > 0)) {
+				try {
+					java.util.Map<String, Object> surgeDetails = new java.util.LinkedHashMap<>();
+					surgeDetails.put("serverId", endpoint.getName());
+					surgeDetails.put("valveName", valveName);
+					surgeDetails.put("slotKey", slot.slotKey());
+					surgeDetails.put("totalRequests", slot.totalRequests());
+					surgeDetails.put("blockedCounters", effectiveBlockedCounters);
+					surgeDetails.put("markedCounters", effectiveMarkedCounters);
+					String msg = "*Server:* `" + endpoint.getName() + "` • *Valve:* `" + valveName + "`\n"
+							+ "• *Total requests in slot:* `" + String.format(java.util.Locale.US, "%,d", slot.totalRequests()) + "` (threshold: `"
+							+ String.format(java.util.Locale.US, "%,d", properties.getSurgeMinRequests()) + "`)\n"
+							+ "• *Blocked counters:* `" + effectiveBlockedCounters + "` • *Marked counters:* `" + effectiveMarkedCounters + "`";
+					notificationDispatcher.dispatch(new org.henbru.antidos.collector.notification.NotificationModels.NotificationEvent(
+							org.henbru.antidos.collector.notification.NotificationEventType.TRAFFIC_SURGE,
+							"Traffic surge on " + endpoint.getName() + "/" + valveName + " (" + slot.totalRequests() + " reqs)",
+							msg,
+							endpoint.getName(),
+							endpoint.getName() + ":" + valveName,
+							surgeDetails
+					));
+				} catch (Exception ne) {
+					log.debug("Notification surge hook failed for '{}/{}': {}", endpoint.getName(), valveName, ne.getMessage());
+				}
+			}
 
 			int eventsCount = 0;
 			int blockedCount = 0;

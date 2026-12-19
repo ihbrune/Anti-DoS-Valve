@@ -1096,3 +1096,52 @@ Environment variable form: `COLLECTOR_MCP_SQL_ALLOWED_ROLES=ADMIN,OPERATOR,VIEWE
 * **Prompt injection is mitigated, not solved.** Attacker-controlled text (User-Agent, URI) can contain instructions aimed at an AI client. The server instructions tell clients to treat such values as data, but a model may still be misled in its analysis. Roles limit what a misled client can do; keep human review in the loop before any mitigation is applied.
 * **Role restriction is only as strong as token handling.** Tokens shared between several tools or people cannot be told apart in the audit trail (`MCP_AUDIT`, **Observed MCP Clients**).
 
+---
+
+## Outbound Webhook Notifications & HTTP Proxy (`HEADLESS` + `OPERATOR`)
+
+Multi-target Slack and generic JSON webhook notifications are configured in the web UI at **`/notifications`** (editable in both **`FULL`** and **`OPERATOR`** modes, read-only in **`VIEWER`**). Outbound HTTP requests are dispatched **exclusively** by instances with background processing enabled (**`FULL`** and **`HEADLESS`**).
+
+### 1. Outbound HTTP Proxy Configuration
+When running `HEADLESS` inside a restricted network zone that reaches Slack through a corporate HTTP proxy, configure `collector.notification.proxy` in `application.yaml` / `collector-config.yaml` or via environment variables:
+
+```yaml
+collector:
+  notification:
+    enabled: ${COLLECTOR_NOTIFICATION_ENABLED:false}
+    delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
+    connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
+    request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
+    proxy:
+      enabled: ${COLLECTOR_NOTIFICATION_PROXY_ENABLED:false}
+      host: ${COLLECTOR_NOTIFICATION_PROXY_HOST:}
+      port: ${COLLECTOR_NOTIFICATION_PROXY_PORT:8080}
+      username: ${COLLECTOR_NOTIFICATION_PROXY_USERNAME:}
+      password: ${COLLECTOR_NOTIFICATION_PROXY_PASSWORD:}
+      non-proxy-hosts: ${COLLECTOR_NOTIFICATION_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
+```
+
+| Property | Environment Variable | Default | Description |
+|---|---|---|---|
+| `collector.notification.delivery-log-retention-days` | `COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS` | `7` | Retention window for `notification_delivery_log` entries purged during nightly cleanup. |
+| `collector.notification.connect-timeout-seconds` | `COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS` | `5` | TCP/TLS connect timeout for outbound webhook requests. |
+| `collector.notification.request-timeout-seconds` | `COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS` | `8` | Total HTTP request timeout per webhook delivery. |
+| `collector.notification.proxy.enabled` | `COLLECTOR_NOTIFICATION_PROXY_ENABLED` | `false` | Enables the outbound HTTP proxy for webhook delivery. |
+| `collector.notification.proxy.host` | `COLLECTOR_NOTIFICATION_PROXY_HOST` | *(empty)* | Proxy hostname or IP address. |
+| `collector.notification.proxy.port` | `COLLECTOR_NOTIFICATION_PROXY_PORT` | `8080` | Proxy TCP port (`1..65535`). |
+| `collector.notification.proxy.username` | `COLLECTOR_NOTIFICATION_PROXY_USERNAME` | *(empty)* | Optional proxy Basic authentication username. |
+| `collector.notification.proxy.password` | `COLLECTOR_NOTIFICATION_PROXY_PASSWORD` | *(empty)* | Optional proxy Basic authentication password. |
+| `collector.notification.proxy.non-proxy-hosts` | `COLLECTOR_NOTIFICATION_PROXY_NON_PROXY_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames or wildcard suffixes (e.g. `*.internal.example`) that bypass the proxy. |
+
+### 2. Keeping Webhook URLs Out of the Database (`env:VAR_NAME`)
+When creating a target in `/notifications`, you may enter either a direct `https://...` URL or an environment variable reference such as `env:SLACK_OPS_WEBHOOK_URL`. The `HEADLESS`/`FULL` instance resolves the variable from its process environment at delivery time, so copied database snapshots do not expose the secret URL.
+
+> **Security Note:** All notification tables (`notification_targets`, `notification_rules`, `notification_state`, `notification_delivery_log`) are blocked in `ForensicSqlExecutor` and never exposed via `/mcp`.
+
+### 3. Shared-Database `OPERATOR` + `HEADLESS` Workflow
+1. Operators open `/notifications` on their workstation running in **`OPERATOR`** mode against the shared database (PostgreSQL or shared SQLite).
+2. They create or edit targets and rules (event types, server filters, cooldowns, digests, quiet hours, `SERVER_DOWN` hysteresis, and periodic `HEARTBEAT` status intervals).
+3. Clicking **Queue Test** inserts a `QUEUED` entry into `notification_delivery_log`.
+4. Within 15 seconds, the always-on **`HEADLESS`** instance picks up the queued test, sends it through the configured HTTP proxy to Slack, and updates the log entry with `SENT` or `FAILED` plus the HTTP status code.
+
+

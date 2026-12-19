@@ -509,6 +509,10 @@ public class CollectorProperties {
 		private boolean notifyOnAutoBlock = true;
 		private boolean notifyOnEmergencyFlush = true;
 		private boolean notifyOnCircuitBreaker = true;
+		private int deliveryLogRetentionDays = 7;
+		private int connectTimeoutSeconds = 5;
+		private int requestTimeoutSeconds = 8;
+		private ProxyConfig proxy = new ProxyConfig();
 
 		public boolean isEnabled() { return enabled; }
 		public void setEnabled(boolean enabled) { this.enabled = enabled; }
@@ -522,6 +526,39 @@ public class CollectorProperties {
 		public void setNotifyOnEmergencyFlush(boolean notifyOnEmergencyFlush) { this.notifyOnEmergencyFlush = notifyOnEmergencyFlush; }
 		public boolean isNotifyOnCircuitBreaker() { return notifyOnCircuitBreaker; }
 		public void setNotifyOnCircuitBreaker(boolean notifyOnCircuitBreaker) { this.notifyOnCircuitBreaker = notifyOnCircuitBreaker; }
+		public int getDeliveryLogRetentionDays() { return deliveryLogRetentionDays; }
+		public void setDeliveryLogRetentionDays(int deliveryLogRetentionDays) { this.deliveryLogRetentionDays = Math.max(1, deliveryLogRetentionDays); }
+		public int getConnectTimeoutSeconds() { return connectTimeoutSeconds; }
+		public void setConnectTimeoutSeconds(int connectTimeoutSeconds) { this.connectTimeoutSeconds = Math.max(1, connectTimeoutSeconds); }
+		public int getRequestTimeoutSeconds() { return requestTimeoutSeconds; }
+		public void setRequestTimeoutSeconds(int requestTimeoutSeconds) { this.requestTimeoutSeconds = Math.max(1, requestTimeoutSeconds); }
+		public ProxyConfig getProxy() { return proxy; }
+		public void setProxy(ProxyConfig proxy) { this.proxy = proxy != null ? proxy : new ProxyConfig(); }
+	}
+
+	/**
+	 * Optional outbound HTTP proxy configuration for webhook delivery (e.g. HEADLESS deployments behind a corporate proxy).
+	 */
+	public static class ProxyConfig {
+		private boolean enabled = false;
+		private String host;
+		private int port = 8080;
+		private String username;
+		private String password;
+		private String nonProxyHosts = "localhost,127.0.0.1";
+
+		public boolean isEnabled() { return enabled; }
+		public void setEnabled(boolean enabled) { this.enabled = enabled; }
+		public String getHost() { return host; }
+		public void setHost(String host) { this.host = host; }
+		public int getPort() { return port; }
+		public void setPort(int port) { this.port = Math.max(1, Math.min(65535, port)); }
+		public String getUsername() { return username; }
+		public void setUsername(String username) { this.username = username; }
+		public String getPassword() { return password; }
+		public void setPassword(String password) { this.password = password; }
+		public String getNonProxyHosts() { return nonProxyHosts; }
+		public void setNonProxyHosts(String nonProxyHosts) { this.nonProxyHosts = nonProxyHosts; }
 	}
 
 	/**

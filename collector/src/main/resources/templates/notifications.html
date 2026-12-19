@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html xmlns:th="http://www.thymeleaf.org">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Webhook Notifications - Anti-DoS Collector</title>
+    <link rel="stylesheet" th:href="@{/css/collector.css}">
+    <script th:src="@{/js/theme.js}"></script>
+    <script th:src="@{/js/collector-notifications.js}" defer></script>
+    <script th:src="@{/js/htmx.min.js}" defer></script>
+    <style>
+        .notif-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+            gap: 16px;
+        }
+        .event-checks {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 8px;
+            margin-top: 6px;
+        }
+        .event-check-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 8px 10px;
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-sm, 6px);
+            background: var(--bg-body);
+            font-size: 0.85rem;
+        }
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+        }
+        .field-label {
+            display: block;
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--text-secondary);
+            margin-bottom: 4px;
+        }
+        .field-input {
+            width: 100%;
+            padding: 8px 10px;
+            border: 1px solid var(--border-color);
+            border-radius: var(--radius-sm, 6px);
+            background: var(--bg-body);
+            color: var(--text-primary);
+            box-sizing: border-box;
+        }
+        .status-pill {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.03em;
+            border: 1px solid var(--border-color);
+        }
+        .status-SENT { background: rgba(22, 163, 74, 0.15); color: #16a34a; border-color: rgba(22, 163, 74, 0.4); }
+        .status-FAILED { background: rgba(220, 38, 38, 0.15); color: #dc2626; border-color: rgba(220, 38, 38, 0.4); }
+        .status-QUEUED { background: rgba(59, 130, 246, 0.15); color: #3b82f6; border-color: rgba(59, 130, 246, 0.4); }
+        .status-SUPPRESSED { background: rgba(245, 158, 11, 0.15); color: #d97706; border-color: rgba(245, 158, 11, 0.4); }
+    </style>
+</head>
+
+<body>
+    <div class="app-container">
+        <header class="navbar">
+            <a href="/" class="brand">
+                <div class="brand-icon">&#x1F6E1;</div>
+                <div>
+                    <div class="brand-title">Anti-DoS Fleet Manager</div>
+                    <div class="brand-subtitle">Webhook Notifications &amp; Alert Rules</div>
+                </div>
+            </a>
+            <div class="nav-actions">
+                <div class="nav-links">
+                    <a href="/" class="btn"><span>&#x1F3E0;</span> Overview</a>
+                    <a href="/mitigation" class="btn"><span>&#x1F6E1;&#xFE0F;</span> Mitigation</a>
+                    <a href="/reports" class="btn"><span>&#x1F4D1;</span> Reports</a>
+                    <a href="/notifications" class="btn active"><span>&#x1F514;</span> Notifications</a>
+                    <a href="/system" class="btn"><span>&#x2699;</span> System</a>
+                </div>
+                <div class="nav-divider"></div>
+                <div class="nav-utilities">
+                    <button type="button" class="nav-util-btn btn-theme-toggle" onclick="toggleTheme()"
+                        title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
+                        <span>&#x1F313;</span>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <div th:replace="~{fragments/viewer-banner :: viewerBanner}"></div>
+
+        <main style="display:flex; flex-direction:column; gap:20px; padding:16px 0;">
+
+            <!-- Mode & Proxy Status Banner -->
+            <section class="card" style="padding:14px 18px;">
+                <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+                    <div>
+                        <strong>Collector Mode:</strong>
+                        <span class="status-pill" th:text="${collectorMode}">FULL</span>
+                        <span style="margin-left:10px; color:var(--text-secondary); font-size:0.88rem;" th:if="${deliveryAllowed}">
+                            This instance actively evaluates rules and dispatches outbound webhooks.
+                        </span>
+                        <span style="margin-left:10px; color:var(--text-secondary); font-size:0.88rem;" th:if="${!deliveryAllowed and canEdit}">
+                            Configuration changes are saved to the shared database. Test requests are queued for execution by the active HEADLESS/FULL collector.
+                        </span>
+                        <span style="margin-left:10px; color:var(--text-secondary); font-size:0.88rem;" th:if="${!canEdit}">
+                            Read-only mode: webhook configuration and test requests are disabled.
+                        </span>
+                    </div>
+                    <div style="font-size:0.85rem; color:var(--text-secondary);">
+                        <strong>Outbound Proxy:</strong>
+                        <span th:if="${proxyActive}" th:text="${proxyConfig.host + ':' + proxyConfig.port}">proxy:8080</span>
+                        <span th:unless="${proxyActive}">Direct connection (disabled)</span>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Flash Messages -->
+            <div th:if="${successMsg}" class="card" style="padding:12px 16px; border-color:#16a34a; color:#16a34a;">
+                <span th:text="${successMsg}">Saved.</span>
+            </div>
+            <div th:if="${errorMsg}" class="card" style="padding:12px 16px; border-color:#dc2626; color:#dc2626;">
+                <span th:text="${errorMsg}">Error.</span>
+            </div>
+
+            <!-- Webhook Targets -->
+            <section class="card" style="padding:18px;">
+                <h2 style="margin-top:0;">Webhook Targets</h2>
+                <p style="margin-top:0; font-size:0.88rem; color:var(--text-secondary);">
+                    Configure any number of Slack or generic JSON webhook endpoints. You can also reference an environment variable using <code>env:VAR_NAME</code> to keep secrets out of the database.
+                </p>
+
+                <div th:if="${#lists.isEmpty(targets)}" style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:16px;">
+                    No webhook targets configured yet.
+                </div>
+
+                <div th:unless="${#lists.isEmpty(targets)}" class="table-responsive" style="margin-bottom:18px;">
+                    <table class="table" style="width:100%;">
+                        <thead>
+                            <tr>
+                                <th>Name</th>
+                                <th>URL / Env Ref</th>
+                                <th>Format</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="t : ${targets}">
+                                <td>
+                                    <strong th:text="${t.name}">Slack Ops</strong>
+                                    <div th:if="${t.description}" style="font-size:0.78rem; color:var(--text-secondary);" th:text="${t.description}"></div>
+                                </td>
+                                <td><code th:text="${t.maskedUrl()}">https://hooks.slack.com/...</code></td>
+                                <td th:text="${t.format}">SLACK</td>
+                                <td>
+                                    <span class="status-pill" th:classappend="${t.enabled} ? 'status-SENT' : 'status-SUPPRESSED'"
+                                        th:text="${t.enabled} ? 'ENABLED' : 'DISABLED'">ENABLED</span>
+                                </td>
+                                <td style="white-space:nowrap;">
+                                    <form th:if="${canEdit}" th:action="@{/notifications/targets/{id}/test(id=${t.id})}" method="post" style="display:inline;">
+                                        <button type="submit" class="btn btn-sm"
+                                            th:text="${deliveryAllowed} ? 'Send Test' : 'Queue Test'">Send Test</button>
+                                    </form>
+                                    <form th:if="${canEdit}" th:action="@{/notifications/targets/{id}/delete(id=${t.id})}" method="post"
+                                        style="display:inline;" onsubmit="return confirm('Delete this webhook target and all its rules?');">
+                                        <button type="submit" class="btn btn-sm">Delete</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <form th:if="${canEdit}" th:action="@{/notifications/targets}" method="post" style="border-top:1px solid var(--border-color); padding-top:14px;">
+                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;">Add Webhook Target</h3>
+                    <div class="form-grid">
+                        <div>
+                            <label class="field-label">Name</label>
+                            <input class="field-input" type="text" name="name" placeholder="Slack #security-ops" required>
+                        </div>
+                        <div>
+                            <label class="field-label">Webhook URL or env:VAR_NAME</label>
+                            <input class="field-input" type="text" name="webhookUrl" placeholder="https://hooks.slack.com/services/... or env:SLACK_WEBHOOK_URL" required>
+                        </div>
+                        <div>
+                            <label class="field-label">Format</label>
+                            <select class="field-input" name="format">
+                                <option value="SLACK">Slack Incoming Webhook</option>
+                                <option value="GENERIC_JSON">Generic JSON</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field-label">Description (optional)</label>
+                            <input class="field-input" type="text" name="description" placeholder="Production alerts channel">
+                        </div>
+                    </div>
+                    <div style="margin-top:12px; display:flex; align-items:center; gap:14px;">
+                        <label style="font-size:0.86rem; display:flex; align-items:center; gap:6px;">
+                            <input type="checkbox" name="enabled" value="true" checked> Enabled
+                        </label>
+                        <button type="submit" class="btn btn-primary">Save Target</button>
+                    </div>
+                </form>
+            </section>
+
+            <!-- Notification Rules -->
+            <section class="card" style="padding:18px;">
+                <h2 style="margin-top:0;">Notification Rules</h2>
+                <p style="margin-top:0; font-size:0.88rem; color:var(--text-secondary);">
+                    Control which events trigger notifications, which servers are included, delivery cadence (immediate with cooldown vs. digest), failure hysteresis, quiet hours, and periodic heartbeat status summaries.
+                </p>
+
+                <div th:if="${#lists.isEmpty(rules)}" style="color:var(--text-secondary); font-size:0.9rem; margin-bottom:16px;">
+                    No notification rules configured yet.
+                </div>
+
+                <div th:unless="${#lists.isEmpty(rules)}" class="table-responsive" style="margin-bottom:18px;">
+                    <table class="table" style="width:100%;">
+                        <thead>
+                            <tr>
+                                <th>Rule</th>
+                                <th>Target</th>
+                                <th>Events</th>
+                                <th>Servers</th>
+                                <th>Cadence</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="r : ${rules}">
+                                <td><strong th:text="${r.name}">Critical Outages</strong></td>
+                                <td th:text="${targetNames[r.targetId]} ?: ('#' + r.targetId)">Slack Ops</td>
+                                <td style="font-size:0.8rem;" th:text="${r.eventTypesCsv()}">SERVER_DOWN,SERVER_RECOVERED</td>
+                                <td style="font-size:0.8rem;">
+                                    <span th:text="${r.serverFilterMode}">ALL</span>
+                                    <span th:if="${!#strings.isEmpty(r.serversCsv())}" th:text="${': ' + r.serversCsv()}"></span>
+                                </td>
+                                <td style="font-size:0.8rem;">
+                                    <div th:text="${r.deliveryMode + (r.deliveryMode.name() == 'DIGEST' ? ' (' + r.digestIntervalMinutes + 'm)' : ' (cooldown ' + r.cooldownMinutes + 'm)')}"></div>
+                                    <div th:if="${r.heartbeatIntervalMinutes > 0}" style="color:var(--text-secondary);"
+                                        th:text="${'Heartbeat: every ' + r.heartbeatIntervalMinutes + 'm'}"></div>
+                                    <div th:if="${r.quietHoursStart != null and r.quietHoursEnd != null}" style="color:var(--text-secondary);"
+                                        th:text="${'Quiet: ' + r.quietHoursStart + '-' + r.quietHoursEnd}"></div>
+                                </td>
+                                <td>
+                                    <span class="status-pill status-SUPPRESSED" th:if="${!r.enabled}">PAUSED</span>
+                                    <span class="status-pill status-SUPPRESSED" th:if="${r.enabled and r.isMuted(now)}">MUTED</span>
+                                    <span class="status-pill status-SENT" th:if="${r.enabled and !r.isMuted(now)}">ACTIVE</span>
+                                </td>
+                                <td style="white-space:nowrap;">
+                                    <form th:if="${canEdit}" th:action="@{/notifications/rules/{id}/toggle(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="enabled" th:value="${!r.enabled}">
+                                        <button type="submit" class="btn btn-sm" th:text="${r.enabled} ? 'Pause' : 'Enable'">Pause</button>
+                                    </form>
+                                    <form th:if="${canEdit and !r.isMuted(now)}" th:action="@{/notifications/rules/{id}/mute(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="minutes" value="120">
+                                        <button type="submit" class="btn btn-sm">Mute 2h</button>
+                                    </form>
+                                    <form th:if="${canEdit and r.isMuted(now)}" th:action="@{/notifications/rules/{id}/mute(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="minutes" value="0">
+                                        <button type="submit" class="btn btn-sm">Unmute</button>
+                                    </form>
+                                    <form th:if="${canEdit}" th:action="@{/notifications/rules/{id}/delete(id=${r.id})}" method="post"
+                                        style="display:inline;" onsubmit="return confirm('Delete this notification rule?');">
+                                        <button type="submit" class="btn btn-sm">Delete</button>
+                                    </form>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <form th:if="${canEdit and !#lists.isEmpty(targets)}" th:action="@{/notifications/rules}" method="post"
+                    style="border-top:1px solid var(--border-color); padding-top:14px;">
+                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;">Add Notification Rule</h3>
+                    <div class="form-grid">
+                        <div>
+                            <label class="field-label">Rule Name</label>
+                            <input class="field-input" type="text" name="name" placeholder="Production Server Health" required>
+                        </div>
+                        <div>
+                            <label class="field-label">Target</label>
+                            <select class="field-input" name="targetId" required>
+                                <option th:each="t : ${targets}" th:value="${t.id}" th:text="${t.name + ' (' + t.format + ')'}"></option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field-label">Server Filter Mode</label>
+                            <select class="field-input" name="serverFilterMode">
+                                <option value="ALL">All Servers</option>
+                                <option value="INCLUDE">Only Listed Servers</option>
+                                <option value="EXCLUDE">Exclude Listed Servers</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field-label">Servers (comma-separated)</label>
+                            <input class="field-input" type="text" name="servers"
+                                th:placeholder="${#lists.isEmpty(knownServers) ? 'server-a,server-b' : #strings.listJoin(knownServers, ',')}">
+                        </div>
+                        <div>
+                            <label class="field-label">Delivery Mode</label>
+                            <select class="field-input" name="deliveryMode">
+                                <option value="IMMEDIATE">Immediate (with cooldown)</option>
+                                <option value="DIGEST">Digest (batched summary)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="field-label">Cooldown (minutes)</label>
+                            <input class="field-input" type="number" name="cooldownMinutes" value="15" min="0">
+                        </div>
+                        <div>
+                            <label class="field-label">Digest Interval (minutes)</label>
+                            <input class="field-input" type="number" name="digestIntervalMinutes" value="60" min="1">
+                        </div>
+                        <div>
+                            <label class="field-label">Heartbeat Interval (min, 0 = off)</label>
+                            <input class="field-input" type="number" name="heartbeatIntervalMinutes" value="0" min="0">
+                        </div>
+                        <div>
+                            <label class="field-label">Down Failure Threshold (polls)</label>
+                            <input class="field-input" type="number" name="downFailureThreshold" value="3" min="1">
+                        </div>
+                        <div>
+                            <label class="field-label">Down Re-Alert (min, 0 = once)</label>
+                            <input class="field-input" type="number" name="downRealertMinutes" value="60" min="0">
+                        </div>
+                        <div>
+                            <label class="field-label">Quiet Hours Start (HH:mm)</label>
+                            <input class="field-input" type="text" name="quietHoursStart" placeholder="22:00">
+                        </div>
+                        <div>
+                            <label class="field-label">Quiet Hours End (HH:mm)</label>
+                            <input class="field-input" type="text" name="quietHoursEnd" placeholder="07:00">
+                        </div>
+                    </div>
+
+                    <div style="margin-top:12px;">
+                        <label class="field-label">Event Types</label>
+                        <div class="event-checks">
+                            <label th:each="et : ${eventTypes}" class="event-check-item">
+                                <input type="checkbox" name="eventTypes" th:value="${et.name()}">
+                                <span>
+                                    <strong th:text="${et.displayName}">Event</strong><br>
+                                    <span style="color:var(--text-secondary); font-size:0.76rem;" th:text="${et.description}">Description</span>
+                                </span>
+                            </label>
+                        </div>
+                    </div>
+
+                    <div style="margin-top:12px; display:flex; align-items:center; gap:14px;">
+                        <label style="font-size:0.86rem; display:flex; align-items:center; gap:6px;">
+                            <input type="checkbox" name="enabled" value="true" checked> Enabled
+                        </label>
+                        <button type="submit" class="btn btn-primary">Save Rule</button>
+                    </div>
+                </form>
+            </section>
+
+            <!-- Recent Delivery & Test Log -->
+            <section class="card" style="padding:18px;">
+                <h2 style="margin-top:0;">Recent Delivery &amp; Test Log</h2>
+                <div th:if="${#lists.isEmpty(deliveryLogs)}" style="color:var(--text-secondary); font-size:0.9rem;">
+                    No deliveries recorded yet.
+                </div>
+                <div th:unless="${#lists.isEmpty(deliveryLogs)}" class="table-responsive">
+                    <table class="table" style="width:100%; font-size:0.84rem;">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Event</th>
+                                <th>Status</th>
+                                <th>HTTP</th>
+                                <th>Target</th>
+                                <th>Summary</th>
+                                <th>Details / Error</th>
+                                <th>Actor</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="logEntry : ${deliveryLogs}">
+                                <td style="white-space:nowrap;" th:text="${logEntry.createdAt}">2026-12-19</td>
+                                <td><code th:text="${logEntry.eventType}">TEST</code></td>
+                                <td><span class="status-pill" th:classappend="${'status-' + logEntry.status}" th:text="${logEntry.status}">SENT</span></td>
+                                <td th:text="${logEntry.httpStatus ?: '-'}">200</td>
+                                <td th:text="${logEntry.targetLabel}">Slack Ops</td>
+                                <td th:text="${logEntry.summary}">Summary</td>
+                                <td style="color:var(--text-secondary);" th:text="${logEntry.errorMessage ?: '-'}">-</td>
+                                <td th:text="${logEntry.requestedBy ?: 'SYSTEM'}">SYSTEM</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </main>
+    </div>
+</body>
+
+</html>

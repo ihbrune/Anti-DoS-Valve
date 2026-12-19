@@ -1097,11 +1097,27 @@ flowchart TD
   * Subnets D & E are recognized as new candidates $\rightarrow$ blocked under a new batch (`AUTO-ASN-12345-...`) with fresh 60m TTL.
 
 ### 7. Webhook & Slack Alerting
-Operators can connect the active mitigation control plane to collaboration channels (Slack, Microsoft Teams, Discord, Mattermost) or generic SIEM pipelines:
-* **Configuration:** Expand the configuration drawer in `/mitigation` to set the **Webhook Target URL**, enable/disable alerting, and choose whether to receive notifications for Simulation (Dry-Run) discoveries and Emergency Flushes.
-* **Instant Delivery Testing:** Click **Send Test Notification** to trigger an immediate live probe. The dashboard reports instantaneous delivery status (HTTP 200 or connection errors).
-* **Alert Format:** Dispatches rich Markdown messages formatted for chat feeds (`text`) along with structured JSON fields (`event`, `asn`, `subnets`, `batchId`, `reason`) for automated security pipelines.
-* **Zero Overhead:** Webhook requests are dispatched asynchronously using Java 21 non-blocking I/O with a strict 6-second timeout, ensuring zero latency impact on request processing and fleet polling.
+Operators can connect the Collector to any number of collaboration channels (Slack Incoming Webhooks or generic JSON receivers) via the dedicated **`/notifications`** page, without alert fatigue:
+
+* **Two-Level Model (Targets & Rules):**
+  * **Webhook Targets:** Define unlimited named destinations (`SLACK` formatted with attachments/`mrkdwn` and mention-injection protection, or `GENERIC_JSON`). To keep secrets out of the database, reference an environment variable using `env:VAR_NAME` (for example `env:SLACK_OPS_WEBHOOK_URL`).
+  * **Notification Rules:** Attach one or more rules to each target to control **which events**, **which servers**, and **how often** notifications are dispatched.
+* **Supported Event Types:**
+  * *Mitigation:* `AUTO_BLOCK`, `AUTO_DRY_RUN`, `CIRCUIT_BREAKER`, `EMERGENCY_FLUSH`.
+  * *Health (with Hysteresis):* `SERVER_DOWN` (only fires after `downFailureThreshold` consecutive failed polls, with optional `downRealertMinutes` reminders) and paired `SERVER_RECOVERED` (fires only if `SERVER_DOWN` was previously triggered).
+  * *Traffic:* `TRAFFIC_SURGE` (triggered when a finalized slot reaches `collector.surge-min-requests` with blocked or marked counters).
+  * *Reports:* `DAILY_REPORT_READY` (compact daily summary with date, status, request/block totals, peak RPS, server count, and incident count).
+  * *Status:* `HEARTBEAT` (periodic quick-status summary of selected servers showing `UP`/`DOWN` counts and last errors, controlled via `heartbeatIntervalMinutes`).
+* **Anti-Fatigue Controls:**
+  * **Server Filtering:** Scope any rule to `ALL`, `INCLUDE`, or `EXCLUDE` specific server IDs (e.g., exclude staging nodes from critical Slack channels).
+  * **Delivery Modes:** Choose `IMMEDIATE` (with per-rule, per-event, per-scope **cooldown** in minutes) or `DIGEST` (buffers matching events persistently in the database and sends one combined summary every `digestIntervalMinutes`).
+  * **Quiet Hours:** Suppress non-critical events during a daily local-time window (supports overnight ranges such as `22:00`–`07:00`). `SERVER_DOWN`, `EMERGENCY_FLUSH`, `CIRCUIT_BREAKER`, and `TEST` automatically bypass quiet hours.
+  * **Pause & Mute:** Pause any rule indefinitely or mute it for 2 hours during planned maintenance windows.
+* **Operational Mode Behavior (`OPERATOR` vs. `HEADLESS` / `FULL` vs. `VIEWER`):**
+  * **Configuration:** Editable in **`FULL`** and **`OPERATOR`** modes; strictly read-only in **`VIEWER`** mode.
+  * **Dispatching:** Outbound webhook requests are executed **only** by instances running background processing (**`FULL`** and **`HEADLESS`**), honoring the configured outbound HTTP proxy.
+  * **End-to-End Testing:** In **`FULL`** mode, **Send Test** dispatches immediately. In **`OPERATOR`** mode, **Queue Test** stores a `QUEUED` test request in the shared database so that the active **`HEADLESS`** (or `FULL`) instance picks it up and executes it through the real production proxy path. Check the **Recent Delivery & Test Log** table (`QUEUED`, `SENT`, `SUPPRESSED`, `FAILED`) for HTTP status codes and diagnostics.
+* **Legacy Single-Webhook Fallback:** The original webhook drawer in `/mitigation` remains supported for backward compatibility, while new rules should be managed in `/notifications`.
 
 ---
 

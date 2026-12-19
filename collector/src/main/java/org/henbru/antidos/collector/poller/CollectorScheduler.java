@@ -34,6 +34,13 @@ public class CollectorScheduler {
 	private final org.henbru.antidos.collector.storage.SubnetProfileRepository subnetProfileRepository;
 	private final org.henbru.antidos.collector.aggregation.RollupAggregationService rollupAggregationService;
 	private org.henbru.antidos.collector.storage.ServerResourceRollupRepository serverResourceRollupRepository;
+	private org.henbru.antidos.collector.notification.NotificationDispatcherService notificationDispatcher;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setNotificationDispatcher(
+			org.henbru.antidos.collector.notification.NotificationDispatcherService notificationDispatcher) {
+		this.notificationDispatcher = notificationDispatcher;
+	}
 
 	@org.springframework.beans.factory.annotation.Autowired(required = false)
 	public void setServerResourceRollupRepository(
@@ -291,6 +298,18 @@ public class CollectorScheduler {
 			}
 		}
 
+		// Clean up old notification delivery logs
+		if (notificationDispatcher != null) {
+			try {
+				int purgedLogs = notificationDispatcher.purgeOldDeliveryLogs();
+				if (purgedLogs > 0) {
+					log.info("Purged {} old webhook notification delivery log entries", purgedLogs);
+				}
+			} catch (Exception e) {
+				log.warn("Notification delivery log cleanup failed: {}", e.getMessage());
+			}
+		}
+
 		long durationMs = System.currentTimeMillis() - start;
 		RetentionCleanupResult result = new RetentionCleanupResult(
 				Instant.now(), deletedSlots, totalDeletedEvents, deletedActiveEvents, deletedLogs,
@@ -316,7 +335,32 @@ public class CollectorScheduler {
 		}
 		if (properties.isReportEnabled() && dailyReportService != null) {
 			try {
-				dailyReportService.generateReportForYesterday();
+				org.henbru.antidos.collector.model.DailyReport report = dailyReportService.generateReportForYesterday();
+				if (notificationDispatcher != null && report != null) {
+					String summary = "*Date:* `" + report.reportDate() + "` • *Status:* `" + report.status() + "`\n"
+							+ "• *Total requests:* `" + String.format(java.util.Locale.US, "%,d", report.totalRequests()) + "`\n"
+							+ "• *Blocked:* `" + String.format(java.util.Locale.US, "%,d", report.totalBlocked())
+							+ "` • *Marked:* `" + String.format(java.util.Locale.US, "%,d", report.totalMarked()) + "`\n"
+							+ "• *Peak RPS:* `" + String.format(java.util.Locale.US, "%.1f", report.peakRequestsPerSec())
+							+ "` • *Servers:* `" + report.serverCount() + "` • *Incidents:* `" + report.incidentCount() + "`";
+					java.util.Map<String, Object> details = new java.util.LinkedHashMap<>();
+					details.put("reportDate", report.reportDate());
+					details.put("status", report.status());
+					details.put("totalRequests", report.totalRequests());
+					details.put("totalBlocked", report.totalBlocked());
+					details.put("totalMarked", report.totalMarked());
+					details.put("peakRequestsPerSec", report.peakRequestsPerSec());
+					details.put("serverCount", report.serverCount());
+					details.put("incidentCount", report.incidentCount());
+					notificationDispatcher.dispatch(new org.henbru.antidos.collector.notification.NotificationModels.NotificationEvent(
+							org.henbru.antidos.collector.notification.NotificationEventType.DAILY_REPORT_READY,
+							"Daily report ready: " + report.reportDate() + " (" + report.status() + ")",
+							summary,
+							report.peakServerId(),
+							"daily-report:" + report.reportDate(),
+							details
+					));
+				}
 			} catch (Exception e) {
 				log.error("Unexpected error in scheduled daily report generation: {}", e.getMessage(), e);
 			}

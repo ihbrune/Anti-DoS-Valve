@@ -48,6 +48,12 @@ public class AlertNotificationService {
 	private final SystemSettingsRepository systemSettings;
 	private final ObjectMapper objectMapper;
 	private final HttpClient httpClient;
+	private NotificationDispatcherService dispatcherService;
+
+	@Autowired(required = false)
+	public void setDispatcherService(NotificationDispatcherService dispatcherService) {
+		this.dispatcherService = dispatcherService;
+	}
 
 	public record EffectiveNotificationSettings(
 			boolean enabled,
@@ -136,11 +142,6 @@ public class AlertNotificationService {
 	}
 
 	public void sendAutoBlockAlert(long asn, String asOrg, List<String> subnets, String batchId, int ttlMinutes, String reason) {
-		EffectiveNotificationSettings cfg = getEffectiveSettings();
-		if (!cfg.enabled() || !cfg.notifyOnAutoBlock()) {
-			return;
-		}
-
 		String safeOrg = (asOrg != null && !asOrg.isBlank()) ? asOrg.trim() : "Unknown Organization";
 		int count = subnets != null ? subnets.size() : 0;
 		String sampleSubnets = (subnets != null && !subnets.isEmpty())
@@ -167,15 +168,25 @@ public class AlertNotificationService {
 		details.put("ttlMinutes", ttlMinutes);
 		details.put("reason", reason);
 
+		if (dispatcherService != null) {
+			dispatcherService.dispatch(new NotificationModels.NotificationEvent(
+					NotificationEventType.AUTO_BLOCK,
+					"Auto-blocked " + count + " subnet(s) — ASN " + asn + " (" + safeOrg + ")",
+					text,
+					null,
+					"asn:" + asn,
+					details
+			));
+		}
+
+		EffectiveNotificationSettings cfg = getEffectiveSettings();
+		if (!cfg.enabled() || !cfg.notifyOnAutoBlock()) {
+			return;
+		}
 		sendAsync("AUTO_BLOCK", "Autonomous Mitigation Enforced", text, details);
 	}
 
 	public void sendDryRunAlert(long asn, String asOrg, List<String> subnets, String batchId, int ttlMinutes, String reason) {
-		EffectiveNotificationSettings cfg = getEffectiveSettings();
-		if (!cfg.enabled() || !cfg.notifyOnDryRun()) {
-			return;
-		}
-
 		String safeOrg = (asOrg != null && !asOrg.isBlank()) ? asOrg.trim() : "Unknown Organization";
 		int count = subnets != null ? subnets.size() : 0;
 		String sampleSubnets = (subnets != null && !subnets.isEmpty())
@@ -201,15 +212,25 @@ public class AlertNotificationService {
 		details.put("ttlMinutes", ttlMinutes);
 		details.put("reason", reason);
 
+		if (dispatcherService != null) {
+			dispatcherService.dispatch(new NotificationModels.NotificationEvent(
+					NotificationEventType.AUTO_DRY_RUN,
+					"Dry-run would block " + count + " subnet(s) — ASN " + asn + " (" + safeOrg + ")",
+					text,
+					null,
+					"asn:" + asn,
+					details
+			));
+		}
+
+		EffectiveNotificationSettings cfg = getEffectiveSettings();
+		if (!cfg.enabled() || !cfg.notifyOnDryRun()) {
+			return;
+		}
 		sendAsync("AUTO_DRY_RUN", "Dry-Run Simulation Triggered", text, details);
 	}
 
 	public void sendCircuitBreakerAlert(long currentAutoCount, int maxActiveRules, long asn, int subnetsCount) {
-		EffectiveNotificationSettings cfg = getEffectiveSettings();
-		if (!cfg.enabled() || !cfg.notifyOnCircuitBreaker()) {
-			return;
-		}
-
 		String text = """
 				⚠️ *[Anti-DoS Circuit Breaker]* Autonomous mitigation limit reached (*%d* / *%d* active rules)
 				• *Action:* Skipped auto-blocking *ASN %d* (%d candidate subnets)
@@ -222,28 +243,55 @@ public class AlertNotificationService {
 		details.put("skippedAsn", asn);
 		details.put("skippedSubnetsCount", subnetsCount);
 
+		if (dispatcherService != null) {
+			dispatcherService.dispatch(new NotificationModels.NotificationEvent(
+					NotificationEventType.CIRCUIT_BREAKER,
+					"Circuit breaker reached (" + currentAutoCount + "/" + maxActiveRules + " rules)",
+					text,
+					null,
+					"circuit-breaker",
+					details
+			));
+		}
+
+		EffectiveNotificationSettings cfg = getEffectiveSettings();
+		if (!cfg.enabled() || !cfg.notifyOnCircuitBreaker()) {
+			return;
+		}
 		sendAsync("CIRCUIT_BREAKER", "Circuit Breaker Limit Reached", text, details);
 	}
 
 	public void sendEmergencyFlushAlert(int revokedCount, String reason, String actor) {
-		EffectiveNotificationSettings cfg = getEffectiveSettings();
-		if (!cfg.enabled() || !cfg.notifyOnEmergencyFlush()) {
-			return;
-		}
-
+		String safeActor = actor != null ? actor : "ADMIN";
+		String safeReason = reason != null ? reason : "Emergency operator override";
 		String text = """
 				🚨 *[Anti-DoS Emergency Flush]* Fleet-wide panic flush executed
 				• *Revoked Rules:* *%d* active dynamic CIDR blocks cleared
 				• *Operator:* `%s`
 				• *Reason:* %s
 				• *Status:* All dynamic blocks immediately removed from all Tomcat Valves across the fleet.
-				""".formatted(revokedCount, actor != null ? actor : "ADMIN", reason != null ? reason : "Emergency operator override");
+				""".formatted(revokedCount, safeActor, safeReason);
 
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("revokedCount", revokedCount);
-		details.put("actor", actor);
-		details.put("reason", reason);
+		details.put("actor", safeActor);
+		details.put("reason", safeReason);
 
+		if (dispatcherService != null) {
+			dispatcherService.dispatch(new NotificationModels.NotificationEvent(
+					NotificationEventType.EMERGENCY_FLUSH,
+					"Fleet emergency flush executed (" + revokedCount + " rule(s) cleared)",
+					text,
+					null,
+					"emergency-flush",
+					details
+			));
+		}
+
+		EffectiveNotificationSettings cfg = getEffectiveSettings();
+		if (!cfg.enabled() || !cfg.notifyOnEmergencyFlush()) {
+			return;
+		}
 		sendAsync("EMERGENCY_FLUSH", "Fleet Emergency Flush Executed", text, details);
 	}
 
