@@ -1,6 +1,8 @@
 # Release Notes – Version 2.3.0
 
-Version 2.3.0 builds directly on real-world operational experience under **sustained, high-volume distributed attack loads**. It significantly strengthens the Collector's autonomous mitigation engine, introduces a **multi-target webhook notification & alerting subsystem**, adds a first-class **SQLite-to-PostgreSQL migration CLI**, eliminates double-counting across cascaded Valve pipelines with **pipeline-aware traffic accounting**, and brings deeper visibility into **global counter-scope headroom**, **version-agnostic User-Agent overrides**, and **enhanced MCP forensic tooling**.
+Version 2.3.0 builds directly on real-world operational experience defending against a **highly distributed, multi-wave application-layer attack**. During the peak hour, traffic surged from a baseline of fewer than **2,000 requests/hour** to roughly **50,000 requests/hour**, spread across nearly **5,000 distinct network ranges**. A single wave originated from **500+ subnets across ~130 network operators worldwide**, peaking at **90+ requests/second**, with browser-like requests crafted so that individual sources stayed below standard per-client thresholds. After tuning thresholds and mitigation rules, a follow-up wave of **44,000+ requests within 15 minutes** was largely rejected immediately with normal millisecond response times and minimal server load.
+
+Drawing from those high-load lessons, this release significantly strengthens the Collector's autonomous mitigation engine, introduces a **multi-target webhook notification & alerting subsystem**, adds a first-class **SQLite-to-PostgreSQL migration CLI**, eliminates double-counting across cascaded Valve pipelines with **pipeline-aware traffic accounting**, and brings deeper visibility into **global counter-scope headroom**, **version-agnostic User-Agent overrides**, and **enhanced MCP forensic tooling**.
 
 ---
 
