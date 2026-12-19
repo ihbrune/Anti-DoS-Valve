@@ -505,7 +505,7 @@ public class AutoMitigationService {
 				continue;
 			}
 			CarpetAttackCandidate c = candidatesByAsn.get(entry.getKey());
-			List<String> targetSubnets = consolidateIntoSupernets(rawTargetSubnets, activeCidrs, c, minV4Prefix);
+			List<String> targetSubnets = consolidateIntoSupernets(rawTargetSubnets, activeCidrs, c, minV4Prefix, protectedAsns);
 			if (targetSubnets.isEmpty()) {
 				continue;
 			}
@@ -999,6 +999,16 @@ public class AutoMitigationService {
 			CarpetAttackCandidate candidate,
 			int minV4Prefix
 	) {
+		return consolidateIntoSupernets(targetSubnets, activeCidrs, candidate, minV4Prefix, Set.of());
+	}
+
+	List<String> consolidateIntoSupernets(
+			List<String> targetSubnets,
+			Set<String> activeCidrs,
+			CarpetAttackCandidate candidate,
+			int minV4Prefix,
+			Set<Long> protectedAsns
+	) {
 		if (targetSubnets == null || targetSubnets.isEmpty() || minV4Prefix >= 24) {
 			return targetSubnets != null ? targetSubnets : List.of();
 		}
@@ -1014,10 +1024,15 @@ public class AutoMitigationService {
 			}
 		}
 		Set<String> consolidatedSupernets = new HashSet<>();
+		Instant safetyCutoff = Instant.now().minus(REPEAT_OFFENDER_WINDOW);
 		for (Map.Entry<String, List<String>> e : childrenBySupernet.entrySet()) {
-			if (e.getValue().size() >= SUPERNET_MIN_CHILD_SUBNETS
-					|| (activeCidrs != null && activeCidrs.contains(e.getKey().toLowerCase(Locale.ROOT)))) {
-				consolidatedSupernets.add(e.getKey());
+			String supernet = e.getKey();
+			boolean alreadyActive = activeCidrs != null && activeCidrs.contains(supernet.toLowerCase(Locale.ROOT));
+			if (alreadyActive) {
+				consolidatedSupernets.add(supernet);
+			} else if (e.getValue().size() >= SUPERNET_MIN_CHILD_SUBNETS
+					&& isSupernetSafeForConsolidation(supernet, supernetPrefix, protectedAsns, safetyCutoff)) {
+				consolidatedSupernets.add(supernet);
 			}
 		}
 		if (consolidatedSupernets.isEmpty()) {
@@ -1041,6 +1056,62 @@ public class AutoMitigationService {
 					targetSubnets.size(), result.size(), supernetPrefix, minV4Prefix);
 		}
 		return result;
+	}
+
+	private boolean isSupernetSafeForConsolidation(
+			String supernet,
+			int supernetPrefix,
+			Set<Long> protectedAsns,
+			Instant safetyCutoff
+	) {
+		String[] octets = supernet.split("\\.");
+		if (octets.length < 2 || jdbcTemplate == null) {
+			return true;
+		}
+		String slash16Like = octets[0] + "." + octets[1] + ".%";
+		Set<Long> safeProtected = protectedAsns != null ? protectedAsns : Set.of();
+		boolean[] unsafe = {false};
+		String[] reason = {null};
+		try {
+			jdbcTemplate.query("""
+					SELECT subnet_group, asn, COALESCE(SUM(authenticated_requests), 0) AS auth_reqs
+					FROM client_subnet_rollups
+					WHERE bucket_start >= ?
+					  AND subnet_group LIKE ?
+					GROUP BY subnet_group, asn
+					""",
+					rs -> {
+						if (unsafe[0]) {
+							return;
+						}
+						String subnet = rs.getString("subnet_group");
+						String parentOfRow = computeIpv4Supernet(subnet, supernetPrefix);
+						if (!supernet.equals(parentOfRow)) {
+							return;
+						}
+						long authReqs = rs.getLong("auth_reqs");
+						long asnVal = rs.getLong("asn");
+						boolean hasAsn = !rs.wasNull();
+						if (authReqs > 0) {
+							unsafe[0] = true;
+							reason[0] = "authenticated traffic (" + authReqs + " reqs) in " + subnet;
+						} else if (hasAsn && safeProtected.contains(asnVal)) {
+							unsafe[0] = true;
+							reason[0] = "protected ASN " + asnVal + " in " + subnet;
+						}
+					},
+					java.sql.Timestamp.from(safetyCutoff),
+					slash16Like
+			);
+		} catch (Exception e) {
+			log.debug("Failed to verify supernet safety for {}: {}", supernet, e.getMessage());
+			return false;
+		}
+		if (unsafe[0]) {
+			log.info("[AUTO-SUPERNET-SKIP] Keeping /24 rules instead of {} due to {}", supernet, reason[0]);
+			return false;
+		}
+		return true;
 	}
 
 	private static String computeIpv4Supernet(String cidr, int targetPrefix) {

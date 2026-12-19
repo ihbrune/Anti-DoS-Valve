@@ -949,6 +949,40 @@ class AutoMitigationServiceTest {
 		assertEquals(sevenSubnets, noSuper);
 	}
 
+	@Test
+	void testSupernettingSkipsWhenProtectedAsnOrAuthTrafficPresent() {
+		List<String> sevenSubnets = List.of(
+				"198.51.0.0/24", "198.51.1.0/24", "198.51.2.0/24",
+				"198.51.3.0/24", "198.51.4.0/24", "198.51.5.0/24", "198.51.6.0/24"
+		);
+		AutoMitigationService.CarpetAttackCandidate candidate = new AutoMitigationService.CarpetAttackCandidate(
+				64512L, "Test Hosting AS", 7, 7000L, 0L, 0.0, sevenSubnets
+		);
+		Instant now = Instant.now();
+
+		// 1. Clean /16 -> consolidates
+		assertEquals(List.of("198.51.0.0/16"),
+				autoMitigationService.consolidateIntoSupernets(sevenSubnets, Set.of(), candidate, 16, Set.of(64599L)));
+
+		// 2. Neighbor /24 inside same /16 belongs to a protected ASN -> keeps /24s
+		insertSubnetRollup("198.51.200.0/24", 64599L, "Protected Neighbor AS", 50, 0, 0, now.minus(Duration.ofHours(1)));
+		assertEquals(sevenSubnets,
+				autoMitigationService.consolidateIntoSupernets(sevenSubnets, Set.of(), candidate, 16, Set.of(64599L)));
+
+		// 3. Different neighbor /24 inside same /16 carries authenticated traffic -> keeps /24s
+		insertSubnetRollup("203.0.113.200/24", 64513L, "Auth Neighbor AS", 20, 0, 5, now.minus(Duration.ofHours(1)));
+		List<String> otherSubnets = List.of(
+				"203.0.113.0/24", "203.0.113.1.0/24"
+		);
+		List<String> authTestSubnets = List.of(
+				"203.0.0.0/24", "203.0.1.0/24", "203.0.2.0/24",
+				"203.0.3.0/24", "203.0.4.0/24", "203.0.5.0/24"
+		);
+		insertSubnetRollup("203.0.200.0/24", 64513L, "Auth Neighbor AS", 20, 0, 5, now.minus(Duration.ofHours(1)));
+		assertEquals(authTestSubnets,
+				autoMitigationService.consolidateIntoSupernets(authTestSubnets, Set.of(), candidate, 16, Set.of()));
+	}
+
 	private long countAudits(String action) {
 		Long c = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM mitigation_audit_log WHERE action = ?", Long.class, action);
 		return c != null ? c : 0L;
