@@ -26,9 +26,9 @@ To test the collector without connecting live Tomcat instances:
 
 ```bash
 # Using the Fat-JAR:
-java -jar collector/target/anti-dos-collector-2.2.0.jar demo
+java -jar collector/target/anti-dos-collector-2.3.0.jar demo
 # Or with a larger fleet (e.g. 3 instances per server type = 9 total servers A, B, C):
-java -jar collector/target/anti-dos-collector-2.2.0.jar demo 3
+java -jar collector/target/anti-dos-collector-2.3.0.jar demo 3
 
 # Or using Maven:
 mvn spring-boot:run -pl collector -Dspring-boot.run.arguments="demo"
@@ -48,7 +48,7 @@ mvn spring-boot:run -pl collector -Dspring-boot.run.arguments="demo"
 ```bash
 mvn package -pl collector
 ```
-Produces the executable Spring Boot JAR in `collector/target/anti-dos-collector-2.2.0.jar`.
+Produces the executable Spring Boot JAR in `collector/target/anti-dos-collector-2.3.0.jar`.
 
 ### 2. Configure Monitored Endpoints
 ```bash
@@ -68,20 +68,20 @@ collector:
 ### 3. Verify an Endpoint or Generate Access Tokens via CLI
 ```bash
 # Test a remote Valve endpoint
-java -jar collector/target/anti-dos-collector-2.2.0.jar test-endpoint \
+java -jar collector/target/anti-dos-collector-2.3.0.jar test-endpoint \
   --url "http://localhost:8080/antidos-status" \
   --token "secretToken1" \
   --name "Web-Node-1"
 
 # Generate a cryptographically random hex token (default 32 bytes = 64 hex chars)
-java -jar collector/target/anti-dos-collector-2.2.0.jar generate-token \
+java -jar collector/target/anti-dos-collector-2.3.0.jar generate-token \
   --name "soc-operator" \
   --role OPERATOR
 ```
 
 ### 4. Run the Collector
 ```bash
-java -jar collector/target/anti-dos-collector-2.2.0.jar
+java -jar collector/target/anti-dos-collector-2.3.0.jar
 ```
 Dashboard available at **`http://localhost:8090`**.
 
@@ -304,7 +304,7 @@ To move an existing local SQLite database (history, rollups, configuration, dail
 1. **Stop the local Collector** (or create a consistent WAL snapshot first via `sqlite3 antidos-collector.db "VACUUM INTO 'collector-snapshot.db';"`).
 2. **Run the built-in `migrate-db` CLI command** (initializes the PostgreSQL schema via Flyway, converts SQLite epoch timestamps and booleans, preserves foreign-key order, and resets `BIGSERIAL` sequences):
    ```bash
-   java -jar anti-dos-collector-2.2.0.jar migrate-db \
+   java -jar anti-dos-collector-2.3.0.jar migrate-db \
      --source /path/to/antidos-collector.db \
      --target jdbc:postgresql://db.internal:5432/antidos_collector \
      --target-user antidos \
@@ -315,7 +315,7 @@ To move an existing local SQLite database (history, rollups, configuration, dail
 **Optional Delta Sync (`--mode delta`):**
 If you need to sync newly added or updated operator knowledge (`network_annotations`, `daily_reports`, `daily_report_notes`, `mitigation_rules`, `system_settings`, `monitored_valves`) from SQLite into an already-running PostgreSQL database without overwriting newer PostgreSQL edits:
 ```bash
-java -jar anti-dos-collector-2.2.0.jar migrate-db \
+java -jar anti-dos-collector-2.3.0.jar migrate-db \
   --source /path/to/antidos-collector.db \
   --target jdbc:postgresql://db.internal:5432/antidos_collector \
   --target-user antidos \
@@ -1008,7 +1008,7 @@ The Collector exposes a built-in, zero-dependency **Model Context Protocol (MCP)
 ### 1. Local Offline Analysis (`VIEWER` Mode) vs. Networked Access
 * **Local `VIEWER` Snapshot Analysis (Zero-Config Loopback):**
   ```bash
-  java -jar collector/target/anti-dos-collector-2.2.0.jar viewer /path/to/snapshot.db
+  java -jar collector/target/anti-dos-collector-2.3.0.jar viewer /path/to/snapshot.db
   ```
   When no `collector.security.tokens` are configured, loopback requests (`127.0.0.1` / `::1`) to `http://localhost:8090/mcp` are accepted automatically in strict read-only mode (`PRAGMA query_only=ON`). Non-loopback requests and unauthenticated cross-origin browser requests (`Origin` outside loopback) are rejected (`401`/`403`) to prevent DNS-rebinding attacks.
 * **Networked / Multi-User Instances (`OPERATOR` or `FULL` Mode):**
