@@ -571,6 +571,7 @@ public class CollectorProperties {
 		private long carpetMinRequests = 5000L;
 		private int carpetWindowHours = 1;
 		private String protectedAsns = "8075,16509,14618,15169,13335";
+		private String blockedAsns = "";
 		private double maxReturningRatioPct = 5.0;
 		private long maxAuthenticatedRequests = 0L;
 		/**
@@ -597,6 +598,9 @@ public class CollectorProperties {
 		public String getProtectedAsns() { return protectedAsns; }
 		public void setProtectedAsns(String protectedAsns) { this.protectedAsns = protectedAsns != null ? protectedAsns.trim() : ""; }
 		public Set<Long> getProtectedAsnSet() { return parseAsnSet(this.protectedAsns); }
+		public String getBlockedAsns() { return blockedAsns; }
+		public void setBlockedAsns(String blockedAsns) { this.blockedAsns = blockedAsns != null ? blockedAsns.trim() : ""; }
+		public Set<Long> getBlockedAsnSet() { return parseAsnSet(this.blockedAsns); }
 		public double getMaxReturningRatioPct() { return maxReturningRatioPct; }
 		public void setMaxReturningRatioPct(double maxReturningRatioPct) { this.maxReturningRatioPct = Math.max(0.0, Math.min(100.0, maxReturningRatioPct)); }
 		public long getMaxAuthenticatedRequests() { return maxAuthenticatedRequests; }

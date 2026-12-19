@@ -105,6 +105,7 @@ collector:
     carpet-min-requests-per-subnet: 20 # Minimum own requests per subnet in the window to be blocked (0 = disabled)
     carpet-window-hours: 1 # Lookback evaluation window in hours (default: 1 hour)
     protected-asns: "8075,16509,14618,15169,13335" # Protected ASNs exempt from auto-mitigation (Microsoft, AWS, Google, Cloudflare)
+    blocked-asns: "" # Blacklisted ASNs whose known unauthenticated subnets are always auto-blocked (e.g. "64512,64513")
     max-returning-ratio-pct: 5.0 # Max returning visitor ratio allowed for auto-blocking (collateral protection)
     max-active-rules: 50 # Circuit breaker cap across the fleet
     default-ttl-minutes: 60 # Default TTL for auto rules

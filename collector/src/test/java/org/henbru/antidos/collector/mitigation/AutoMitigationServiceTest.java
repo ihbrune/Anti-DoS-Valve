@@ -983,6 +983,45 @@ class AutoMitigationServiceTest {
 				autoMitigationService.consolidateIntoSupernets(authTestSubnets, Set.of(), candidate, 16, Set.of()));
 	}
 
+	@Test
+	void testBlacklistedAsnsRespectProtectedAuthAndCapacityLimits() {
+		Instant now = Instant.now();
+		valveRepository.upsert(new MonitoredValve(
+				"SrvCap", "PRIMARY", "Cap test valve", 1, "BLOCKING", false, false, 429,
+				100, 60, 5, 0.8f, 32, 64, 1000, 1000, null, null, null, null,
+				"/antidos-status", "127.0.0.1", now, 1));
+		valveRepository.updateDynamicMitigationStats("SrvCap", "PRIMARY", true, "/antidos-status", 0, 0L, 0L);
+		jdbcTemplate.update(
+				"UPDATE monitored_valves SET mitigation_max_ttl_seconds = 14400, mitigation_max_active_blocks = 2 WHERE server_id = 'SrvCap' AND valve_name = 'PRIMARY'"
+		);
+
+		// Blacklisted ASN 64520: 3 unauthenticated subnets (low volume, below carpet thresholds) + 1 authenticated subnet
+		insertSubnetRollup("198.51.11.0/24", 64520L, "Scraper Host AS", 500, 0, 0, now.minus(Duration.ofDays(2)));
+		insertSubnetRollup("198.51.12.0/24", 64520L, "Scraper Host AS", 300, 0, 0, now.minus(Duration.ofDays(2)));
+		insertSubnetRollup("198.51.13.0/24", 64520L, "Scraper Host AS", 100, 0, 0, now.minus(Duration.ofDays(2)));
+		insertSubnetRollup("198.51.14.0/24", 64520L, "Scraper Host AS", 900, 0, 5, now.minus(Duration.ofDays(2)));
+		// Protected ASN 64521 also listed in blockedAsns -> protected MUST win
+		insertSubnetRollup("203.0.113.10/24", 64521L, "Protected AS", 999, 0, 0, now.minus(Duration.ofHours(2)));
+
+		autoMitigationService.updateSettings(
+				true, false, 5, 10000L, 2, "64521", "64520,64521",
+				5.0, 0L, 20L, 50, 60, false, 24, "ADMIN"
+		);
+
+		autoMitigationService.evaluateAndEnforce(autoMitigationService.getEffectiveSettings());
+		List<MitigationRule> active = mitigationService.getActiveRules();
+		// Valve cap is 2 (stricter than maxActiveRules = 50): highest-volume 2 unauthenticated subnets blocked
+		assertEquals(2, active.size());
+		assertTrue(active.stream().anyMatch(r -> "198.51.11.0/24".equals(r.cidr())));
+		assertTrue(active.stream().anyMatch(r -> "198.51.12.0/24".equals(r.cidr())));
+		assertFalse(active.stream().anyMatch(r -> "198.51.14.0/24".equals(r.cidr())), "Authenticated subnet must never be blocked");
+		assertFalse(active.stream().anyMatch(r -> "203.0.113.10/24".equals(r.cidr())), "Protected ASN must beat blacklist");
+
+		// TTL must be Valve max (14400s = 240m), not default 60m
+		long ttlMin = Duration.between(active.getFirst().updatedAt(), active.getFirst().expiresAt()).toMinutes();
+		assertTrue(ttlMin >= 239 && ttlMin <= 241, "Expected ~240m TTL, got " + ttlMin);
+	}
+
 	private long countAudits(String action) {
 		Long c = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM mitigation_audit_log WHERE action = ?", Long.class, action);
 		return c != null ? c : 0L;

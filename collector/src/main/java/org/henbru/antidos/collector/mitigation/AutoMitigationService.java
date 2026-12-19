@@ -49,6 +49,7 @@ public class AutoMitigationService {
 	public static final String KEY_CARPET_MIN_REQUESTS = "mitigation.auto.carpet_min_requests";
 	public static final String KEY_CARPET_WINDOW_HOURS = "mitigation.auto.carpet_window_hours";
 	public static final String KEY_PROTECTED_ASNS = "mitigation.auto.protected_asns";
+	public static final String KEY_BLOCKED_ASNS = "mitigation.auto.blocked_asns";
 	public static final String KEY_MAX_RETURNING_PCT = "mitigation.auto.max_returning_ratio_pct";
 	public static final String KEY_MAX_AUTHENTICATED_REQUESTS = "mitigation.auto.max_authenticated_requests";
 	public static final String KEY_CARPET_MIN_REQUESTS_PER_SUBNET = "mitigation.auto.carpet_min_requests_per_subnet";
@@ -109,6 +110,7 @@ public class AutoMitigationService {
 			long carpetMinRequests,
 			int carpetWindowHours,
 			String protectedAsns,
+			String blockedAsns,
 			double maxReturningRatioPct,
 			long maxAuthenticatedRequests,
 			long carpetMinRequestsPerSubnet,
@@ -118,6 +120,27 @@ public class AutoMitigationService {
 			int maxExtensionHours,
 			boolean hasDatabaseOverrides
 	) {
+		/** Backwards-compatible constructor without blockedAsns. */
+		public EffectiveAutoSettings(
+				boolean enabled,
+				boolean dryRun,
+				int carpetMinSubnets,
+				long carpetMinRequests,
+				int carpetWindowHours,
+				String protectedAsns,
+				double maxReturningRatioPct,
+				long maxAuthenticatedRequests,
+				long carpetMinRequestsPerSubnet,
+				int maxActiveRules,
+				int defaultTtlMinutes,
+				boolean autoExtendPersistent,
+				int maxExtensionHours,
+				boolean hasDatabaseOverrides
+		) {
+			this(enabled, dryRun, carpetMinSubnets, carpetMinRequests, carpetWindowHours,
+					protectedAsns, "", maxReturningRatioPct, maxAuthenticatedRequests, carpetMinRequestsPerSubnet,
+					maxActiveRules, defaultTtlMinutes, autoExtendPersistent, maxExtensionHours, hasDatabaseOverrides);
+		}
 		/** Backwards-compatible constructor without the per-subnet volume filter (disabled = 0). */
 		public EffectiveAutoSettings(
 				boolean enabled,
@@ -165,6 +188,8 @@ public class AutoMitigationService {
 		public int getCarpetWindowHours() { return carpetWindowHours; }
 		public String getProtectedAsns() { return protectedAsns; }
 		public Set<Long> getProtectedAsnSet() { return CollectorProperties.AutoMitigationConfig.parseAsnSet(protectedAsns); }
+		public String getBlockedAsns() { return blockedAsns != null ? blockedAsns : ""; }
+		public Set<Long> getBlockedAsnSet() { return CollectorProperties.AutoMitigationConfig.parseAsnSet(blockedAsns); }
 		public double getMaxReturningRatioPct() { return maxReturningRatioPct; }
 		public long getMaxAuthenticatedRequests() { return maxAuthenticatedRequests; }
 		public long getCarpetMinRequestsPerSubnet() { return carpetMinRequestsPerSubnet; }
@@ -184,6 +209,7 @@ public class AutoMitigationService {
 		Optional<Long> dbMinReqs = settingsRepository.getLong(KEY_CARPET_MIN_REQUESTS);
 		Optional<Integer> dbWindowHours = settingsRepository.getInt(KEY_CARPET_WINDOW_HOURS);
 		Optional<String> dbProtectedAsns = settingsRepository.getString(KEY_PROTECTED_ASNS);
+		Optional<String> dbBlockedAsns = settingsRepository.getString(KEY_BLOCKED_ASNS);
 		Optional<Double> dbMaxReturnPct = settingsRepository.getDouble(KEY_MAX_RETURNING_PCT);
 		Optional<Long> dbMaxAuthReqs = settingsRepository.getLong(KEY_MAX_AUTHENTICATED_REQUESTS);
 		Optional<Long> dbMinReqsPerSubnet = settingsRepository.getLong(KEY_CARPET_MIN_REQUESTS_PER_SUBNET);
@@ -194,6 +220,7 @@ public class AutoMitigationService {
 
 		boolean hasDbOverrides = dbEnabled.isPresent() || dbDryRun.isPresent() || dbMinSubnets.isPresent()
 				|| dbMinReqs.isPresent() || dbWindowHours.isPresent() || dbProtectedAsns.isPresent()
+				|| dbBlockedAsns.isPresent()
 				|| dbMaxReturnPct.isPresent() || dbMaxAuthReqs.isPresent() || dbMinReqsPerSubnet.isPresent()
 				|| dbMaxActive.isPresent() || dbTtl.isPresent() || dbExtend.isPresent() || dbMaxExtHours.isPresent();
 
@@ -204,6 +231,7 @@ public class AutoMitigationService {
 				dbMinReqs.orElse(yaml.getCarpetMinRequests()),
 				dbWindowHours.orElse(yaml.getCarpetWindowHours()),
 				dbProtectedAsns.orElse(yaml.getProtectedAsns()),
+				dbBlockedAsns.orElse(yaml.getBlockedAsns()),
 				dbMaxReturnPct.orElse(yaml.getMaxReturningRatioPct()),
 				dbMaxAuthReqs.orElse(yaml.getMaxAuthenticatedRequests()),
 				dbMinReqsPerSubnet.orElse(yaml.getCarpetMinRequestsPerSubnet()),
@@ -271,6 +299,29 @@ public class AutoMitigationService {
 			int maxExtensionHours,
 			String updatedBy
 	) {
+		updateSettings(enabled, dryRun, carpetMinSubnets, carpetMinRequests, carpetWindowHours,
+				protectedAsns, getEffectiveSettings().blockedAsns(), maxReturningRatioPct,
+				maxAuthenticatedRequests, carpetMinRequestsPerSubnet, maxActiveRules,
+				defaultTtlMinutes, autoExtendPersistent, maxExtensionHours, updatedBy);
+	}
+
+	public void updateSettings(
+			boolean enabled,
+			boolean dryRun,
+			int carpetMinSubnets,
+			long carpetMinRequests,
+			int carpetWindowHours,
+			String protectedAsns,
+			String blockedAsns,
+			double maxReturningRatioPct,
+			long maxAuthenticatedRequests,
+			long carpetMinRequestsPerSubnet,
+			int maxActiveRules,
+			int defaultTtlMinutes,
+			boolean autoExtendPersistent,
+			int maxExtensionHours,
+			String updatedBy
+	) {
 		if (!properties.getMode().isBackgroundProcessingEnabled()) {
 			throw new IllegalStateException("Auto-mitigation settings cannot be modified in " + properties.getMode() + " mode.");
 		}
@@ -282,6 +333,7 @@ public class AutoMitigationService {
 		settingsRepository.setSetting(KEY_CARPET_MIN_REQUESTS, String.valueOf(Math.max(1L, carpetMinRequests)), "Min aggregate requests for carpet attack detection", updatedBy);
 		settingsRepository.setSetting(KEY_CARPET_WINDOW_HOURS, String.valueOf(Math.max(1, Math.min(720, carpetWindowHours))), "Lookback window in hours for carpet attack detection", updatedBy);
 		settingsRepository.setSetting(KEY_PROTECTED_ASNS, protectedAsns != null ? protectedAsns.trim() : "", "Protected ASNs exempt from auto-mitigation", updatedBy);
+		settingsRepository.setSetting(KEY_BLOCKED_ASNS, blockedAsns != null ? blockedAsns.trim() : "", "Blacklisted ASNs whose unauthenticated subnets are always auto-blocked", updatedBy);
 		settingsRepository.setSetting(KEY_MAX_RETURNING_PCT, String.valueOf(Math.max(0.0, Math.min(100.0, maxReturningRatioPct))), "Max returning visitor ratio allowed for auto-block", updatedBy);
 		settingsRepository.setSetting(KEY_MAX_AUTHENTICATED_REQUESTS, String.valueOf(safeMaxAuthRequests), "Max authenticated requests per ASN allowed for auto-block candidate", updatedBy);
 		settingsRepository.setSetting(KEY_CARPET_MIN_REQUESTS_PER_SUBNET, String.valueOf(safeMinReqsPerSubnet), "Min requests a single subnet must produce in the lookback window to be auto-blocked", updatedBy);
@@ -304,6 +356,7 @@ public class AutoMitigationService {
 		settingsRepository.deleteSetting(KEY_CARPET_MIN_REQUESTS);
 		settingsRepository.deleteSetting(KEY_CARPET_WINDOW_HOURS);
 		settingsRepository.deleteSetting(KEY_PROTECTED_ASNS);
+		settingsRepository.deleteSetting(KEY_BLOCKED_ASNS);
 		settingsRepository.deleteSetting(KEY_MAX_RETURNING_PCT);
 		settingsRepository.deleteSetting(KEY_MAX_AUTHENTICATED_REQUESTS);
 		settingsRepository.deleteSetting(KEY_CARPET_MIN_REQUESTS_PER_SUBNET);
@@ -349,8 +402,8 @@ public class AutoMitigationService {
 		}
 	}
 
-	/** A single subnet competing for auto-rule capacity, scored by its own request volume. */
-	private record SubnetCandidate(long asn, String subnet, long requests, int candidateRank) {}
+	/** A single subnet competing for auto-rule capacity, scored by blacklist priority then request volume. */
+	private record SubnetCandidate(long asn, String subnet, long requests, int candidateRank, boolean blacklisted) {}
 
 	/**
 	 * Scheduled scan running every 2 minutes across recent telemetry.
@@ -424,16 +477,30 @@ public class AutoMitigationService {
 						|| MitigationRule.SOURCE_AUTO_RULE.equalsIgnoreCase(r.source()))
 				.count();
 		long nonAutoCount = totalActiveCount - currentAutoCount;
-		long maxAllowedAutoRules = Math.max(0L, config.maxActiveRules() - nonAutoCount);
+		int effectiveCap = Math.min(config.maxActiveRules(), mitigationService.getEffectiveMaxActiveBlocks());
+		long maxAllowedAutoRules = Math.max(0L, effectiveCap - nonAutoCount);
 
-		List<CarpetAttackCandidate> candidates = findCarpetAttackCandidates(config, config.carpetWindowHours());
+		Set<Long> protectedAsns = config.getProtectedAsnSet();
+		Set<Long> blockedAsns = config.getBlockedAsnSet();
+		List<CarpetAttackCandidate> blacklistCandidates = findBlockedAsnCandidates(blockedAsns, protectedAsns, Math.max(config.carpetWindowHours(), 720));
+		List<CarpetAttackCandidate> carpetCandidates = findCarpetAttackCandidates(config, config.carpetWindowHours());
+
+		List<CarpetAttackCandidate> candidates = new ArrayList<>(blacklistCandidates);
+		Set<Long> blacklistedSeen = new HashSet<>();
+		for (CarpetAttackCandidate bc : blacklistCandidates) {
+			blacklistedSeen.add(bc.asn());
+		}
+		for (CarpetAttackCandidate cc : carpetCandidates) {
+			if (!blacklistedSeen.contains(cc.asn())) {
+				candidates.add(cc);
+			}
+		}
 
 		if (candidates.isEmpty()) {
 			releaseExcessUnusedAutoRulesIfNeeded(config, currentAutoCount, maxAllowedAutoRules);
 			return List.of();
 		}
 
-		Set<Long> protectedAsns = config.getProtectedAsnSet();
 		Map<Long, CarpetAttackCandidate> candidatesByAsn = new LinkedHashMap<>();
 		List<SubnetCandidate> pending = new ArrayList<>();
 
@@ -447,11 +514,12 @@ public class AutoMitigationService {
 						0, "AUTO_ENGINE");
 				continue;
 			}
+			boolean isBlacklisted = blacklistedSeen.contains(c.asn());
 			candidatesByAsn.put(c.asn(), c);
 			for (Map.Entry<String, Long> e : c.eligibleSubnetRequests().entrySet()) {
 				// Subnets that already have an active rule keep their timers and are never re-created
 				if (!activeCidrs.contains(e.getKey().toLowerCase(Locale.ROOT))) {
-					pending.add(new SubnetCandidate(c.asn(), e.getKey(), e.getValue() != null ? e.getValue() : 0L, rank));
+					pending.add(new SubnetCandidate(c.asn(), e.getKey(), e.getValue() != null ? e.getValue() : 0L, rank, isBlacklisted));
 				}
 			}
 			rank++;
@@ -462,8 +530,9 @@ public class AutoMitigationService {
 			return candidates;
 		}
 
-		// Priority: highest per-subnet volume first, ties keep the ASN order (largest ASN volume first)
-		pending.sort(Comparator.comparingLong(SubnetCandidate::requests).reversed()
+		// Priority: blacklisted ASNs first, then highest per-subnet volume, ties keep ASN order
+		pending.sort(Comparator.comparing(SubnetCandidate::blacklisted).reversed()
+				.thenComparing(Comparator.comparingLong(SubnetCandidate::requests).reversed())
 				.thenComparingInt(SubnetCandidate::candidateRank));
 
 		long freeCapacity = Math.max(0L, maxAllowedAutoRules - currentAutoCount);
@@ -510,16 +579,19 @@ public class AutoMitigationService {
 				continue;
 			}
 
+			boolean isBlacklisted = blacklistedSeen.contains(c.asn());
 			Set<String> recentlyExpiredCidrs = mitigationService.findRecentlyExpiredOrRevokedCidrs(targetSubnets, repeatCutoff);
 			Map<Integer, List<String>> subnetsByTtl = new LinkedHashMap<>();
 			for (String cidr : targetSubnets) {
-				int ttlMinutes = computeEscalatedTtlMinutes(
-						cidr, config.defaultTtlMinutes(), maxValveTtlMinutes, recentlyExpiredCidrs, now);
+				int ttlMinutes = isBlacklisted
+						? maxValveTtlMinutes
+						: computeEscalatedTtlMinutes(cidr, config.defaultTtlMinutes(), maxValveTtlMinutes, recentlyExpiredCidrs, now);
 				subnetsByTtl.computeIfAbsent(ttlMinutes, k -> new ArrayList<>()).add(cidr);
 			}
 
-			String baseBatchId = "AUTO-ASN-" + c.asn() + "-" + (now.toEpochMilli() / 1000L);
-			String reason = "Carpet attack from ASN " + c.asn() + " (" + (c.asOrg() != null ? c.asOrg() : "Unknown")
+			String baseBatchId = (isBlacklisted ? "AUTO-BLKASN-" : "AUTO-ASN-") + c.asn() + "-" + (now.toEpochMilli() / 1000L);
+			String reason = (isBlacklisted ? "Blacklisted ASN " : "Carpet attack from ASN ")
+					+ c.asn() + " (" + (c.asOrg() != null ? c.asOrg() : "Unknown")
 					+ "): " + c.activeSubnets() + " subnets, " + c.totalRequests() + " reqs, returning ratio "
 					+ String.format("%.2f%%", c.returningRatioPct());
 
@@ -1173,5 +1245,91 @@ public class AutoMitigationService {
 				return new RepeatOffenderState(prev.blockCount() + 1, now);
 			});
 		}
+	}
+
+	/**
+	 * Discovers all known unauthenticated IPv4/IPv6 subnets belonging to blacklisted ASNs
+	 * within the lookback window, bypassing {@code carpetMinRequests} and {@code carpetMinSubnets}.
+	 * {@code protectedAsns} always takes precedence over {@code blockedAsns}, and any subnet
+	 * carrying authenticated traffic ({@code authenticated_requests > 0}) is strictly excluded.
+	 */
+	public List<CarpetAttackCandidate> findBlockedAsnCandidates(
+			Set<Long> blockedAsns,
+			Set<Long> protectedAsns,
+			int lookbackHours
+	) {
+		if (blockedAsns == null || blockedAsns.isEmpty() || jdbcTemplate == null) {
+			return List.of();
+		}
+		Set<Long> safeProtected = protectedAsns != null ? protectedAsns : Set.of();
+		List<Long> targetAsns = blockedAsns.stream()
+				.filter(asn -> asn != null && asn > 0 && !safeProtected.contains(asn))
+				.sorted()
+				.toList();
+		if (targetAsns.isEmpty()) {
+			return List.of();
+		}
+		Instant cutoff = Instant.now().minus(Duration.ofHours(Math.max(1, Math.min(720, lookbackHours))));
+		String placeholders = String.join(",", java.util.Collections.nCopies(targetAsns.size(), "?"));
+		String sql = "SELECT asn, COALESCE(MAX(as_org), 'Unknown') AS as_org, subnet_group, "
+				+ "SUM(total_requests) AS total_reqs, "
+				+ "SUM(returning_requests) AS ret_reqs, "
+				+ "SUM(authenticated_requests) AS auth_reqs "
+				+ "FROM client_subnet_rollups "
+				+ "WHERE bucket_start >= ? "
+				+ "  AND asn IN (" + placeholders + ") "
+				+ "  AND subnet_group IS NOT NULL AND subnet_group != '' "
+				+ "  AND client_type NOT IN ('PRIVATE_NETWORK', 'INTERNAL_NETWORK', 'SEARCH_ENGINE', 'AI_CRAWLER') "
+				+ "GROUP BY asn, subnet_group "
+				+ "HAVING SUM(authenticated_requests) = 0 "
+				+ "ORDER BY asn ASC, total_reqs DESC";
+
+		Object[] args = new Object[targetAsns.size() + 1];
+		args[0] = java.sql.Timestamp.from(cutoff);
+		for (int i = 0; i < targetAsns.size(); i++) {
+			args[i + 1] = targetAsns.get(i);
+		}
+
+		Map<Long, String> orgByAsn = new LinkedHashMap<>();
+		Map<Long, Map<String, Long>> subnetsByAsn = new LinkedHashMap<>();
+		Map<Long, Long> totalReqsByAsn = new LinkedHashMap<>();
+		Map<Long, Long> retReqsByAsn = new LinkedHashMap<>();
+
+		try {
+			jdbcTemplate.query(sql, rs -> {
+				long asn = rs.getLong("asn");
+				String asOrg = rs.getString("as_org");
+				String subnet = rs.getString("subnet_group");
+				long reqs = rs.getLong("total_reqs");
+				long retReqs = rs.getLong("ret_reqs");
+				orgByAsn.putIfAbsent(asn, asOrg);
+				subnetsByAsn.computeIfAbsent(asn, k -> new LinkedHashMap<>()).put(subnet, reqs);
+				totalReqsByAsn.merge(asn, reqs, Long::sum);
+				retReqsByAsn.merge(asn, retReqs, Long::sum);
+			}, args);
+		} catch (Exception e) {
+			log.debug("Failed to query blacklisted ASN candidates: {}", e.getMessage());
+			return List.of();
+		}
+
+		List<CarpetAttackCandidate> results = new ArrayList<>();
+		for (Map.Entry<Long, Map<String, Long>> entry : subnetsByAsn.entrySet()) {
+			long asn = entry.getKey();
+			Map<String, Long> subnetMap = entry.getValue();
+			long totalReqs = totalReqsByAsn.getOrDefault(asn, 0L);
+			long retReqs = retReqsByAsn.getOrDefault(asn, 0L);
+			double retRatioPct = totalReqs > 0 ? (retReqs * 100.0) / totalReqs : 0.0;
+			results.add(new CarpetAttackCandidate(
+					asn,
+					orgByAsn.getOrDefault(asn, "Unknown"),
+					subnetMap.size(),
+					totalReqs,
+					retReqs,
+					retRatioPct,
+					new ArrayList<>(subnetMap.keySet()),
+					subnetMap
+			));
+		}
+		return results;
 	}
 }

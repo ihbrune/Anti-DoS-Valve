@@ -414,6 +414,7 @@ public class MitigationController {
 			@RequestParam(value = "carpetMinRequests", defaultValue = "5000") long carpetMinRequests,
 			@RequestParam(value = "carpetWindowHours", defaultValue = "1") int carpetWindowHours,
 			@RequestParam(value = "protectedAsns", defaultValue = "8075,16509,14618,15169,13335") String protectedAsns,
+			@RequestParam(value = "blockedAsns", required = false, defaultValue = "") String blockedAsns,
 			@RequestParam(value = "maxReturningRatioPct", defaultValue = "5.0") double maxReturningRatioPct,
 			@RequestParam(value = "maxAuthenticatedRequests", defaultValue = "0") long maxAuthenticatedRequests,
 			@RequestParam(value = "carpetMinRequestsPerSubnet", defaultValue = "20") long carpetMinRequestsPerSubnet,
@@ -433,7 +434,7 @@ public class MitigationController {
 		try {
 			autoMitigationService.updateSettings(
 					enabled, dryRun, carpetMinSubnets, carpetMinRequests,
-					carpetWindowHours, protectedAsns,
+					carpetWindowHours, protectedAsns, blockedAsns,
 					maxReturningRatioPct, maxAuthenticatedRequests, carpetMinRequestsPerSubnet,
 					maxActiveRules, defaultTtlMinutes,
 					autoExtendPersistent, maxExtensionHours, "ADMIN");

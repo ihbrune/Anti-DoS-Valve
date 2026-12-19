@@ -668,6 +668,21 @@
                                     style="width: 100%; background: var(--bg-input, rgba(0,0,0,0.3)); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 12.5px; font-family: ui-monospace, monospace;">
                             </div>
 
+                            <!-- Blacklisted ASNs -->
+                            <div style="grid-column: 1 / -1;">
+                                <label
+                                    style="display: block; font-size: 11.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">
+                                    Blacklisted ASNs (Always Block Known Unauthenticated Subnets, comma-separated)
+                                </label>
+                                <input type="text" name="blockedAsns"
+                                    placeholder="e.g. 64512, 64513 (Protected ASNs and subnets with authenticated traffic are always excluded)"
+                                    th:value="${autoSettings.blockedAsns}"
+                                    style="width: 100%; background: var(--bg-input, rgba(0,0,0,0.3)); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 10px; font-size: 12.5px; font-family: ui-monospace, monospace;">
+                                <div style="font-size: 10.5px; color: var(--text-muted); margin-top: 3px;">
+                                    Applies reactively to known and newly observed subnets via Collector sync using the maximum Valve TTL (<code>mitigationMaxTtlSeconds</code>) and existing capacity eviction (unused auto-rules released first; never exceeds <code>min(maxActiveRules, mitigationMaxActiveBlocks)</code>).
+                                </div>
+                            </div>
+
                             <!-- Webhook & Slack Alerting Settings -->
                             <div style="grid-column: 1 / -1; margin-top: 8px; padding-top: 14px; border-top: 1px dashed var(--border-color);"
                                 th:if="${notificationSettings != null}">
