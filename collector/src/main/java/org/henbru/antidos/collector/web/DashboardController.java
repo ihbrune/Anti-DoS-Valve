@@ -593,16 +593,51 @@ public class DashboardController {
 			long peak24h,
 			Instant peak24hAt,
 			double util24hPct,
-			long peak7d,
-			Instant peak7dAt,
-			double util7dPct,
-			long peakAllTime,
-			Instant peakAllTimeAt,
-			double utilAllTimePct,
+			long availablePeak,
+			Instant availablePeakAt,
+			double availableUtilPct,
+			Instant historyStartAt,
+			Instant historyEndAt,
+			String historySpanLabel,
+			int bucketMinutes,
 			long blockedSlots24h,
-			long blockedSlots7d,
-			long blockedSlotsAllTime
+			long blockedSlotsAvailable,
+			int historyPointCount
 	) {}
+
+	private static String formatHistorySpan(Instant start, Instant end) {
+		if (start == null || end == null || !end.isAfter(start)) {
+			return "No history";
+		}
+		long totalMinutes = java.time.Duration.between(start, end).toMinutes();
+		if (totalMinutes < 60) {
+			return Math.max(1, totalMinutes) + "m";
+		}
+		long hours = totalMinutes / 60;
+		if (hours < 48) {
+			return hours + "h";
+		}
+		long days = hours / 24;
+		long remHours = hours % 24;
+		return remHours > 0 ? days + "d " + remHours + "h" : days + "d";
+	}
+
+	private static int chooseHeadroomBucketMinutes(Instant start, Instant end) {
+		if (start == null || end == null || !end.isAfter(start)) {
+			return 15;
+		}
+		long hours = java.time.Duration.between(start, end).toHours();
+		if (hours <= 6) {
+			return 5;
+		}
+		if (hours <= 36) {
+			return 15;
+		}
+		if (hours <= 72) {
+			return 30;
+		}
+		return 60;
+	}
 
 	private void populateGlobalValveHeadroomModel(
 			List<org.henbru.antidos.collector.model.MonitoredValve> globalValves,
@@ -611,12 +646,26 @@ public class DashboardController {
 		Instant since24h = now.minus(java.time.Duration.ofHours(24));
 		Instant since7d = now.minus(java.time.Duration.ofDays(7));
 		List<GlobalValveHeadroomSummary> summaries = new ArrayList<>();
-		for (var mv : globalValves) {
-			long[] counts = slotSnapshotRepository.querySlotAndBlockedCounts(mv.serverId(), mv.valveName(), since24h, since7d);
+		List<java.util.Map<String, Object>> chartPayloads = new ArrayList<>();
+		for (int i = 0; i < globalValves.size(); i++) {
+			var mv = globalValves.get(i);
+			long[] cov = slotSnapshotRepository.queryGlobalValveCoverage(mv.serverId(), mv.valveName(), since24h, since7d);
+			long totalSlots = cov[0];
+			Instant historyStart = cov[1] > 0 ? Instant.ofEpochMilli(cov[1]) : null;
+			Instant historyEnd = cov[2] > 0 ? Instant.ofEpochMilli(cov[2]) : null;
+			long blockedCap = cov[3];
+			long blocked24h = cov[4];
+
 			long[] peak24 = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), since24h);
-			long[] peak7 = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), since7d);
-			long[] peakAll = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), null);
+			long[] peakCap = slotSnapshotRepository.queryPeakSlot(mv.serverId(), mv.valveName(), since7d);
 			double limit = Math.max(1, mv.allowedRequestsPerSlot());
+
+			int bucketMinutes = chooseHeadroomBucketMinutes(historyStart, historyEnd);
+			List<org.henbru.antidos.collector.storage.SlotSnapshotRepository.GlobalValveHistoryPoint> series =
+					totalSlots > 0
+							? slotSnapshotRepository.queryPeakHistorySeries(mv.serverId(), mv.valveName(), since7d, bucketMinutes)
+							: List.of();
+			String spanLabel = formatHistorySpan(historyStart, historyEnd);
 
 			summaries.add(new GlobalValveHeadroomSummary(
 					mv.serverId(),
@@ -624,14 +673,40 @@ public class DashboardController {
 					mv.allowedRequestsPerSlot(),
 					mv.slotLength(),
 					mv.relevantAuthScope(),
-					counts[0],
+					totalSlots,
 					peak24[0], peak24[1] > 0 ? Instant.ofEpochMilli(peak24[1]) : null, (peak24[0] * 100.0) / limit,
-					peak7[0], peak7[1] > 0 ? Instant.ofEpochMilli(peak7[1]) : null, (peak7[0] * 100.0) / limit,
-					peakAll[0], peakAll[1] > 0 ? Instant.ofEpochMilli(peakAll[1]) : null, (peakAll[0] * 100.0) / limit,
-					counts[3], counts[2], counts[1]
+					peakCap[0], peakCap[1] > 0 ? Instant.ofEpochMilli(peakCap[1]) : null, (peakCap[0] * 100.0) / limit,
+					historyStart,
+					historyEnd,
+					spanLabel,
+					bucketMinutes,
+					blocked24h,
+					blockedCap,
+					series.size()
 			));
+
+			java.util.Map<String, Object> chart = new java.util.LinkedHashMap<>();
+			chart.put("canvasId", "globalValveChart-" + i);
+			chart.put("title", mv.serverId() + " / " + mv.valveName());
+			chart.put("limit", mv.allowedRequestsPerSlot());
+			chart.put("slotLength", mv.slotLength());
+			chart.put("bucketMinutes", bucketMinutes);
+			chart.put("spanLabel", spanLabel);
+			List<Long> timestamps = new ArrayList<>(series.size());
+			List<Long> maxReqs = new ArrayList<>(series.size());
+			List<Long> blockedPts = new ArrayList<>(series.size());
+			for (var p : series) {
+				timestamps.add(p.bucketStartMs());
+				maxReqs.add(p.maxRequests());
+				blockedPts.add(p.blockedSlots());
+			}
+			chart.put("timestamps", timestamps);
+			chart.put("maxRequests", maxReqs);
+			chart.put("blockedSlots", blockedPts);
+			chartPayloads.add(chart);
 		}
 		model.addAttribute("globalValveHeadrooms", summaries);
+		model.addAttribute("globalValveHeadroomJson", toJson(chartPayloads));
 	}
 
 	@GetMapping("/fragments/block-diagnosis")

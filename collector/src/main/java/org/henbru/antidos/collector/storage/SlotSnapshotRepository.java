@@ -291,5 +291,81 @@ public class SlotSnapshotRepository {
 			return new long[] { 0L, 0L };
 		}
 	}
+
+	public record GlobalValveHistoryPoint(long bucketStartMs, long maxRequests, long blockedSlots) {}
+
+	/**
+	 * Queries snapshot count, earliest/latest start timestamps, and blocked-slot counts
+	 * within the capped history window ({@code sinceCap}).
+	 *
+	 * @return array {@code [totalSlots, minStartMs, maxStartMs, blockedInCap, blockedIn24h]}
+	 */
+	public long[] queryGlobalValveCoverage(String serverId, String valveName, Instant since24h, Instant sinceCap) {
+		try {
+			List<long[]> rows = jdbcTemplate.query("""
+					SELECT COUNT(*) AS tot,
+					       MIN(start_time) AS min_ts,
+					       MAX(start_time) AS max_ts,
+					       SUM(CASE WHEN blocked_counters > 0 THEN 1 ELSE 0 END) AS blk_cap,
+					       SUM(CASE WHEN start_time >= ? AND blocked_counters > 0 THEN 1 ELSE 0 END) AS blk_24h
+					FROM slot_snapshots
+					WHERE server_id = ? AND valve_name = ? AND start_time >= ?
+					""",
+					(rs, rowNum) -> {
+						Timestamp minTs = rs.getTimestamp("min_ts");
+						Timestamp maxTs = rs.getTimestamp("max_ts");
+						return new long[] {
+								rs.getLong("tot"),
+								minTs != null ? minTs.getTime() : 0L,
+								maxTs != null ? maxTs.getTime() : 0L,
+								rs.getLong("blk_cap"),
+								rs.getLong("blk_24h")
+						};
+					},
+					Timestamp.from(since24h), serverId, valveName, Timestamp.from(sinceCap));
+			return rows.isEmpty() ? new long[] { 0L, 0L, 0L, 0L, 0L } : rows.getFirst();
+		} catch (Exception e) {
+			return new long[] { 0L, 0L, 0L, 0L, 0L };
+		}
+	}
+
+	/**
+	 * Builds a peak-preserving time series ({@code MAX(total_requests)} and blocked-slot count
+	 * per bucket) from {@code slot_snapshots} starting at {@code since}.
+	 */
+	public List<GlobalValveHistoryPoint> queryPeakHistorySeries(
+			String serverId, String valveName, Instant since, int bucketMinutes) {
+		long bucketMs = Math.max(1, bucketMinutes) * 60_000L;
+		java.util.TreeMap<Long, long[]> buckets = new java.util.TreeMap<>();
+		try {
+			jdbcTemplate.query(
+					"SELECT start_time, total_requests, blocked_counters FROM slot_snapshots "
+							+ "WHERE server_id = ? AND valve_name = ? AND start_time >= ? ORDER BY start_time ASC",
+					rs -> {
+						Timestamp ts = rs.getTimestamp("start_time");
+						if (ts == null) {
+							return;
+						}
+						long aligned = (ts.getTime() / bucketMs) * bucketMs;
+						long reqs = rs.getLong("total_requests");
+						int blocked = rs.getInt("blocked_counters");
+						long[] acc = buckets.computeIfAbsent(aligned, k -> new long[] { 0L, 0L });
+						if (reqs > acc[0]) {
+							acc[0] = reqs;
+						}
+						if (blocked > 0) {
+							acc[1] += 1L;
+						}
+					},
+					serverId, valveName, Timestamp.from(since));
+		} catch (Exception e) {
+			return List.of();
+		}
+		List<GlobalValveHistoryPoint> points = new java.util.ArrayList<>(buckets.size());
+		for (var entry : buckets.entrySet()) {
+			points.add(new GlobalValveHistoryPoint(entry.getKey(), entry.getValue()[0], entry.getValue()[1]));
+		}
+		return points;
+	}
 }
 

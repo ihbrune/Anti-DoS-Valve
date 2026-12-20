@@ -1,0 +1,2888 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Anti-DoS-Valve — 3D Architecture Explorer</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('antidos-3d-theme');
+        if (saved && ['light', 'dark', 'cyber', 'blueprint'].indexOf(saved) !== -1) {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg-page: #f4f7fb;
+      --bg-radial: radial-gradient(circle at 50% 42%, #ffffff 0%, #eef3fa 65%, #e4ebf5 100%);
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-solid: #ffffff;
+      --surface-muted: rgba(241, 245, 249, 0.85);
+      --border: rgba(148, 163, 184, 0.34);
+      --border-strong: rgba(100, 116, 139, 0.45);
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-subtle: #64748b;
+      --accent: #2563eb;
+      --accent-soft: rgba(37, 99, 235, 0.12);
+      --accent-text: #ffffff;
+      --good: #10b981;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --info: #0ea5e9;
+      --violet: #8b5cf6;
+      --shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+      --blur: blur(14px);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --bg-page: #0b1120;
+      --bg-radial: radial-gradient(circle at 50% 42%, #15213a 0%, #0d1527 60%, #080d1a 100%);
+      --surface: rgba(15, 23, 42, 0.82);
+      --surface-solid: #0f172a;
+      --surface-muted: rgba(30, 41, 59, 0.78);
+      --border: rgba(148, 163, 184, 0.22);
+      --border-strong: rgba(56, 189, 248, 0.45);
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-subtle: #64748b;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.16);
+      --accent-text: #082f49;
+      --good: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --info: #38bdf8;
+      --violet: #a78bfa;
+      --shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(148, 163, 184, 0.08);
+    }
+
+    html[data-theme="cyber"] {
+      color-scheme: dark;
+      --bg-page: #040712;
+      --bg-radial: radial-gradient(circle at 50% 40%, #0d1730 0%, #050917 60%, #02030a 100%);
+      --surface: rgba(8, 14, 30, 0.84);
+      --surface-solid: #070d1f;
+      --surface-muted: rgba(13, 24, 52, 0.78);
+      --border: rgba(0, 240, 255, 0.28);
+      --border-strong: rgba(0, 240, 255, 0.65);
+      --text: #e6fbff;
+      --text-muted: #7dd3fc;
+      --text-subtle: #5b8cb5;
+      --accent: #00f0ff;
+      --accent-soft: rgba(0, 240, 255, 0.15);
+      --accent-text: #031522;
+      --good: #00ff9d;
+      --warn: #ffb800;
+      --danger: #ff2a85;
+      --info: #00f0ff;
+      --violet: #c084fc;
+      --shadow: 0 0 28px -8px rgba(0, 240, 255, 0.25), 0 12px 30px rgba(0, 0, 0, 0.75);
+    }
+
+    html[data-theme="blueprint"] {
+      color-scheme: dark;
+      --bg-page: #0a2342;
+      --bg-radial: radial-gradient(circle at 50% 42%, #123764 0%, #0b2648 65%, #071b36 100%);
+      --surface: rgba(9, 32, 62, 0.86);
+      --surface-solid: #0a2342;
+      --surface-muted: rgba(18, 52, 96, 0.75);
+      --border: rgba(186, 230, 253, 0.34);
+      --border-strong: rgba(224, 242, 254, 0.72);
+      --text: #f0f9ff;
+      --text-muted: #bae6fd;
+      --text-subtle: #7dd3fc;
+      --accent: #e0f2fe;
+      --accent-soft: rgba(224, 242, 254, 0.16);
+      --accent-text: #08203e;
+      --good: #6ee7b7;
+      --warn: #fde047;
+      --danger: #fda4af;
+      --info: #7dd3fc;
+      --violet: #ddd6fe;
+      --shadow: 0 12px 28px -10px rgba(2, 12, 27, 0.6);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: var(--font-sans);
+      background: var(--bg-page);
+      background-image: var(--bg-radial);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    /* Main 3D Viewport */
+    #viewport {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+      touch-action: none;
+    }
+    #viewport:active {
+      cursor: grabbing;
+    }
+    #viewport.hovering {
+      cursor: pointer;
+    }
+
+    /* Top Navigation Bar */
+    .topbar {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 14px;
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), var(--info));
+      display: grid;
+      place-items: center;
+      color: var(--accent-text);
+      font-weight: 800;
+      font-size: 13px;
+      letter-spacing: -0.02em;
+      flex-shrink: 0;
+      box-shadow: 0 2px 10px var(--accent-soft);
+    }
+
+    .brand-title {
+      font-size: 0.95rem;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      white-space: nowrap;
+    }
+
+    .brand-sub {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 3px;
+      gap: 3px;
+    }
+
+    .seg-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+      white-space: nowrap;
+    }
+
+    .seg-btn:hover {
+      color: var(--text);
+    }
+
+    .seg-btn[aria-selected="true"],
+    .seg-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      box-shadow: 0 2px 8px var(--accent-soft);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .icon-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--border-strong);
+      background: var(--accent-soft);
+    }
+
+    /* Sub-bar: Camera Focus / Infrastructure Presets */
+    .subbar {
+      position: fixed;
+      top: 74px;
+      left: 16px;
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      max-width: calc(100vw - 340px);
+    }
+
+    .pill-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: var(--shadow);
+      flex-wrap: wrap;
+    }
+
+    .pill-label {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-subtle);
+      padding: 0 8px 0 6px;
+    }
+
+    .pill-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      white-space: nowrap;
+    }
+
+    .pill-btn:hover {
+      color: var(--text);
+      background: var(--surface-muted);
+    }
+
+    .pill-btn.active {
+      background: var(--accent-soft);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    html[data-theme="light"] .pill-btn.active {
+      color: var(--accent);
+    }
+
+    /* Right Collapsible Control Drawer */
+    .drawer {
+      position: fixed;
+      top: 74px;
+      right: 16px;
+      bottom: 16px;
+      width: 300px;
+      z-index: 18;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+      transition: transform 0.22s ease, opacity 0.2s ease;
+    }
+
+    .drawer.collapsed {
+      transform: translateX(calc(100% + 24px));
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .drawer-title {
+      font-size: 0.84rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .drawer-body {
+      padding: 12px 14px 16px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      flex: 1;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    .kpi {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+    }
+
+    .kpi-label {
+      font-size: 0.67rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .kpi-val {
+      font-family: var(--font-mono);
+      font-size: 1.05rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .kpi-val.good { color: var(--good); }
+    .kpi-val.danger { color: var(--danger); }
+    .kpi-val.warn { color: var(--warn); }
+    .kpi-val.info { color: var(--info); }
+
+    .section-label {
+      font-size: 0.7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-subtle);
+      margin-bottom: 6px;
+    }
+
+    .scenario-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+
+    .mini-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 6px 6px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      text-align: center;
+    }
+
+    .mini-btn:hover {
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .mini-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: transparent;
+    }
+
+    .action-btn {
+      appearance: none;
+      width: 100%;
+      border: 1px solid var(--border-strong);
+      background: var(--accent-soft);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 700;
+      padding: 9px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+
+    .action-btn:hover {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .action-btn:active {
+      transform: scale(0.98);
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .control-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+    }
+
+    .control-name {
+      font-size: 0.77rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .control-code {
+      font-family: var(--font-mono);
+      font-size: 0.68rem;
+      color: var(--text-subtle);
+    }
+
+    .control-val {
+      font-family: var(--font-mono);
+      font-size: 0.76rem;
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    html[data-theme="blueprint"] .control-val {
+      color: var(--info);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      cursor: pointer;
+      height: 5px;
+    }
+
+    .toggle-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .toggle-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 9px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.77rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .toggle-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .toggle-item input {
+      accent-color: var(--accent);
+      width: 15px;
+      height: 15px;
+      cursor: pointer;
+    }
+
+    /* Bottom-Left Inspector & Legend Card */
+    .inspector {
+      position: fixed;
+      left: 16px;
+      bottom: 16px;
+      z-index: 16;
+      width: min(440px, calc(100vw - 340px));
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .inspector-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .crumb {
+      font-size: 0.69rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+    }
+
+    html[data-theme="blueprint"] .crumb {
+      color: var(--info);
+    }
+
+    .inspector-title {
+      font-size: 0.92rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .inspector-desc {
+      font-size: 0.78rem;
+      line-height: 1.45;
+      color: var(--text-muted);
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.71rem;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 99px;
+      flex-shrink: 0;
+    }
+
+    .hint-badge {
+      font-size: 0.68rem;
+      color: var(--text-subtle);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    @media (max-width: 960px) {
+      .subbar { max-width: calc(100vw - 32px); top: 112px; }
+      .drawer { top: 160px; width: 280px; }
+      .inspector { width: calc(100vw - 32px); }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="viewport" aria-label="Interactive 3D visualization of Anti-DoS-Valve and Collector architecture"></canvas>
+
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">3D</div>
+      <div>
+        <div class="brand-title">Anti-DoS-Valve Explorer</div>
+        <div class="brand-sub">Interactive Tomcat Valve &amp; Collector Architecture</div>
+      </div>
+    </div>
+
+    <div class="segmented" role="tablist" aria-label="Architecture View">
+      <button class="seg-btn active" role="tab" aria-selected="true" data-mode="single">1. Single Server &amp; Valve</button>
+      <button class="seg-btn" role="tab" aria-selected="false" data-mode="fleet">2. Fleet &amp; Collector</button>
+    </div>
+
+    <div class="topbar-right">
+      <div class="segmented" role="group" aria-label="Visual Theme">
+        <button class="seg-btn theme-btn" data-theme-val="light">Light</button>
+        <button class="seg-btn theme-btn" data-theme-val="dark">Dark</button>
+        <button class="seg-btn theme-btn" data-theme-val="cyber">Cyber</button>
+        <button class="seg-btn theme-btn" data-theme-val="blueprint">Blueprint</button>
+      </div>
+      <button class="icon-btn" id="btnPause" title="Pause or resume simulation">Pause</button>
+      <button class="icon-btn" id="btnDrawer" title="Toggle controls drawer">Controls</button>
+    </div>
+  </header>
+
+  <!-- Context Sub-Bar (Camera Stops & Infrastructure Presets) -->
+  <div class="subbar">
+    <!-- Camera focus stops (Single Server) -->
+    <div class="pill-group" id="singleCamGroup">
+      <span class="pill-label">Camera</span>
+      <button class="pill-btn active" data-cam="single-overview">Overview</button>
+      <button class="pill-btn" data-cam="single-gate">Valve Gate</button>
+      <button class="pill-btn" data-cam="single-slots">Zoom: Active Slot</button>
+    </div>
+
+    <!-- Infrastructure Presets (Fleet & Collector) -->
+    <div class="pill-group hidden" id="fleetPresetGroup">
+      <span class="pill-label">Topology</span>
+      <button class="pill-btn active" data-preset="single-sqlite">Single (FULL + SQLite)</button>
+      <button class="pill-btn" data-preset="prod-pg">Production Fleet (HEADLESS + OPERATOR + PostgreSQL)</button>
+      <button class="pill-btn" data-preset="forensics-mcp">Forensics (VIEWER + /mcp)</button>
+    </div>
+
+    <!-- Camera focus stops (Fleet) -->
+    <div class="pill-group hidden" id="fleetCamGroup">
+      <span class="pill-label">Focus</span>
+      <button class="pill-btn active" data-cam="fleet-overview">Fleet Overview</button>
+      <button class="pill-btn" data-cam="fleet-pipeline">Valve Pipeline</button>
+      <button class="pill-btn" data-cam="fleet-collector">Collector &amp; DB</button>
+    </div>
+  </div>
+
+  <!-- Right Control Drawer -->
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <span class="drawer-title" id="drawerTitle">Live Valve Simulation</span>
+      <button class="icon-btn" id="btnResetCam" style="padding:4px 8px;font-size:0.72rem;">Reset View</button>
+    </div>
+
+    <!-- Single Server Controls -->
+    <div class="drawer-body" id="singleControls">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Slot Countdown</div>
+          <div class="kpi-val info" id="kpiTimer">30.0s</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Locked Counters</div>
+          <div class="kpi-val warn" id="kpiLocked">0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Allowed / s</div>
+          <div class="kpi-val good" id="kpiAllowed">0.0</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Blocked 429 / s</div>
+          <div class="kpi-val danger" id="kpiBlocked">0.0</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">Time Speed (Real-Time Clock)</div>
+        <div class="scenario-row" style="grid-template-columns:repeat(4,1fr);">
+          <button class="mini-btn active" data-speed="1">1&times; Real</button>
+          <button class="mini-btn" data-speed="2">2&times;</button>
+          <button class="mini-btn" data-speed="5">5&times;</button>
+          <button class="mini-btn" data-speed="10">10&times;</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">Counter Scope (<code style="font-family:var(--font-mono);font-size:0.68rem;">counterScope</code>)</div>
+        <div class="scenario-row" style="grid-template-columns:repeat(2,1fr);">
+          <button class="mini-btn active" data-scope="CLIENT">Per IP (CLIENT)</button>
+          <button class="mini-btn" data-scope="SUBNET">Per Subnet (/24)</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">Traffic Scenario</div>
+        <div class="scenario-row">
+          <button class="mini-btn" data-scenario="normal">Normal</button>
+          <button class="mini-btn active" data-scenario="botflood">Bot Flood</button>
+          <button class="mini-btn" data-scenario="burst">Burst Spike</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <div class="control-top">
+          <div><span class="control-name">Max Requests / Slot</span> <span class="control-code">allowedRequestsPerSlot</span></div>
+          <span class="control-val" id="valThreshold">12</span>
+        </div>
+        <input type="range" id="slThreshold" min="5" max="26" step="1" value="12">
+      </div>
+
+      <div class="control">
+        <div class="control-top">
+          <div><span class="control-name">Slot Length</span> <span class="control-code">slotLength</span></div>
+          <span class="control-val" id="valSlotLen">30s</span>
+        </div>
+        <input type="range" id="slSlotLen" min="5" max="60" step="5" value="30">
+      </div>
+
+      <div class="control">
+        <div class="control-top">
+          <div><span class="control-name">Retained Carryover</span> <span class="control-code">shareOfRetained...</span></div>
+          <span class="control-val" id="valRetain">25%</span>
+        </div>
+        <input type="range" id="slRetain" min="0" max="80" step="5" value="25">
+      </div>
+
+      <div class="control">
+        <div class="control-top">
+          <div><span class="control-name">Hostile Bot Intensity</span></div>
+          <span class="control-val" id="valAttack">70%</span>
+        </div>
+        <input type="range" id="slAttack" min="0" max="100" step="5" value="70">
+      </div>
+
+      <div>
+        <div class="section-label">Monitor Mode</div>
+        <div class="scenario-row">
+          <button class="mini-btn active" data-vmode="BLOCKING">BLOCKING</button>
+          <button class="mini-btn" data-vmode="MARKING">MARKING</button>
+          <button class="mini-btn" data-vmode="SIMULATION">SIMULATION</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Fleet & Collector Controls -->
+    <div class="drawer-body hidden" id="fleetControls">
+      <div class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Tomcat Nodes</div>
+          <div class="kpi-val info" id="kpiNodes">3</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Valves / Node</div>
+          <div class="kpi-val good" id="kpiValves">3</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Storage Engine</div>
+          <div class="kpi-val warn" id="kpiDb">SQLite</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Collector Mode</div>
+          <div class="kpi-val info" id="kpiCMode">FULL</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">Interactive Action</div>
+        <button class="action-btn" id="btnPushRule">Push Dynamic Mitigation Rule</button>
+      </div>
+
+      <div>
+        <div class="section-label">Information Flow Layers</div>
+        <div class="toggle-list">
+          <label class="toggle-item">
+            <span class="toggle-left"><span class="swatch" style="background:var(--info)"></span>Status Polling (/antidos-status)</span>
+            <input type="checkbox" id="chkFlowPoll" checked>
+          </label>
+          <label class="toggle-item">
+            <span class="toggle-left"><span class="swatch" style="background:var(--good)"></span>DB Persistence &amp; Rollups</span>
+            <input type="checkbox" id="chkFlowDb" checked>
+          </label>
+          <label class="toggle-item">
+            <span class="toggle-left"><span class="swatch" style="background:var(--warn)"></span>Dynamic Mitigation Rule Sync</span>
+            <input type="checkbox" id="chkFlowRules" checked>
+          </label>
+          <label class="toggle-item">
+            <span class="toggle-left"><span class="swatch" style="background:var(--violet)"></span>AI Forensics (/mcp Read-Only)</span>
+            <input type="checkbox" id="chkFlowMcp" checked>
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <div class="section-label">Multi-Valve Pipeline Order</div>
+        <div style="font-size:0.75rem;line-height:1.5;color:var(--text-muted);display:flex;flex-direction:column;gap:6px;">
+          <div><strong style="color:var(--warn)">1. Mitigation &amp; Status Valve:</strong> Enforces dynamic IP/UA rules synced from Collector and serves central status.</div>
+          <div><strong style="color:var(--info)">2. Subnet Counter Valve:</strong> Tracks <code>/24</code> &amp; <code>/64</code> prefixes to spot rotating residential proxy pools.</div>
+          <div><strong style="color:var(--danger)">3. App-Blocking Valve:</strong> Strict per-IP rate limiting (<code>HTTP 429</code>) protecting heavy app routes.</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Bottom-Left Inspector & Legend -->
+  <section class="inspector" aria-live="polite">
+    <div class="inspector-head">
+      <span class="crumb" id="inspCrumb">Single Server &rsaquo; Overview</span>
+      <span class="hint-badge">Drag to orbit &bull; Right/Shift-drag to pan &bull; Scroll to zoom &bull; Click to inspect</span>
+    </div>
+    <div class="inspector-title" id="inspTitle">Apache Tomcat Request Pipeline</div>
+    <div class="inspector-desc" id="inspDesc">
+      Anti-DoS-Valve sits inside Tomcat's request pipeline before your web applications. Intranet traffic bypasses counting via alwaysAllowedIps, while excessive bot requests overflow the sliding window slots and are rejected with HTTP 429.
+    </div>
+    <div class="legend-row" id="legendRow"></div>
+  </section>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* =========================================================================
+       * 1. THEME PALETTES FOR 3D CANVAS RENDERING
+       * =======================================================================*/
+      var THEMES = {
+        light: {
+          gridLine: 'rgba(148, 163, 184, 0.28)',
+          gridMajor: 'rgba(100, 116, 139, 0.36)',
+          chassisFill: ['rgba(255,255,255,0.78)', 'rgba(226,232,240,0.78)', 'rgba(241,245,249,0.78)'],
+          chassisEdge: 'rgba(100, 116, 139, 0.45)',
+          valveGlass: ['rgba(59,130,246,0.22)', 'rgba(37,99,235,0.28)', 'rgba(96,165,250,0.18)'],
+          valveEdge: '#2563eb',
+          slotGlass: ['rgba(255,255,255,0.55)', 'rgba(203,213,225,0.42)', 'rgba(226,232,240,0.48)'],
+          slotActiveGlass: ['rgba(14,165,233,0.24)', 'rgba(2,132,199,0.28)', 'rgba(56,189,248,0.22)'],
+          slotEdge: 'rgba(71, 85, 105, 0.42)',
+          slotActiveEdge: '#0284c7',
+          webappFill: ['#ffffff', '#dbeafe', '#eff6ff'],
+          webappEdge: '#3b82f6',
+          nodeFill: ['#ffffff', '#e2e8f0', '#f1f5f9'],
+          nodeEdge: '#64748b',
+          dbFill: ['#eff6ff', '#bfdbfe', '#3b82f6'],
+          dbEdge: '#2563eb',
+          intranet: '#10b981',
+          crawler: '#3b82f6',
+          friendly: '#0d9488',
+          hostile: '#ef4444',
+          marked: '#f59e0b',
+          poll: '#0284c7',
+          persist: '#10b981',
+          rule: '#d97706',
+          mcp: '#7c3aed',
+          thresholdPlane: 'rgba(239, 68, 68, 0.22)',
+          thresholdEdge: '#dc2626',
+          labelBg: 'rgba(255, 255, 255, 0.92)',
+          labelBorder: 'rgba(148, 163, 184, 0.5)',
+          labelText: '#0f172a',
+          labelSub: '#475569',
+          glow: 0
+        },
+        dark: {
+          gridLine: 'rgba(148, 163, 184, 0.13)',
+          gridMajor: 'rgba(56, 189, 248, 0.22)',
+          chassisFill: ['rgba(30,41,59,0.75)', 'rgba(15,23,42,0.85)', 'rgba(22,33,54,0.8)'],
+          chassisEdge: 'rgba(148, 163, 184, 0.38)',
+          valveGlass: ['rgba(56,189,248,0.2)', 'rgba(14,165,233,0.28)', 'rgba(56,189,248,0.14)'],
+          valveEdge: '#38bdf8',
+          slotGlass: ['rgba(30,41,59,0.48)', 'rgba(15,23,42,0.58)', 'rgba(22,33,54,0.52)'],
+          slotActiveGlass: ['rgba(56,189,248,0.22)', 'rgba(2,132,199,0.32)', 'rgba(14,165,233,0.2)'],
+          slotEdge: 'rgba(148, 163, 184, 0.36)',
+          slotActiveEdge: '#38bdf8',
+          webappFill: ['#1e293b', '#0f172a', '#162238'],
+          webappEdge: '#38bdf8',
+          nodeFill: ['#1e293b', '#0f172a', '#172338'],
+          nodeEdge: '#475569',
+          dbFill: ['#1e3a5f', '#0f2342', '#38bdf8'],
+          dbEdge: '#38bdf8',
+          intranet: '#34d399',
+          crawler: '#60a5fa',
+          friendly: '#2dd4bf',
+          hostile: '#f87171',
+          marked: '#fbbf24',
+          poll: '#38bdf8',
+          persist: '#34d399',
+          rule: '#fbbf24',
+          mcp: '#a78bfa',
+          thresholdPlane: 'rgba(248, 113, 113, 0.22)',
+          thresholdEdge: '#f87171',
+          labelBg: 'rgba(15, 23, 42, 0.9)',
+          labelBorder: 'rgba(148, 163, 184, 0.32)',
+          labelText: '#f1f5f9',
+          labelSub: '#94a3b8',
+          glow: 6
+        },
+        cyber: {
+          gridLine: 'rgba(0, 240, 255, 0.14)',
+          gridMajor: 'rgba(0, 240, 255, 0.34)',
+          chassisFill: ['rgba(12,24,54,0.68)', 'rgba(5,11,28,0.82)', 'rgba(9,18,42,0.75)'],
+          chassisEdge: 'rgba(0, 240, 255, 0.55)',
+          valveGlass: ['rgba(0,240,255,0.2)', 'rgba(0,180,255,0.3)', 'rgba(0,240,255,0.14)'],
+          valveEdge: '#00f0ff',
+          slotGlass: ['rgba(10,20,46,0.52)', 'rgba(4,9,24,0.62)', 'rgba(8,16,38,0.55)'],
+          slotActiveGlass: ['rgba(0,240,255,0.26)', 'rgba(0,170,220,0.34)', 'rgba(0,240,255,0.2)'],
+          slotEdge: 'rgba(0, 240, 255, 0.42)',
+          slotActiveEdge: '#00f0ff',
+          webappFill: ['#0c1c3e', '#060e24', '#091532'],
+          webappEdge: '#00f0ff',
+          nodeFill: ['#0c1b3b', '#050c1f', '#09142e'],
+          nodeEdge: '#00c8ff',
+          dbFill: ['#0e2a4f', '#061530', '#00f0ff'],
+          dbEdge: '#00f0ff',
+          intranet: '#00ff9d',
+          crawler: '#38bdf8',
+          friendly: '#00f0ff',
+          hostile: '#ff2a85',
+          marked: '#ffb800',
+          poll: '#00f0ff',
+          persist: '#00ff9d',
+          rule: '#ffb800',
+          mcp: '#d946ef',
+          thresholdPlane: 'rgba(255, 42, 133, 0.25)',
+          thresholdEdge: '#ff2a85',
+          labelBg: 'rgba(6, 12, 28, 0.9)',
+          labelBorder: 'rgba(0, 240, 255, 0.45)',
+          labelText: '#e6fbff',
+          labelSub: '#7dd3fc',
+          glow: 14
+        },
+        blueprint: {
+          gridLine: 'rgba(186, 230, 253, 0.16)',
+          gridMajor: 'rgba(224, 242, 254, 0.34)',
+          chassisFill: ['rgba(18,55,100,0.62)', 'rgba(10,35,66,0.72)', 'rgba(14,45,84,0.68)'],
+          chassisEdge: 'rgba(224, 242, 254, 0.72)',
+          valveGlass: ['rgba(125,211,252,0.2)', 'rgba(56,189,248,0.26)', 'rgba(186,230,253,0.16)'],
+          valveEdge: '#e0f2fe',
+          slotGlass: ['rgba(14,46,86,0.45)', 'rgba(10,34,66,0.55)', 'rgba(12,40,76,0.5)'],
+          slotActiveGlass: ['rgba(186,230,253,0.24)', 'rgba(125,211,252,0.32)', 'rgba(224,242,254,0.2)'],
+          slotEdge: 'rgba(186, 230, 253, 0.5)',
+          slotActiveEdge: '#ffffff',
+          webappFill: ['#123866', '#0b2546', '#0f2f58'],
+          webappEdge: '#bae6fd',
+          nodeFill: ['#123866', '#0b2546', '#0f2f58'],
+          nodeEdge: '#bae6fd',
+          dbFill: ['#164378', '#0c2a50', '#bae6fd'],
+          dbEdge: '#e0f2fe',
+          intranet: '#6ee7b7',
+          crawler: '#93c5fd',
+          friendly: '#7dd3fc',
+          hostile: '#fda4af',
+          marked: '#fde047',
+          poll: '#7dd3fc',
+          persist: '#6ee7b7',
+          rule: '#fde047',
+          mcp: '#ddd6fe',
+          thresholdPlane: 'rgba(253, 164, 175, 0.24)',
+          thresholdEdge: '#fda4af',
+          labelBg: 'rgba(10, 35, 66, 0.92)',
+          labelBorder: 'rgba(186, 230, 253, 0.55)',
+          labelText: '#f0f9ff',
+          labelSub: '#bae6fd',
+          glow: 2
+        }
+      };
+
+      /* =========================================================================
+       * 2. APPLICATION STATE & CAMERA PRESETS
+       * =======================================================================*/
+      var CAM_PRESETS = {
+        'single-overview': { yaw: -0.44, pitch: 0.48, zoom: 1.0, tx: 0.2, ty: 0.45, tz: 0.0 },
+        'single-gate':     { yaw: -0.32, pitch: 0.38, zoom: 1.52, tx: -0.85, ty: 0.65, tz: 0.1 },
+        'single-slots':    { yaw: -0.24, pitch: 0.44, zoom: 2.35, tx: -0.75, ty: 0.72, tz: 0.25 },
+        'fleet-overview':  { yaw: -0.44, pitch: 0.50, zoom: 0.94, tx: 0.3, ty: 0.5, tz: 0.0 },
+        'fleet-pipeline':  { yaw: -0.34, pitch: 0.36, zoom: 1.72, tx: -3.2, ty: 1.0, tz: -1.6 },
+        'fleet-collector': { yaw: -0.52, pitch: 0.46, zoom: 1.48, tx: 2.3, ty: 0.55, tz: 0.2 }
+      };
+
+      var state = {
+        theme: document.documentElement.getAttribute('data-theme') || 'light',
+        mode: 'single', // 'single' | 'fleet'
+        preset: 'single-sqlite', // 'single-sqlite' | 'prod-pg' | 'forensics-mcp'
+        activeCam: 'single-overview',
+        paused: false,
+        reducedMotion: window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+
+        // Single-server simulation parameters
+        threshold: 12,
+        slotLengthSec: 30,
+        timeScale: 1, // 1 = real-time, 2, 5, 10
+        counterScope: 'CLIENT', // 'CLIENT' | 'SUBNET'
+        retainPct: 25,
+        attackIntensity: 70,
+        monitorMode: 'BLOCKING', // 'BLOCKING' | 'MARKING' | 'SIMULATION'
+
+        // Fleet flow layer toggles
+        flows: { poll: true, db: true, rules: true, mcp: true },
+        rulePulseTimer: 0,
+
+        // Camera (current + target for spring smoothing)
+        cam: Object.assign({}, CAM_PRESETS['single-overview']),
+        camTarget: Object.assign({}, CAM_PRESETS['single-overview']),
+
+        // Hover / Selection
+        hoveredId: null,
+        selectedId: null,
+        mouseX: 0,
+        mouseY: 0,
+        pivotFlash: 0,
+
+        // Live metrics
+        allowedWindow: [],
+        blockedWindow: []
+      };
+
+      /* =========================================================================
+       * 3. INSPECTOR DESCRIPTIONS
+       * =======================================================================*/
+      var INSPECT_INFO = {
+        'single-overview': {
+          crumb: 'Single Server › Overview',
+          title: 'Apache Tomcat Request Pipeline',
+          desc: 'Anti-DoS-Valve sits inside Tomcat before your web applications. Intranet traffic bypasses counting via alwaysAllowedIps, while hostile requests overflow the sliding window slots and are rejected with HTTP 429.'
+        },
+        'single-gate': {
+          crumb: 'Single Server › Valve Gate',
+          title: 'Request Filtering & HTTP 429 Enforcement',
+          desc: 'Every incoming HTTP request is checked in sub-microseconds using lock-free ConcurrentHashMap & LongAdder counters. Exceeding allowedRequestsPerSlot triggers immediate deflection without touching backend webapps.'
+        },
+        'single-slots': {
+          crumb: 'Single Server › Active Slot & IP Counters',
+          title: 'Inside the Active Slot (Per-IP / Per-Subnet Counters)',
+          desc: 'All relevant traffic enters the single active slot and increments its matching IP or /24 subnet counter (+1). When the real-time slot clock hits 0.0s, counters reset and immediately pre-fill with their retained carryover base.'
+        },
+        'valve-box': {
+          crumb: 'Component › Anti-DoS-Valve',
+          title: 'Anti-DoS-Valve (Catalina ValveBase)',
+          desc: 'Zero-dependency Tomcat Valve managing sliding time slots, subnet or client IP counters, alwaysAllowedIps bypass, and a self-contained /antidos-status telemetry endpoint.'
+        },
+        'webapp-portal': {
+          crumb: 'WebApp › /portal',
+          title: 'Public Web Application (/portal)',
+          desc: 'Protected by Anti-DoS-Valve. Receives legitimate intranet, search engine, and friendly user traffic while abusive floods are absorbed upstream.'
+        },
+        'webapp-catalog': {
+          crumb: 'WebApp › /catalog',
+          title: 'High-Cost Catalog Application (/catalog)',
+          desc: 'Frequent target for automated scrapers and bot floods. Rate-limiting at the Valve layer prevents expensive database queries from exhausting Tomcat worker threads.'
+        },
+        'webapp-api': {
+          crumb: 'WebApp › /api',
+          title: 'Application API (/api)',
+          desc: 'Serves structured data to frontend clients and internal integrations. Protected against credential stuffing and scraping bursts.'
+        },
+        'fleet-node': {
+          crumb: 'Fleet › Tomcat Server Node',
+          title: 'Multi-Valve Tomcat Pipeline',
+          desc: 'Each Tomcat node chains 3 specialized Valves: (1) Mitigation & Status Valve for dynamic rules, (2) Subnet Counter Valve for /24 & /64 botnet detection, and (3) App-Blocking Valve for strict per-IP HTTP 429 limits.'
+        },
+        'fleet-mitigation': {
+          crumb: 'Valve Layer 1 › Mitigation & Status',
+          title: 'Mitigation & Status Valve',
+          desc: 'First in the chain. Enforces dynamic IP/CIDR and User-Agent rules pushed by the Collector and exposes consolidated telemetry on /antidos-status.'
+        },
+        'fleet-subnet': {
+          crumb: 'Valve Layer 2 › Subnet Counter',
+          title: 'Subnet Counter Valve (/24 & /64)',
+          desc: 'Aggregates requests by network prefix (counterScope="SUBNET") to catch distributed proxy pools that stay below individual IP thresholds.'
+        },
+        'fleet-blocking': {
+          crumb: 'Valve Layer 3 › App-Blocking',
+          title: 'App-Blocking Valve (Per-IP 429)',
+          desc: 'Enforces strict per-IP sliding window limits on expensive application routes, immediately returning HTTP 429 when thresholds are crossed.'
+        },
+        'collector-full': {
+          crumb: 'Collector Mode › FULL',
+          title: 'Collector [FULL] — All-in-One Service',
+          desc: 'Zero-ops single instance: polls all Valves via Virtual Threads, enriches IPs (ASN/Geo/Crawlers), writes to local SQLite, serves the HTMX web dashboard, and pushes dynamic mitigation rules.'
+        },
+        'collector-headless': {
+          crumb: 'Collector Mode › HEADLESS',
+          title: 'Collector [HEADLESS] — Ingestion Worker',
+          desc: 'Runs background polling, asynchronous IP/ASN enrichment, rollup aggregation, and daily reports with no exposed HTTP dashboard — ideal for hardened backend networks.'
+        },
+        'collector-operator': {
+          crumb: 'Collector Mode › OPERATOR',
+          title: 'Collector [OPERATOR] — Console & Rules',
+          desc: 'Provides the interactive dashboard, operator annotations, and dynamic mitigation rule sync without running duplicate polling or maintenance workers.'
+        },
+        'collector-viewer': {
+          crumb: 'Collector Mode › VIEWER',
+          title: 'Collector [VIEWER] — Strict Read-Only',
+          desc: 'Opens an offline SQLite snapshot in SQLITE_OPEN_READONLY mode with zero polling and zero writes — safe for post-incident forensic analysis.'
+        },
+        'db-sqlite': {
+          crumb: 'Storage › SQLite',
+          title: 'SQLite Database (Zero-Ops WAL)',
+          desc: 'Embedded single-file database managed via Flyway migrations. Ideal for single-collector deployments and portable forensic snapshots.'
+        },
+        'db-pg': {
+          crumb: 'Storage › PostgreSQL',
+          title: 'PostgreSQL Fleet Database',
+          desc: 'Shared production database enabling split HEADLESS + OPERATOR collector instances, concurrent analytics, and long-term subnet rollups.'
+        },
+        'mcp-node': {
+          crumb: 'AI Forensics › /mcp',
+          title: 'Model Context Protocol (/mcp) Interface',
+          desc: 'Zero-dependency Streamable HTTP endpoint allowing AI agents to run curated diagnostics and guarded read-only forensic SQL against an isolated DB pool.'
+        }
+      };
+
+      /* =========================================================================
+       * 4. SINGLE-SERVER LIVE SIMULATION ENGINE (1 ACTIVE SLOT, PER-IP/SUBNET)
+       * =======================================================================*/
+      var CLIENT_SOURCES = [
+        { id: 'crawler', ip: '198.51.100.14', subnet: '198.51.100.0/24', label: 'Search Engine', kind: 'crawler',  laneZ: -0.65 },
+        { id: 'userA',   ip: '203.0.113.21',  subnet: '203.0.113.0/24',  label: 'Friendly A',    kind: 'friendly', laneZ:  0.05 },
+        { id: 'userB',   ip: '203.0.113.87',  subnet: '203.0.113.0/24',  label: 'Friendly B',    kind: 'friendly', laneZ:  0.40 },
+        { id: 'bot1',    ip: '192.0.2.41',    subnet: '192.0.2.0/24',    label: 'Bot #1',        kind: 'hostile',  laneZ:  1.05 },
+        { id: 'bot2',    ip: '192.0.2.42',    subnet: '192.0.2.0/24',    label: 'Bot #2',        kind: 'hostile',  laneZ:  1.42 }
+      ];
+
+      var sim = {
+        slotSeq: 1,
+        slotRemainingSec: 30,
+        rolloverFlash: 0,
+        counters: {}, // key -> { key, kind, count, retained, locked, blockedCount, hitFlash }
+        history: [],  // compact past slot summaries [{ seq, total, blocked, peak }]
+        particles: [],
+        badges: [],
+        shieldFlash: 0,
+        appFlash: { portal: 0, catalog: 0, api: 0 },
+        spawnAcc: { intranet: 0, crawler: 0, userA: 0, userB: 0, bot1: 0, bot2: 0 }
+      };
+
+      function getActiveBuckets() {
+        if (state.counterScope === 'SUBNET') {
+          return [
+            { key: '198.51.100.0/24', kind: 'crawler',  tag: 'Crawler /24',  z: -0.78 },
+            { key: '203.0.113.0/24',  kind: 'friendly', tag: 'Users /24',    z:  0.22 },
+            { key: '192.0.2.0/24',    kind: 'hostile',  tag: 'Bots /24 (2)', z:  1.22 }
+          ];
+        }
+        return [
+          { key: '198.51.100.14', kind: 'crawler',  tag: 'Crawler',  z: -0.92 },
+          { key: '203.0.113.21',  kind: 'friendly', tag: 'User A',   z: -0.34 },
+          { key: '203.0.113.87',  kind: 'friendly', tag: 'User B',   z:  0.24 },
+          { key: '192.0.2.41',    kind: 'hostile',  tag: 'Bot #1',   z:  0.82 },
+          { key: '192.0.2.42',    kind: 'hostile',  tag: 'Bot #2',   z:  1.40 }
+        ];
+      }
+
+      function initCounters(seedRetained) {
+        var next = {};
+        getActiveBuckets().forEach(function (b) {
+          next[b.key] = {
+            key: b.key,
+            kind: b.kind,
+            count: 0,
+            retained: seedRetained && b.kind === 'hostile' ? Math.min(3, Math.floor(state.threshold * 0.25)) : 0,
+            locked: false,
+            blockedCount: 0,
+            hitFlash: 0
+          };
+        });
+        sim.counters = next;
+      }
+      initCounters(true);
+
+      function rolloverSlot() {
+        var total = 0, blocked = 0, peak = 0;
+        Object.keys(sim.counters).forEach(function (k) {
+          var c = sim.counters[k];
+          total += c.count;
+          blocked += c.blockedCount;
+          peak = Math.max(peak, c.count + c.retained);
+        });
+        sim.history.unshift({ seq: sim.slotSeq, total: total, blocked: blocked, peak: peak });
+        if (sim.history.length > 4) sim.history.pop();
+
+        sim.slotSeq += 1;
+        sim.slotRemainingSec = state.slotLengthSec;
+        sim.rolloverFlash = 1.0;
+
+        // Reset counters to 0 and immediately populate retained carryover from previous slot
+        var ratio = state.retainPct / 100;
+        var capRetain = Math.max(0, Math.round(state.threshold * 0.92));
+        Object.keys(sim.counters).forEach(function (k) {
+          var c = sim.counters[k];
+          var prevEffective = c.count + c.retained;
+          var carried = Math.min(capRetain, Math.round(prevEffective * ratio));
+          c.count = 0;
+          c.retained = carried;
+          c.locked = false;
+          c.blockedCount = 0;
+          c.hitFlash = carried > 0 ? 0.9 : 0;
+        });
+
+        sim.badges.push({
+          text: state.retainPct > 0 ? ('SLOT #' + sim.slotSeq + ' • +RETAINED') : ('SLOT #' + sim.slotSeq + ' RESET'),
+          x: -0.75, y: 1.95, z: 0.2, life: 1.5, colorKey: 'poll'
+        });
+      }
+
+      function getBucketForSource(srcId) {
+        var src = CLIENT_SOURCES.find(function (s) { return s.id === srcId; });
+        if (!src) return null;
+        var key = state.counterScope === 'SUBNET' ? src.subnet : src.ip;
+        var buckets = getActiveBuckets();
+        for (var i = 0; i < buckets.length; i++) {
+          if (buckets[i].key === key) return buckets[i];
+        }
+        return buckets[0];
+      }
+
+      function spawnSingleParticle(srcId) {
+        var isIntranet = (srcId === 'intranet');
+        var src = isIntranet ? null : CLIENT_SOURCES.find(function (s) { return s.id === srcId; });
+        var kind = isIntranet ? 'intranet' : src.kind;
+        var laneZ = isIntranet ? -1.55 : src.laneZ;
+        var bucket = isIntranet ? null : getBucketForSource(srcId);
+
+        var targetApp = kind === 'hostile'
+          ? (Math.random() < 0.65 ? 'catalog' : 'api')
+          : kind === 'crawler'
+          ? (Math.random() < 0.6 ? 'portal' : 'catalog')
+          : kind === 'intranet'
+          ? (Math.random() < 0.5 ? 'portal' : 'api')
+          : (['portal', 'catalog', 'api'][Math.floor(Math.random() * 3)]);
+
+        var targetZ = targetApp === 'portal' ? -1.25 : targetApp === 'catalog' ? 0.0 : 1.25;
+        sim.particles.push({
+          srcId: srcId,
+          kind: kind,
+          bucketKey: bucket ? bucket.key : null,
+          bucketZ: bucket ? bucket.z : -1.55,
+          x: -5.4,
+          y: isIntranet ? 1.18 : 0.42,
+          z: laneZ + (Math.random() - 0.5) * 0.08,
+          vx: 2.55,
+          vy: 0,
+          vz: 0,
+          targetApp: targetApp,
+          targetZ: targetZ,
+          checked: false,
+          blocked: false,
+          marked: false,
+          life: 1.0
+        });
+      }
+
+      function updateSingleSim(realDt, nowMs) {
+        if (realDt <= 0) return;
+        var simDt = realDt * state.timeScale;
+
+        // Real-time countdown (scaled only by explicit timeScale)
+        sim.slotRemainingSec -= simDt;
+        if (sim.slotRemainingSec <= 0) {
+          rolloverSlot();
+        }
+
+        // Realistic per-source request rates (req / simulated second)
+        var atk = state.attackIntensity / 100;
+        var rates = {
+          intranet: 0.45,
+          crawler:  0.30,
+          userA:    0.35,
+          userB:    0.28,
+          bot1:     0.12 + atk * 1.15,
+          bot2:     0.08 + atk * 0.85
+        };
+
+        Object.keys(rates).forEach(function (srcId) {
+          sim.spawnAcc[srcId] += rates[srcId] * simDt;
+          while (sim.spawnAcc[srcId] >= 1) {
+            sim.spawnAcc[srcId] -= 1;
+            if (sim.particles.length < 95) spawnSingleParticle(srcId);
+          }
+        });
+
+        sim.shieldFlash = Math.max(0, sim.shieldFlash - realDt * 2.4);
+        sim.rolloverFlash = Math.max(0, sim.rolloverFlash - realDt * 1.5);
+        sim.appFlash.portal = Math.max(0, sim.appFlash.portal - realDt * 2.5);
+        sim.appFlash.catalog = Math.max(0, sim.appFlash.catalog - realDt * 2.5);
+        sim.appFlash.api = Math.max(0, sim.appFlash.api - realDt * 2.5);
+
+        Object.keys(sim.counters).forEach(function (k) {
+          sim.counters[k].hitFlash = Math.max(0, sim.counters[k].hitFlash - realDt * 3.0);
+        });
+
+        // Particle travel speed scales gently so animation stays crisp at 1x..10x
+        var moveDt = realDt * Math.min(2.6, 0.85 + state.timeScale * 0.22);
+
+        for (var i = sim.particles.length - 1; i >= 0; i--) {
+          var p = sim.particles[i];
+          if (p.blocked) {
+            p.x += p.vx * moveDt;
+            p.y += p.vy * moveDt;
+            p.z += p.vz * moveDt;
+            p.vy -= 5.4 * moveDt;
+            p.life -= realDt * 1.15;
+            if (p.life <= 0) sim.particles.splice(i, 1);
+            continue;
+          }
+
+          p.x += p.vx * moveDt;
+
+          // Before Valve: curve smoothly directly toward this client's IP/Subnet counter column!
+          if (!p.checked) {
+            if (p.x > -3.2) {
+              p.z += (p.bucketZ - p.z) * Math.min(1, moveDt * 4.5);
+            }
+          }
+
+          // Check at Active Slot Counter (x ~ -0.95)
+          if (!p.checked && p.x >= -0.95) {
+            p.checked = true;
+            if (p.kind === 'intranet') {
+              state.allowedWindow.push(nowMs);
+            } else {
+              var c = sim.counters[p.bucketKey];
+              if (c) {
+                var alreadyLocked = c.locked;
+                if (!alreadyLocked) {
+                  c.count += 1;
+                }
+                c.hitFlash = 1.0;
+                var effective = c.count + c.retained;
+
+                if (alreadyLocked || effective > state.threshold) {
+                  if (state.monitorMode === 'BLOCKING') {
+                    c.locked = true;
+                    c.blockedCount += 1;
+                    p.blocked = true;
+                    p.vx = -1.45 - Math.random() * 0.6;
+                    p.vy = 2.6 + Math.random() * 0.8;
+                    p.vz = (Math.random() - 0.5) * 0.6;
+                    sim.shieldFlash = 1.0;
+                    state.blockedWindow.push(nowMs);
+                    if (sim.badges.length < 14) {
+                      sim.badges.push({ text: '429', x: -0.75, y: 0.75 + Math.min(1.1, effective / 18), z: p.bucketZ, life: 1.0, colorKey: 'hostile' });
+                    }
+                  } else {
+                    p.marked = true;
+                    state.allowedWindow.push(nowMs);
+                    if (sim.badges.length < 12) {
+                      sim.badges.push({
+                        text: state.monitorMode === 'MARKING' ? 'MARKED' : 'SIM',
+                        x: -0.75, y: 0.9, z: p.bucketZ, life: 1.0, colorKey: 'marked'
+                      });
+                    }
+                  }
+                } else {
+                  state.allowedWindow.push(nowMs);
+                  if (sim.badges.length < 14) {
+                    var barTopY = 0.28 + Math.min(1.4, (effective / 26) * 1.25);
+                    sim.badges.push({ text: '+1', x: -0.75, y: barTopY + 0.12, z: p.bucketZ, life: 0.72, colorKey: p.kind });
+                  }
+                }
+              }
+            }
+          }
+
+          // After Valve: route cleanly to target WebApp
+          if (p.checked && !p.blocked) {
+            p.z += (p.targetZ - p.z) * Math.min(1, moveDt * 3.8);
+            p.y += (0.55 - p.y) * Math.min(1, moveDt * 3.5);
+          }
+
+          if (p.x >= 2.75) {
+            sim.appFlash[p.targetApp] = 1.0;
+            sim.particles.splice(i, 1);
+          }
+        }
+
+        // Update floating badges
+        for (var b = sim.badges.length - 1; b >= 0; b--) {
+          sim.badges[b].y += realDt * 0.75;
+          sim.badges[b].life -= realDt * 0.95;
+          if (sim.badges[b].life <= 0) sim.badges.splice(b, 1);
+        }
+
+        // Trim rolling 2s KPI windows
+        var cutoff = nowMs - 2000;
+        while (state.allowedWindow.length && state.allowedWindow[0] < cutoff) state.allowedWindow.shift();
+        while (state.blockedWindow.length && state.blockedWindow[0] < cutoff) state.blockedWindow.shift();
+      }
+
+      /* =========================================================================
+       * 5. ZERO-DEPENDENCY 3D PROJECTION & CANVAS RENDERER
+       * =======================================================================*/
+      var canvas = document.getElementById('viewport');
+      var ctx = canvas.getContext('2d');
+      var W = 1280, H = 720, DPR = 1;
+
+      function resizeCanvas() {
+        DPR = Math.min(window.devicePixelRatio || 1, 2);
+        W = window.innerWidth;
+        H = window.innerHeight;
+        canvas.width = Math.round(W * DPR);
+        canvas.height = Math.round(H * DPR);
+        canvas.style.width = W + 'px';
+        canvas.style.height = H + 'px';
+      }
+      resizeCanvas();
+      window.addEventListener('resize', resizeCanvas);
+
+      // Project 3D world point -> 2D screen + camera-space depth
+      function project(x, y, z) {
+        var c = state.cam;
+        var dx = x - c.tx;
+        var dy = y - c.ty;
+        var dz = z - c.tz;
+
+        var cy = Math.cos(c.yaw), sy = Math.sin(c.yaw);
+        var cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
+
+        // Rotate around Y (yaw): +Z faces camera at yaw=0
+        var rx = dx * cy - dz * sy;
+        var rz = dx * sy + dz * cy;
+        // Rotate around X (pitch > 0 looks down from above: back (-rz) rises, front (+rz) drops)
+        var ry = dy * cp - rz * sp;
+        var rz2 = dy * sp + rz * cp;
+
+        // Physically correct perspective: larger rz2 = closer to camera
+        var camDist = 22;
+        var persp = camDist / Math.max(4, camDist - rz2 * 0.48);
+        var baseScale = Math.min(W, H) * 0.088 * c.zoom * persp;
+
+        // Offset slightly left so right drawer doesn't obscure center
+        var drawerOffset = document.getElementById('drawer').classList.contains('collapsed') ? 0 : -110;
+        var sx = W * 0.5 + drawerOffset + rx * baseScale;
+        var sy = H * 0.53 - ry * baseScale;
+
+        // depth: larger = farther from camera (for back-to-front Painter's sorting)
+        return { x: sx, y: sy, depth: -rz2, scale: baseScale };
+      }
+
+      // Draw queue for Painter's algorithm
+      var drawQueue = [];
+      var hitRegions = [];
+
+      function pushDraw(depth, fn) {
+        drawQueue.push({ depth: depth, fn: fn });
+      }
+
+      function polyPath(pts) {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+        ctx.closePath();
+      }
+
+      function registerHitBox(id, pts, depth) {
+        if (!id) return;
+        var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (var i = 0; i < pts.length; i++) {
+          if (pts[i].x < minX) minX = pts[i].x;
+          if (pts[i].x > maxX) maxX = pts[i].x;
+          if (pts[i].y < minY) minY = pts[i].y;
+          if (pts[i].y > maxY) maxY = pts[i].y;
+        }
+        hitRegions.push({ id: id, minX: minX, maxX: maxX, minY: minY, maxY: maxY, depth: depth });
+      }
+
+      // 3D Axis-Aligned Box with face culling & depth sorting
+      function queueBox(opts) {
+        var cx = opts.x, cy = opts.y, cz = opts.z;
+        var hx = opts.w * 0.5, hy = opts.h * 0.5, hz = opts.d * 0.5;
+        var corners = [
+          project(cx - hx, cy - hy, cz - hz), // 0
+          project(cx + hx, cy - hy, cz - hz), // 1
+          project(cx + hx, cy - hy, cz + hz), // 2
+          project(cx - hx, cy - hy, cz + hz), // 3
+          project(cx - hx, cy + hy, cz - hz), // 4
+          project(cx + hx, cy + hy, cz - hz), // 5
+          project(cx + hx, cy + hy, cz + hz), // 6
+          project(cx - hx, cy + hy, cz + hz)  // 7
+        ];
+
+        var centerP = project(cx, cy, cz);
+        if (opts.hitId) registerHitBox(opts.hitId, corners, centerP.depth);
+
+        var faces = [
+          { idx: [4, 5, 6, 7], shade: 0 }, // top
+          { idx: [0, 3, 7, 4], shade: 1 }, // -X
+          { idx: [1, 2, 6, 5], shade: 1 }, // +X
+          { idx: [3, 2, 6, 7], shade: 2 }, // +Z
+          { idx: [0, 1, 5, 4], shade: 2 }  // -Z
+        ];
+
+        var isHighlighted = opts.hitId && (state.hoveredId === opts.hitId || state.selectedId === opts.hitId);
+        var colors = opts.colors;
+        var edge = isHighlighted ? (opts.highlightEdge || THEMES[state.theme].valveEdge) : opts.edge;
+        var lineW = isHighlighted ? 2.2 : (opts.lineWidth || 1.15);
+        var glow = opts.glow || (isHighlighted ? 12 : 0);
+
+        // Sort internal faces back-to-front relative to camera
+        var faceData = faces.map(function (f) {
+          var pts = f.idx.map(function (k) { return corners[k]; });
+          var avgDepth = (pts[0].depth + pts[1].depth + pts[2].depth + pts[3].depth) * 0.25;
+          return { pts: pts, depth: avgDepth, shade: f.shade };
+        });
+
+        // For opaque boxes, keep the 3 frontmost faces; for glass, draw all 5
+        faceData.sort(function (a, b) { return b.depth - a.depth; });
+        var visible = opts.glass ? faceData : faceData.slice(2);
+
+        pushDraw(centerP.depth + (opts.depthBias || 0), function () {
+          ctx.save();
+          if (glow > 0) {
+            ctx.shadowColor = edge;
+            ctx.shadowBlur = glow;
+          }
+          for (var i = 0; i < visible.length; i++) {
+            var fd = visible[i];
+            polyPath(fd.pts);
+            ctx.fillStyle = colors[fd.shade] || colors[0];
+            ctx.fill();
+            if (edge) {
+              ctx.strokeStyle = edge;
+              ctx.lineWidth = lineW;
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+        });
+      }
+
+      // 3D Cylinder (for PostgreSQL / SQLite Databases)
+      function queueCylinder(opts) {
+        var segs = 20;
+        var topPts = [], botPts = [];
+        var r = opts.r, h = opts.h;
+        for (var i = 0; i < segs; i++) {
+          var a = (i / segs) * Math.PI * 2;
+          var px = opts.x + Math.cos(a) * r;
+          var pz = opts.z + Math.sin(a) * r;
+          topPts.push(project(px, opts.y + h * 0.5, pz));
+          botPts.push(project(px, opts.y - h * 0.5, pz));
+        }
+        var centerP = project(opts.x, opts.y, opts.z);
+        if (opts.hitId) registerHitBox(opts.hitId, topPts.concat(botPts), centerP.depth);
+
+        var isHighlighted = opts.hitId && (state.hoveredId === opts.hitId || state.selectedId === opts.hitId);
+        var edge = isHighlighted ? THEMES[state.theme].valveEdge : opts.edge;
+
+        pushDraw(centerP.depth, function () {
+          ctx.save();
+          if (THEMES[state.theme].glow > 0 || isHighlighted) {
+            ctx.shadowColor = edge;
+            ctx.shadowBlur = isHighlighted ? 14 : THEMES[state.theme].glow;
+          }
+          // Side silhouette: find leftmost and rightmost points
+          var minI = 0, maxI = 0;
+          for (var i = 1; i < segs; i++) {
+            if (botPts[i].x < botPts[minI].x) minI = i;
+            if (botPts[i].x > botPts[maxI].x) maxI = i;
+          }
+          // Draw lower front arc + side wall
+          ctx.beginPath();
+          ctx.moveTo(topPts[minI].x, topPts[minI].y);
+          ctx.lineTo(botPts[minI].x, botPts[minI].y);
+          // Collect front-facing bottom points
+          var frontBot = [];
+          for (var j = 0; j < segs; j++) {
+            if (botPts[j].depth <= centerP.depth + 0.15) frontBot.push(botPts[j]);
+          }
+          frontBot.sort(function (a, b) { return a.x - b.x; });
+          for (var k = 0; k < frontBot.length; k++) ctx.lineTo(frontBot[k].x, frontBot[k].y);
+          ctx.lineTo(botPts[maxI].x, botPts[maxI].y);
+          ctx.lineTo(topPts[maxI].x, topPts[maxI].y);
+          ctx.closePath();
+          ctx.fillStyle = opts.colors[1];
+          ctx.fill();
+          ctx.strokeStyle = edge;
+          ctx.lineWidth = isHighlighted ? 2.2 : 1.3;
+          ctx.stroke();
+
+          // Horizontal DB disk rings
+          [0.15, -0.18].forEach(function (off) {
+            var ringPts = [];
+            for (var m = 0; m < segs; m++) {
+              var ang = (m / segs) * Math.PI * 2;
+              var rp = project(opts.x + Math.cos(ang) * r, opts.y + h * off, opts.z + Math.sin(ang) * r);
+              if (rp.depth <= centerP.depth + 0.1) ringPts.push(rp);
+            }
+            ringPts.sort(function (a, b) { return a.x - b.x; });
+            if (ringPts.length > 2) {
+              ctx.beginPath();
+              ctx.moveTo(ringPts[0].x, ringPts[0].y);
+              for (var n = 1; n < ringPts.length; n++) ctx.lineTo(ringPts[n].x, ringPts[n].y);
+              ctx.strokeStyle = edge;
+              ctx.globalAlpha = 0.5;
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            }
+          });
+
+          // Top cap
+          polyPath(topPts);
+          ctx.fillStyle = opts.colors[0];
+          ctx.fill();
+          ctx.strokeStyle = edge;
+          ctx.lineWidth = isHighlighted ? 2.2 : 1.3;
+          ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // Horizontal 3D Plane (e.g. Threshold Plane or Floor Highlight)
+      function queuePlane(opts) {
+        var hx = opts.w * 0.5, hz = opts.d * 0.5;
+        var pts = [
+          project(opts.x - hx, opts.y, opts.z - hz),
+          project(opts.x + hx, opts.y, opts.z - hz),
+          project(opts.x + hx, opts.y, opts.z + hz),
+          project(opts.x - hx, opts.y, opts.z + hz)
+        ];
+        var avgDepth = (pts[0].depth + pts[1].depth + pts[2].depth + pts[3].depth) * 0.25;
+        pushDraw(avgDepth + (opts.depthBias || 0), function () {
+          ctx.save();
+          polyPath(pts);
+          ctx.fillStyle = opts.fill;
+          ctx.fill();
+          if (opts.dashed) ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = opts.edge;
+          ctx.lineWidth = opts.lineWidth || 1.6;
+          ctx.stroke();
+          ctx.restore();
+        });
+      }
+
+      // Animated 3D Curved Data Beam with travelling pulses
+      function queueBeam(opts, timeSec) {
+        var p0 = opts.from, p2 = opts.to;
+        var mid = {
+          x: (p0.x + p2.x) * 0.5 + (opts.arcX || 0),
+          y: Math.max(p0.y, p2.y) + (opts.arcY || 0.7),
+          z: (p0.z + p2.z) * 0.5 + (opts.arcZ || 0)
+        };
+        var steps = 22;
+        var pts = [];
+        var depthSum = 0;
+        for (var i = 0; i <= steps; i++) {
+          var t = i / steps;
+          var inv = 1 - t;
+          var wx = inv * inv * p0.x + 2 * inv * t * mid.x + t * t * p2.x;
+          var wy = inv * inv * p0.y + 2 * inv * t * mid.y + t * t * p2.y;
+          var wz = inv * inv * p0.z + 2 * inv * t * mid.z + t * t * p2.z;
+          var sp = project(wx, wy, wz);
+          pts.push(sp);
+          depthSum += sp.depth;
+        }
+        var avgDepth = depthSum / pts.length;
+        var pulseCount = opts.pulses || 2;
+        var speed = opts.speed || 0.45;
+
+        pushDraw(avgDepth - 0.15, function () {
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.strokeStyle = opts.color;
+          ctx.globalAlpha = opts.alpha || 0.55;
+          ctx.lineWidth = opts.width || 2.0;
+          if (opts.dashed) ctx.setLineDash([7, 5]);
+          if (THEMES[state.theme].glow > 0 || opts.boost) {
+            ctx.shadowColor = opts.color;
+            ctx.shadowBlur = opts.boost ? 16 : THEMES[state.theme].glow;
+          }
+          ctx.stroke();
+
+          // Travelling light packets along the curve
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+          for (var k = 0; k < pulseCount; k++) {
+            var u = ((timeSec * speed) + (k / pulseCount)) % 1;
+            var idx = Math.min(steps - 1, Math.floor(u * steps));
+            var frac = (u * steps) - idx;
+            var px = pts[idx].x + (pts[idx + 1].x - pts[idx].x) * frac;
+            var py = pts[idx].y + (pts[idx + 1].y - pts[idx].y) * frac;
+            ctx.beginPath();
+            ctx.arc(px, py, opts.boost ? 5.2 : 3.6, 0, Math.PI * 2);
+            ctx.fillStyle = opts.color;
+            ctx.fill();
+          }
+          ctx.restore();
+        });
+      }
+
+      // Floating 2D Screen-Space Label anchored to 3D Point
+      function queueLabel(text, sub, wx, wy, wz, accentColor, priority) {
+        var sp = project(wx, wy, wz);
+        pushDraw(-50 + (priority || 0), function () {
+          var th = THEMES[state.theme];
+          ctx.save();
+          ctx.font = '600 11.5px system-ui, -apple-system, sans-serif';
+          var tw = ctx.measureText(text).width;
+          var sw = 0;
+          if (sub) {
+            ctx.font = '500 9.5px ui-monospace, SFMono-Regular, monospace';
+            sw = ctx.measureText(sub).width;
+          }
+          var padX = 8, padY = 4;
+          var bw = Math.max(tw, sw) + padX * 2 + (accentColor ? 10 : 0);
+          var bh = sub ? 31 : 21;
+          var bx = sp.x - bw * 0.5;
+          var by = sp.y - bh * 0.5;
+
+          // Pill background
+          ctx.fillStyle = th.labelBg;
+          ctx.strokeStyle = accentColor ? accentColor : th.labelBorder;
+          ctx.lineWidth = accentColor ? 1.2 : 1;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, bh, 6);
+          ctx.fill();
+          ctx.stroke();
+
+          var tx = bx + padX;
+          if (accentColor) {
+            ctx.fillStyle = accentColor;
+            ctx.beginPath();
+            ctx.arc(bx + padX + 3, by + (sub ? 11 : bh * 0.5), 3.2, 0, Math.PI * 2);
+            ctx.fill();
+            tx += 10;
+          }
+
+          ctx.fillStyle = th.labelText;
+          ctx.font = '600 11.5px system-ui, -apple-system, sans-serif';
+          ctx.textBaseline = 'top';
+          ctx.fillText(text, tx, by + padY);
+
+          if (sub) {
+            ctx.fillStyle = th.labelSub;
+            ctx.font = '500 9.5px ui-monospace, SFMono-Regular, monospace';
+            ctx.fillText(sub, tx, by + padY + 13);
+          }
+          ctx.restore();
+        });
+      }
+
+      // Geometric Technical Stencil Glyphs (normalized 0..1 x 0..1) projected flat onto the 3D floor
+      var FLOOR_GLYPHS = {
+        V: [
+          [[0.00, 0.00], [0.24, 0.00], [0.50, 0.78], [0.50, 1.00], [0.38, 1.00]],
+          [[0.76, 0.00], [1.00, 0.00], [0.62, 1.00], [0.50, 1.00], [0.50, 0.78]]
+        ],
+        A: [
+          [[0.00, 1.00], [0.28, 0.00], [0.50, 0.00], [0.24, 1.00]],
+          [[0.50, 0.00], [0.72, 0.00], [1.00, 1.00], [0.76, 1.00]],
+          [[0.22, 0.58], [0.78, 0.58], [0.83, 0.75], [0.17, 0.75]]
+        ],
+        L: [
+          [[0.06, 0.00], [0.30, 0.00], [0.30, 1.00], [0.06, 1.00]],
+          [[0.30, 0.80], [0.95, 0.80], [0.95, 1.00], [0.30, 1.00]]
+        ],
+        E: [
+          [[0.06, 0.00], [0.30, 0.00], [0.30, 1.00], [0.06, 1.00]],
+          [[0.30, 0.00], [0.95, 0.00], [0.95, 0.19], [0.30, 0.19]],
+          [[0.30, 0.41], [0.82, 0.41], [0.82, 0.59], [0.30, 0.59]],
+          [[0.30, 0.81], [0.95, 0.81], [0.95, 1.00], [0.30, 1.00]]
+        ],
+        C: [
+          [[0.02, 0.18], [0.22, 0.00], [0.27, 0.00], [0.27, 1.00], [0.22, 1.00], [0.02, 0.82]],
+          [[0.27, 0.00], [0.95, 0.00], [0.95, 0.19], [0.27, 0.19]],
+          [[0.27, 0.81], [0.95, 0.81], [0.95, 1.00], [0.27, 1.00]]
+        ],
+        O: [
+          [[0.02, 0.18], [0.22, 0.00], [0.27, 0.00], [0.27, 1.00], [0.22, 1.00], [0.02, 0.82]],
+          [[0.73, 0.00], [0.78, 0.00], [0.98, 0.18], [0.98, 0.82], [0.78, 1.00], [0.73, 1.00]],
+          [[0.27, 0.00], [0.73, 0.00], [0.73, 0.19], [0.27, 0.19]],
+          [[0.27, 0.81], [0.73, 0.81], [0.73, 1.00], [0.27, 1.00]]
+        ],
+        T: [
+          [[0.02, 0.00], [0.98, 0.00], [0.98, 0.19], [0.02, 0.19]],
+          [[0.38, 0.19], [0.62, 0.19], [0.62, 1.00], [0.38, 1.00]]
+        ],
+        R: [
+          [[0.05, 0.00], [0.29, 0.00], [0.29, 1.00], [0.05, 1.00]],
+          [[0.29, 0.00], [0.78, 0.00], [0.96, 0.16], [0.96, 0.44], [0.78, 0.58], [0.29, 0.58], [0.29, 0.40], [0.70, 0.40], [0.74, 0.35], [0.74, 0.22], [0.70, 0.18], [0.29, 0.18]],
+          [[0.52, 0.58], [0.76, 0.58], [0.98, 1.00], [0.72, 1.00]]
+        ]
+      };
+
+      function drawFloorWord(word, cx, cz, charW, charH, gap) {
+        var th = THEMES[state.theme];
+        var totalW = word.length * charW + (word.length - 1) * gap;
+        var startX = cx - totalW * 0.5;
+        var startZ = cz - charH * 0.5;
+
+        ctx.save();
+        var fillAlpha = state.theme === 'light' ? 0.11 : (state.theme === 'cyber' ? 0.16 : 0.13);
+        var strokeAlpha = state.theme === 'light' ? 0.34 : (state.theme === 'cyber' ? 0.62 : 0.48);
+
+        // Subtle technical framing baseline above & below the floor typography
+        var linePad = 0.24;
+        var topL = project(startX - 0.35, 0.012, startZ - linePad);
+        var topR = project(startX + totalW + 0.35, 0.012, startZ - linePad);
+        var botL = project(startX - 0.35, 0.012, startZ + charH + linePad);
+        var botR = project(startX + totalW + 0.35, 0.012, startZ + charH + linePad);
+
+        ctx.strokeStyle = th.valveEdge;
+        ctx.globalAlpha = strokeAlpha * 0.55;
+        ctx.lineWidth = 1.0;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.moveTo(topL.x, topL.y); ctx.lineTo(topR.x, topR.y);
+        ctx.moveTo(botL.x, botL.y); ctx.lineTo(botR.x, botR.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (th.glow > 0) {
+          ctx.shadowColor = th.valveEdge;
+          ctx.shadowBlur = th.glow * 0.85;
+        }
+
+        for (var i = 0; i < word.length; i++) {
+          var ch = word[i];
+          var polys = FLOOR_GLYPHS[ch];
+          if (!polys) continue;
+          var ox = startX + i * (charW + gap);
+          for (var p = 0; p < polys.length; p++) {
+            var poly = polys[p];
+            var pts = [];
+            for (var k = 0; k < poly.length; k++) {
+              pts.push(project(ox + poly[k][0] * charW, 0.015, startZ + poly[k][1] * charH));
+            }
+            polyPath(pts);
+            ctx.fillStyle = th.valveEdge;
+            ctx.globalAlpha = fillAlpha;
+            ctx.fill();
+            ctx.strokeStyle = th.valveEdge;
+            ctx.globalAlpha = strokeAlpha;
+            ctx.lineWidth = 1.15;
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+      }
+
+      // Floor Isometric Grid with Technical Perimeter & Corner Registration Marks
+      function drawFloorGrid(size, step) {
+        var th = THEMES[state.theme];
+        ctx.save();
+        for (var i = -size; i <= size; i += step) {
+          var isMajor = (i % (step * 2) === 0);
+          ctx.strokeStyle = isMajor ? th.gridMajor : th.gridLine;
+          ctx.lineWidth = isMajor ? 1.1 : 0.7;
+
+          var a1 = project(i, 0, -size), a2 = project(i, 0, size);
+          ctx.beginPath(); ctx.moveTo(a1.x, a1.y); ctx.lineTo(a2.x, a2.y); ctx.stroke();
+
+          var b1 = project(-size, 0, i), b2 = project(size, 0, i);
+          ctx.beginPath(); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y); ctx.stroke();
+        }
+
+        // Crisp technical corner L-brackets
+        var arm = 0.85;
+        var corners = [
+          [-size, -size,  1,  1],
+          [ size, -size, -1,  1],
+          [ size,  size, -1, -1],
+          [-size,  size,  1, -1]
+        ];
+        ctx.strokeStyle = th.valveEdge;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1.8;
+        corners.forEach(function (c) {
+          var p0 = project(c[0] + c[2] * arm, 0.01, c[1]);
+          var pm = project(c[0], 0.01, c[1]);
+          var p1 = project(c[0], 0.01, c[1] + c[3] * arm);
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(pm.x, pm.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.stroke();
+        });
+        ctx.restore();
+      }
+
+      /* =========================================================================
+       * 6. SCENE 1: SINGLE TOMCAT SERVER & ACTIVE SLOT (PER-IP / SUBNET COUNTERS)
+       * =======================================================================*/
+      function queueSlotClock(wx, wy, wz) {
+        var sp = project(wx, wy, wz);
+        var frac = Math.max(0, Math.min(1, sim.slotRemainingSec / Math.max(1, state.slotLengthSec)));
+        var secText = sim.slotRemainingSec.toFixed(1) + 's';
+        var title = 'Active Slot #' + sim.slotSeq;
+        var speedTag = state.timeScale > 1 ? (' (' + state.timeScale + 'x)') : ' (Real-Time)';
+        pushDraw(-58, function () {
+          var th = THEMES[state.theme];
+          ctx.save();
+          var bw = 166, bh = 38;
+          var bx = sp.x - bw * 0.5, by = sp.y - bh * 0.5;
+          ctx.fillStyle = th.labelBg;
+          ctx.strokeStyle = sim.rolloverFlash > 0.2 ? th.marked : th.slotActiveEdge;
+          ctx.lineWidth = sim.rolloverFlash > 0.2 ? 2.2 : 1.4;
+          if (sim.rolloverFlash > 0.2 || th.glow > 0) {
+            ctx.shadowColor = sim.rolloverFlash > 0.2 ? th.marked : th.slotActiveEdge;
+            ctx.shadowBlur = sim.rolloverFlash > 0.2 ? 16 : th.glow;
+          }
+          ctx.beginPath();
+          ctx.roundRect(bx, by, bw, bh, 9);
+          ctx.fill();
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+
+          // Circular radial countdown ring
+          var cx = bx + 20, cy = by + bh * 0.5, r = 11.5;
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.strokeStyle = th.gridMajor;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, -Math.PI * 0.5, -Math.PI * 0.5 + frac * Math.PI * 2);
+          ctx.strokeStyle = frac < 0.2 ? th.marked : th.slotActiveEdge;
+          ctx.lineWidth = 3;
+          ctx.stroke();
+
+          // Text
+          ctx.fillStyle = th.labelText;
+          ctx.font = '700 11.5px system-ui, -apple-system, sans-serif';
+          ctx.textBaseline = 'top';
+          ctx.fillText(title + ' • ' + secText, bx + 38, by + 6);
+
+          ctx.fillStyle = th.labelSub;
+          ctx.font = '500 9.5px ui-monospace, SFMono-Regular, monospace';
+          ctx.fillText(state.counterScope + ' scope' + speedTag, bx + 38, by + 21);
+          ctx.restore();
+        });
+      }
+
+      function buildSingleScene(timeSec) {
+        var th = THEMES[state.theme];
+        drawFloorGrid(7, 1);
+        drawFloorWord('VALVE', 0.2, 4.15, 1.05, 1.32, 0.34);
+
+        // Incoming Traffic Lane Guides on floor (all converging into the ONE Active Slot, except Intranet bypass)
+        var lanes = [
+          { z: -1.55, color: th.intranet, label: 'Intranet',          sub: '10.0.0.x (Bypass)' },
+          { z: -0.65, color: th.crawler,  label: 'Search Engines',    sub: '198.51.100.14' },
+          { z:  0.22, color: th.friendly, label: 'Friendly Users',    sub: '203.0.113.21 / .87' },
+          { z:  1.22, color: th.hostile,  label: 'Hostile Bot Flood', sub: '192.0.2.41 / .42' }
+        ];
+
+        lanes.forEach(function (ln) {
+          var p1 = project(-5.5, 0.04, ln.z);
+          var p2 = project(-1.7, 0.04, ln.z);
+          pushDraw(12, function () {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.strokeStyle = ln.color;
+            ctx.globalAlpha = 0.35;
+            ctx.lineWidth = 4;
+            ctx.stroke();
+            ctx.restore();
+          });
+          if (state.cam.zoom < 1.85) {
+            queueLabel(ln.label, ln.sub, -4.65, 0.55, ln.z, ln.color, 1);
+          }
+        });
+
+        // Tomcat Server Base Platform
+        queueBox({
+          x: 1.0, y: 0.06, z: 0, w: 5.8, h: 0.12, d: 4.6,
+          colors: th.chassisFill, edge: th.chassisEdge, depthBias: 4
+        });
+
+        // Tomcat Cutaway Back Wall (subtle architectural frame)
+        queueBox({
+          x: 1.0, y: 1.25, z: -2.25, w: 5.8, h: 2.25, d: 0.08,
+          colors: [th.chassisFill[0], th.chassisFill[1], th.chassisFill[2]],
+          edge: th.chassisEdge, glass: true, depthBias: 3
+        });
+
+        if (state.cam.zoom < 1.9) {
+          queueLabel('Apache Tomcat Server', 'Request Processing Pipeline', 1.4, 2.55, -2.15, null, 2);
+        }
+
+        // Compact Past-Slot History Strip (Ring Buffer Memory behind Active Slot, out of traffic path)
+        for (var h = 0; h < Math.min(3, sim.history.length); h++) {
+          var hist = sim.history[h];
+          var hx = -1.35 + h * 0.72;
+          queueBox({
+            x: hx, y: 0.22, z: -2.02, w: 0.58, h: 0.22, d: 0.26,
+            colors: th.slotGlass, edge: th.slotEdge, glass: true, depthBias: 2.5
+          });
+          if (state.cam.zoom >= 1.35) {
+            queueLabel('T-' + (h + 1) + ' (#' + hist.seq + ')', hist.total + ' req • ' + hist.blocked + ' blk', hx, 0.52, -2.02, null, -1);
+          }
+        }
+
+        // Anti-DoS-Valve Translucent Housing
+        queueBox({
+          x: -0.75, y: 0.94, z: 0.12, w: 2.15, h: 1.68, d: 3.75,
+          colors: th.valveGlass,
+          edge: sim.rolloverFlash > 0.2 ? th.marked : (sim.shieldFlash > 0.2 ? th.hostile : th.valveEdge),
+          lineWidth: 1.6,
+          glass: true,
+          glow: sim.shieldFlash > 0.2 ? 14 : (sim.rolloverFlash > 0.2 ? 14 : th.glow),
+          hitId: 'valve-box',
+          depthBias: -0.2
+        });
+
+        // Green Bypass Lane Roof for Intranet (alwaysAllowedIps)
+        queuePlane({
+          x: -0.75, y: 1.18, z: -1.55, w: 2.08, d: 0.42,
+          fill: 'rgba(16, 185, 129, 0.16)', edge: th.intranet, dashed: true, lineWidth: 1.2, depthBias: -0.3
+        });
+
+        // ONE Spacious Active Slot Tray holding all Per-IP / Per-Subnet Counters
+        queueBox({
+          x: -0.75, y: 0.19, z: 0.25, w: 1.78, h: 0.14, d: 2.86,
+          colors: th.slotActiveGlass,
+          edge: sim.rolloverFlash > 0.2 ? th.marked : th.slotActiveEdge,
+          lineWidth: 1.6,
+          glass: true,
+          hitId: 'valve-box',
+          depthBias: 0.15
+        });
+
+        var buckets = getActiveBuckets();
+        var maxCubeH = 1.28;
+        var thresholdY = 0.26 + (state.threshold / 26) * maxCubeH;
+        var barD = state.counterScope === 'SUBNET' ? 0.58 : 0.36;
+
+        buckets.forEach(function (b) {
+          var c = sim.counters[b.key] || { count: 0, retained: 0, locked: false, hitFlash: 0 };
+          var totalVal = c.count + c.retained;
+          var mainColor = c.locked ? th.hostile : (th[b.kind] || th.friendly);
+
+          // Subtle slot pedestal outline for each IP/Subnet bucket
+          queuePlane({
+            x: -0.75, y: 0.27, z: b.z, w: 0.72, d: barD + 0.08,
+            fill: c.locked ? 'rgba(239,68,68,0.18)' : 'rgba(148,163,184,0.12)',
+            edge: c.locked ? th.hostile : th.slotEdge,
+            lineWidth: c.locked ? 1.5 : 0.9,
+            depthBias: 0.05
+          });
+
+          // Bottom Segment: Retained Carryover from previous slot (distinct amber/slate base)
+          var retH = c.retained > 0 ? Math.min(1.35, (c.retained / 26) * maxCubeH) : 0;
+          if (retH > 0) {
+            queueBox({
+              x: -0.75,
+              y: 0.27 + retH * 0.5,
+              z: b.z,
+              w: 0.52,
+              h: retH,
+              d: barD,
+              colors: [th.marked, th.marked, th.marked],
+              edge: 'rgba(255,255,255,0.55)',
+              lineWidth: 1.0,
+              glow: sim.rolloverFlash > 0.2 ? 10 : 0,
+              hitId: 'valve-box',
+              depthBias: -0.04
+            });
+          }
+
+          // Top Segment: New Requests counted in Current Active Slot
+          var curH = c.count > 0 ? Math.min(1.48 - retH, (c.count / 26) * maxCubeH) : 0;
+          if (curH > 0) {
+            queueBox({
+              x: -0.75,
+              y: 0.27 + retH + curH * 0.5,
+              z: b.z,
+              w: 0.52,
+              h: curH,
+              d: barD,
+              colors: [mainColor, mainColor, mainColor],
+              edge: c.hitFlash > 0.2 ? '#ffffff' : 'rgba(255,255,255,0.4)',
+              lineWidth: c.hitFlash > 0.2 ? 1.6 : 0.9,
+              glow: (c.locked || c.hitFlash > 0.35) ? 12 : 0,
+              hitId: 'valve-box',
+              depthBias: -0.06
+            });
+          }
+
+          // Per-IP / Per-Subnet Counter Label
+          var countStr = c.retained > 0
+            ? (c.retained + 'r+' + c.count + ' / ' + state.threshold + (c.locked ? ' LOCKED' : ''))
+            : (c.count + ' / ' + state.threshold + (c.locked ? ' LOCKED' : ''));
+          if (state.cam.zoom >= 1.2) {
+            queueLabel(b.key, countStr, -1.78, 0.36 + retH + curH * 0.5, b.z, mainColor, c.locked ? 5 : 2);
+          } else if (c.locked || b.kind === 'hostile') {
+            queueLabel(b.key, countStr, -1.68, 0.45 + retH + curH, b.z, mainColor, 2);
+          }
+        });
+
+        // Glowing Horizontal Threshold Plane across all IP/Subnet counters
+        queuePlane({
+          x: -0.75,
+          y: thresholdY,
+          z: 0.25,
+          w: 1.92,
+          d: 2.94,
+          fill: th.thresholdPlane,
+          edge: th.thresholdEdge,
+          dashed: true,
+          lineWidth: 1.8,
+          depthBias: -0.35
+        });
+
+        if (state.cam.zoom >= 1.2) {
+          queueLabel('Threshold (' + state.threshold + ' req/slot)', 'allowedRequestsPerSlot', 0.45, thresholdY + 0.08, 1.35, th.thresholdEdge, 3);
+        }
+
+        // Live Real-Time Slot Countdown Clock above the Active Slot
+        queueSlotClock(-0.75, 2.08, 0.12);
+
+        // 3 Neutral WebApp Modules inside Tomcat
+        var webapps = [
+          { id: 'webapp-portal',  name: '/portal',  sub: 'Public Portal', z: -1.25, flash: sim.appFlash.portal },
+          { id: 'webapp-catalog', name: '/catalog', sub: 'Course Catalog', z:  0.00, flash: sim.appFlash.catalog },
+          { id: 'webapp-api',     name: '/api',     sub: 'REST API',       z:  1.25, flash: sim.appFlash.api }
+        ];
+
+        webapps.forEach(function (app) {
+          queueBox({
+            x: 2.65, y: 0.65, z: app.z, w: 1.45, h: 1.05, d: 0.92,
+            colors: th.webappFill,
+            edge: app.flash > 0.25 ? th.good : th.webappEdge,
+            lineWidth: app.flash > 0.25 ? 2.0 : 1.25,
+            glow: app.flash > 0.25 ? 10 : th.glow * 0.5,
+            hitId: app.id
+          });
+          if (state.cam.zoom < 1.95) {
+            queueLabel(app.name, app.sub, 2.65, 1.38, app.z, th.webappEdge, 1);
+          }
+        });
+
+        // Render Live Request Particles
+        sim.particles.forEach(function (p) {
+          var color = p.marked ? th.marked
+            : p.kind === 'intranet' ? th.intranet
+            : p.kind === 'crawler' ? th.crawler
+            : p.kind === 'friendly' ? th.friendly
+            : th.hostile;
+          var sp = project(p.x, p.y, p.z);
+          var r = Math.max(3.2, 5.2 * state.cam.zoom * 0.8);
+          pushDraw(sp.depth - 0.4, function () {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0.15, p.life);
+            if (th.glow > 0 || p.blocked) {
+              ctx.shadowColor = color;
+              ctx.shadowBlur = p.blocked ? 12 : th.glow;
+            }
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.roundRect(sp.x - r, sp.y - r, r * 2, r * 2, 2.5);
+            ctx.fill();
+            ctx.restore();
+          });
+        });
+
+        // Floating 429 / MARKED badges
+        sim.badges.forEach(function (b) {
+          var sp = project(b.x, b.y, b.z);
+          var c = th[b.colorKey] || th.hostile;
+          pushDraw(-60, function () {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, b.life);
+            ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
+            var w = ctx.measureText(b.text).width + 10;
+            ctx.fillStyle = c;
+            ctx.beginPath();
+            ctx.roundRect(sp.x - w * 0.5, sp.y - 9, w, 17, 4);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(b.text, sp.x, sp.y);
+            ctx.restore();
+          });
+        });
+      }
+
+      /* =========================================================================
+       * 7. SCENE 2: MULTI-SERVER FLEET & COLLECTOR TOPOLOGY
+       * =======================================================================*/
+      function buildFleetScene(timeSec) {
+        var th = THEMES[state.theme];
+        drawFloorGrid(8, 1);
+        drawFloorWord('COLLECTOR', 0.3, 4.65, 0.88, 1.16, 0.26);
+
+        var isForensics = (state.preset === 'forensics-mcp');
+        var isSingle = (state.preset === 'single-sqlite');
+        var isProd = (state.preset === 'prod-pg');
+        var ruleBoost = state.rulePulseTimer > 0;
+
+        // 3 Neutral Tomcat Server Nodes on the left
+        var nodes = [
+          { name: 'tomcat-node-01', z: -2.1 },
+          { name: 'tomcat-node-02', z:  0.0 },
+          { name: 'tomcat-node-03', z:  2.1 }
+        ];
+
+        nodes.forEach(function (nd, idx) {
+          var nx = -3.3;
+          // Server Tower Base
+          queueBox({
+            x: nx, y: 0.08, z: nd.z, w: 1.9, h: 0.16, d: 1.45,
+            colors: th.chassisFill, edge: th.chassisEdge,
+            hitId: 'fleet-node', depthBias: 2
+          });
+
+          // 3-Stage Stacked Valve Pipeline inside each Tomcat
+          // Layer 3 (Bottom): App-Blocking Valve
+          queueBox({
+            x: nx, y: 0.44, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
+            colors: isForensics ? th.chassisFill : [th.hostile + '44', th.hostile + '66', th.hostile + '33'],
+            edge: isForensics ? th.chassisEdge : th.hostile,
+            glass: true,
+            hitId: 'fleet-blocking'
+          });
+          // Layer 2 (Middle): Subnet Counter Valve
+          queueBox({
+            x: nx, y: 0.94, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
+            colors: isForensics ? th.chassisFill : [th.poll + '44', th.poll + '66', th.poll + '33'],
+            edge: isForensics ? th.chassisEdge : th.poll,
+            glass: true,
+            hitId: 'fleet-subnet'
+          });
+          // Layer 1 (Top): Mitigation & Status Valve
+          queueBox({
+            x: nx, y: 1.44, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
+            colors: isForensics ? th.chassisFill : [th.rule + '44', th.rule + '66', th.rule + '33'],
+            edge: isForensics ? th.chassisEdge : th.rule,
+            glass: true,
+            glow: ruleBoost ? 16 : 0,
+            hitId: 'fleet-mitigation'
+          });
+
+          // Incoming traffic stream into each Tomcat (unless offline forensics)
+          if (!isForensics) {
+            queueBeam({
+              from: { x: -5.4, y: 0.9, z: nd.z },
+              to: { x: nx - 0.85, y: 0.9, z: nd.z },
+              arcY: 0.1,
+              color: th.friendly,
+              alpha: 0.45,
+              width: 1.6,
+              pulses: 1,
+              speed: 0.65 + idx * 0.08
+            }, timeSec);
+          }
+
+          queueLabel(nd.name, isForensics ? 'Decoupled (Offline)' : '3-Valve Pipeline', nx, 1.98, nd.z, isForensics ? null : th.nodeEdge, 2);
+
+          // Detailed layer callouts when zoomed into Pipeline
+          if (idx === 0 && state.cam.zoom >= 1.35) {
+            queueLabel('1. Mitigation & Status Valve', 'Dynamic Rules + /antidos-status', nx + 1.55, 1.48, nd.z, th.rule, 3);
+            queueLabel('2. Subnet Counter Valve', '/24 & /64 Proxy Detection', nx + 1.55, 0.96, nd.z, th.poll, 3);
+            queueLabel('3. App-Blocking Valve', 'Per-IP HTTP 429 Protection', nx + 1.55, 0.44, nd.z, th.hostile, 3);
+          }
+        });
+
+        // === PRESET A: Single Collector (FULL) + SQLite ===
+        if (isSingle) {
+          var colPos = { x: 1.2, y: 0.78, z: -0.2 };
+          var dbPos  = { x: 4.1, y: 0.72, z: -0.9 };
+          var uiPos  = { x: 4.1, y: 0.58, z:  1.45 };
+
+          queueBox({
+            x: colPos.x, y: colPos.y, z: colPos.z, w: 1.65, h: 1.35, d: 1.45,
+            colors: th.webappFill, edge: th.poll, lineWidth: 1.8, glow: th.glow, hitId: 'collector-full'
+          });
+          queueLabel('Collector [FULL]', 'Poll • Enrich • Web UI', colPos.x, 1.78, colPos.z, th.poll, 4);
+
+          queueCylinder({
+            x: dbPos.x, y: dbPos.y, z: dbPos.z, r: 0.72, h: 1.25,
+            colors: th.dbFill, edge: th.persist, hitId: 'db-sqlite'
+          });
+          queueLabel('SQLite (.db)', 'Local WAL Storage', dbPos.x, 1.68, dbPos.z, th.persist, 3);
+
+          queueBox({
+            x: uiPos.x, y: uiPos.y, z: uiPos.z, w: 1.35, h: 0.92, d: 1.05,
+            colors: th.nodeFill, edge: th.mcp, lineWidth: 1.5, hitId: 'mcp-node'
+          });
+          queueLabel('Dashboard & /mcp', 'HTMX UI + AI Forensics', uiPos.x, 1.35, uiPos.z, th.mcp, 3);
+
+          nodes.forEach(function (nd) {
+            if (state.flows.poll) {
+              queueBeam({
+                from: { x: -2.45, y: 1.42, z: nd.z },
+                to: { x: colPos.x - 0.85, y: 0.85, z: colPos.z },
+                arcY: 0.35, color: th.poll, pulses: 2, speed: 0.42
+              }, timeSec);
+            }
+            if (state.flows.rules) {
+              queueBeam({
+                from: { x: colPos.x - 0.7, y: 1.35, z: colPos.z },
+                to: { x: -2.45, y: 1.55, z: nd.z },
+                arcY: 1.35, color: th.rule, dashed: true, pulses: ruleBoost ? 4 : 1, speed: ruleBoost ? 0.95 : 0.3, boost: ruleBoost
+              }, timeSec);
+            }
+          });
+
+          if (state.flows.db) {
+            queueBeam({
+              from: { x: colPos.x + 0.85, y: 0.75, z: colPos.z - 0.2 },
+              to: { x: dbPos.x - 0.72, y: 0.75, z: dbPos.z },
+              arcY: 0.25, color: th.persist, pulses: 2, speed: 0.5
+            }, timeSec);
+          }
+          if (state.flows.mcp) {
+            queueBeam({
+              from: { x: colPos.x + 0.82, y: 0.65, z: colPos.z + 0.45 },
+              to: { x: uiPos.x - 0.7, y: 0.65, z: uiPos.z },
+              arcY: 0.25, color: th.mcp, pulses: 1, speed: 0.38
+            }, timeSec);
+          }
+        }
+
+        // === PRESET B: Production Fleet (HEADLESS + OPERATOR + PostgreSQL) ===
+        if (isProd) {
+          var headPos = { x: 0.75, y: 0.75, z: -1.35 };
+          var pgPos   = { x: 2.85, y: 0.78, z:  0.0 };
+          var opPos   = { x: 1.25, y: 0.75, z:  2.05 };
+          var mcpPos  = { x: 4.85, y: 0.56, z:  1.45 };
+
+          queueBox({
+            x: headPos.x, y: headPos.y, z: headPos.z, w: 1.55, h: 1.25, d: 1.25,
+            colors: th.webappFill, edge: th.poll, lineWidth: 1.7, glow: th.glow, hitId: 'collector-headless'
+          });
+          queueLabel('Collector [HEADLESS]', 'Polling & Enrichment', headPos.x, 1.72, headPos.z, th.poll, 4);
+
+          queueCylinder({
+            x: pgPos.x, y: pgPos.y, z: pgPos.z, r: 0.82, h: 1.42,
+            colors: th.dbFill, edge: th.dbEdge, hitId: 'db-pg'
+          });
+          queueLabel('PostgreSQL', 'Shared Fleet Storage', pgPos.x, 1.85, pgPos.z, th.persist, 4);
+
+          queueBox({
+            x: opPos.x, y: opPos.y, z: opPos.z, w: 1.55, h: 1.25, d: 1.25,
+            colors: th.webappFill, edge: th.rule, lineWidth: 1.7, glow: ruleBoost ? 16 : th.glow, hitId: 'collector-operator'
+          });
+          queueLabel('Collector [OPERATOR]', 'Dashboard & Rule Sync', opPos.x, 1.72, opPos.z, th.rule, 4);
+
+          queueBox({
+            x: mcpPos.x, y: mcpPos.y, z: mcpPos.z, w: 1.25, h: 0.88, d: 0.98,
+            colors: th.nodeFill, edge: th.mcp, lineWidth: 1.5, hitId: 'mcp-node'
+          });
+          queueLabel('AI Forensics (/mcp)', 'Read-Only Guarded SQL', mcpPos.x, 1.32, mcpPos.z, th.mcp, 3);
+
+          // Polling beams: Tomcat Valves -> Collector [HEADLESS]
+          nodes.forEach(function (nd) {
+            if (state.flows.poll) {
+              queueBeam({
+                from: { x: -2.45, y: 1.38, z: nd.z },
+                to: { x: headPos.x - 0.8, y: 0.85, z: headPos.z },
+                arcY: 0.4, color: th.poll, pulses: 2, speed: 0.44
+              }, timeSec);
+            }
+            // Dynamic Mitigation Rule Push: Collector [OPERATOR] -> Mitigation Valves
+            if (state.flows.rules) {
+              queueBeam({
+                from: { x: opPos.x - 0.75, y: 1.35, z: opPos.z },
+                to: { x: -2.45, y: 1.55, z: nd.z },
+                arcY: 1.55, color: th.rule, dashed: true, pulses: ruleBoost ? 4 : 1, speed: ruleBoost ? 1.0 : 0.28, boost: ruleBoost
+              }, timeSec);
+            }
+          });
+
+          // Persistence: HEADLESS -> PostgreSQL <-> OPERATOR
+          if (state.flows.db) {
+            queueBeam({
+              from: { x: headPos.x + 0.8, y: 0.8, z: headPos.z + 0.25 },
+              to: { x: pgPos.x - 0.78, y: 0.85, z: pgPos.z - 0.2 },
+              arcY: 0.25, color: th.persist, pulses: 2, speed: 0.52
+            }, timeSec);
+            queueBeam({
+              from: { x: pgPos.x - 0.45, y: 0.8, z: pgPos.z + 0.65 },
+              to: { x: opPos.x + 0.65, y: 0.8, z: opPos.z - 0.4 },
+              arcY: 0.25, color: th.persist, pulses: 2, speed: 0.45
+            }, timeSec);
+          }
+
+          // MCP AI Forensics
+          if (state.flows.mcp) {
+            queueBeam({
+              from: { x: pgPos.x + 0.78, y: 0.72, z: pgPos.z + 0.35 },
+              to: { x: mcpPos.x - 0.62, y: 0.62, z: mcpPos.z - 0.15 },
+              arcY: 0.3, color: th.mcp, pulses: 2, speed: 0.4
+            }, timeSec);
+          }
+        }
+
+        // === PRESET C: Forensics (VIEWER + /mcp + Snapshot SQLite) ===
+        if (isForensics) {
+          var snapPos = { x: 0.85, y: 0.74, z: 0.0 };
+          var viewPos = { x: 3.15, y: 0.75, z: -0.85 };
+          var aiPos   = { x: 3.35, y: 0.62, z:  1.45 };
+
+          queueCylinder({
+            x: snapPos.x, y: snapPos.y, z: snapPos.z, r: 0.78, h: 1.32,
+            colors: th.dbFill, edge: th.persist, hitId: 'db-sqlite'
+          });
+          queueLabel('SQLite Snapshot', 'Offline Read-Only Copy', snapPos.x, 1.75, snapPos.z, th.persist, 4);
+
+          queueBox({
+            x: viewPos.x, y: viewPos.y, z: viewPos.z, w: 1.55, h: 1.25, d: 1.25,
+            colors: th.webappFill, edge: th.poll, lineWidth: 1.7, glow: th.glow, hitId: 'collector-viewer'
+          });
+          queueLabel('Collector [VIEWER]', 'SQLITE_OPEN_READONLY', viewPos.x, 1.72, viewPos.z, th.poll, 4);
+
+          queueBox({
+            x: aiPos.x, y: aiPos.y, z: aiPos.z, w: 1.4, h: 0.95, d: 1.05,
+            colors: th.nodeFill, edge: th.mcp, lineWidth: 1.6, glow: th.glow, hitId: 'mcp-node'
+          });
+          queueLabel('AI Agent (/mcp)', 'Curated Tools + Read-Only SQL', aiPos.x, 1.42, aiPos.z, th.mcp, 4);
+
+          if (state.flows.db) {
+            queueBeam({
+              from: { x: snapPos.x + 0.78, y: 0.75, z: snapPos.z - 0.15 },
+              to: { x: viewPos.x - 0.8, y: 0.75, z: viewPos.z + 0.1 },
+              arcY: 0.25, color: th.persist, dashed: true, pulses: 2, speed: 0.42
+            }, timeSec);
+          }
+          if (state.flows.mcp) {
+            queueBeam({
+              from: { x: viewPos.x + 0.1, y: 0.72, z: viewPos.z + 0.65 },
+              to: { x: aiPos.x, y: 0.72, z: aiPos.z - 0.55 },
+              arcY: 0.35, color: th.mcp, pulses: 2, speed: 0.48
+            }, timeSec);
+          }
+        }
+      }
+
+      /* =========================================================================
+       * 8. MAIN ANIMATION LOOP
+       * =======================================================================*/
+      var lastTs = performance.now();
+      var kpiTick = 0;
+
+      function updateInspector(key) {
+        var info = INSPECT_INFO[key];
+        if (!info) return;
+        document.getElementById('inspCrumb').textContent = info.crumb;
+        document.getElementById('inspTitle').textContent = info.title;
+        document.getElementById('inspDesc').textContent = info.desc;
+      }
+
+      function updateLegend() {
+        var th = THEMES[state.theme];
+        var el = document.getElementById('legendRow');
+        var items = state.mode === 'single'
+          ? [
+              { c: th.intranet, t: 'Intranet (Bypass)' },
+              { c: th.crawler,  t: 'Search Engines' },
+              { c: th.friendly, t: 'Friendly Users' },
+              { c: th.hostile,  t: 'Hostile / HTTP 429' },
+              { c: th.marked,   t: 'Retained Carryover' }
+            ]
+          : [
+              { c: th.poll,    t: 'Status Polling' },
+              { c: th.persist, t: 'DB Persistence' },
+              { c: th.rule,    t: 'Dynamic Rule Sync' },
+              { c: th.mcp,     t: 'AI /mcp Forensics' }
+            ];
+        el.innerHTML = items.map(function (it) {
+          return '<span class="legend-item"><span class="dot" style="background:' + it.c + '"></span>' + it.t + '</span>';
+        }).join('');
+      }
+
+      function tick(ts) {
+        var dt = Math.min(0.05, (ts - lastTs) / 1000);
+        lastTs = ts;
+        var simDt = (state.paused || state.reducedMotion) ? 0 : dt;
+
+        // Smooth camera spring interpolation
+        var lerp = Math.min(1, dt * 7.5);
+        ['yaw', 'pitch', 'zoom', 'tx', 'ty', 'tz'].forEach(function (k) {
+          state.cam[k] += (state.camTarget[k] - state.cam[k]) * lerp;
+        });
+
+        if (state.rulePulseTimer > 0) state.rulePulseTimer = Math.max(0, state.rulePulseTimer - dt);
+        if (state.pivotFlash > 0 && !dragging) state.pivotFlash = Math.max(0, state.pivotFlash - dt * 1.4);
+
+        if (state.mode === 'single') {
+          updateSingleSim(simDt, ts);
+        }
+
+        // Update KPI DOM at ~10Hz for smooth real-time countdown
+        kpiTick += dt;
+        if (kpiTick >= 0.1) {
+          kpiTick = 0;
+          if (state.mode === 'single') {
+            document.getElementById('kpiTimer').textContent = sim.slotRemainingSec.toFixed(1) + 's';
+            document.getElementById('kpiAllowed').textContent = (state.allowedWindow.length / 2).toFixed(1);
+            document.getElementById('kpiBlocked').textContent = (state.blockedWindow.length / 2).toFixed(1);
+            var lockedCount = 0;
+            Object.keys(sim.counters).forEach(function (k) { if (sim.counters[k].locked) lockedCount++; });
+            document.getElementById('kpiLocked').textContent = lockedCount + ' / ' + Object.keys(sim.counters).length;
+          }
+        }
+
+        // Render 3D Frame
+        ctx.save();
+        ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+        ctx.clearRect(0, 0, W, H);
+
+        drawQueue = [];
+        hitRegions = [];
+
+        var timeSec = ts * 0.001;
+        if (state.mode === 'single') {
+          buildSingleScene(timeSec);
+        } else {
+          buildFleetScene(timeSec);
+        }
+
+        // Draw subtle 3D Orbit Pivot indicator on the floor while orbiting/panning
+        if (dragging || state.pivotFlash > 0.01) {
+          drawOrbitPivot(dragging ? 0.9 : state.pivotFlash);
+        }
+
+        // Depth sort back-to-front (higher depth = farther from camera)
+        drawQueue.sort(function (a, b) { return b.depth - a.depth; });
+        for (var i = 0; i < drawQueue.length; i++) {
+          drawQueue[i].fn();
+        }
+        ctx.restore();
+
+        requestAnimationFrame(tick);
+      }
+
+      /* =========================================================================
+       * 9. POINTER ORBIT, PAN, ZOOM & 3D HIT-TESTING
+       * =======================================================================*/
+      var dragging = false;
+      var dragMode = 'orbit'; // 'orbit' | 'pan'
+      var dragMoved = false;
+      var lastX = 0, lastY = 0;
+
+      function drawOrbitPivot(alpha) {
+        var th = THEMES[state.theme];
+        var px = state.cam.tx, pz = state.cam.tz;
+        var r = 0.55;
+        var pts = [];
+        for (var i = 0; i <= 24; i++) {
+          var a = (i / 24) * Math.PI * 2;
+          pts.push(project(px + Math.cos(a) * r, 0.03, pz + Math.sin(a) * r));
+        }
+        var c1 = project(px - 0.3, 0.03, pz), c2 = project(px + 0.3, 0.03, pz);
+        var c3 = project(px, 0.03, pz - 0.3), c4 = project(px, 0.03, pz + 0.3);
+        var center = project(px, 0.03, pz);
+        pushDraw(center.depth - 0.5, function () {
+          ctx.save();
+          ctx.globalAlpha = Math.min(1, alpha) * 0.75;
+          ctx.strokeStyle = th.valveEdge;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(c1.x, c1.y); ctx.lineTo(c2.x, c2.y);
+          ctx.moveTo(c3.x, c3.y); ctx.lineTo(c4.x, c4.y);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(center.x, center.y, 3.2, 0, Math.PI * 2);
+          ctx.fillStyle = th.valveEdge;
+          ctx.fill();
+          ctx.restore();
+        });
+      }
+
+      function hitTest(mx, my) {
+        var best = null;
+        for (var i = 0; i < hitRegions.length; i++) {
+          var r = hitRegions[i];
+          if (mx >= r.minX && mx <= r.maxX && my >= r.minY && my <= r.maxY) {
+            if (!best || r.depth < best.depth) best = r;
+          }
+        }
+        return best ? best.id : null;
+      }
+
+      canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+      canvas.addEventListener('pointerdown', function (e) {
+        dragging = true;
+        dragMode = (e.button === 2 || e.shiftKey) ? 'pan' : 'orbit';
+        dragMoved = false;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        state.pivotFlash = 1.0;
+        canvas.setPointerCapture(e.pointerId);
+      });
+
+      canvas.addEventListener('pointermove', function (e) {
+        state.mouseX = e.clientX;
+        state.mouseY = e.clientY;
+        if (dragging) {
+          var dx = e.clientX - lastX;
+          var dy = e.clientY - lastY;
+          if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
+          lastX = e.clientX;
+          lastY = e.clientY;
+          if (dragMode === 'pan') {
+            var panScale = 0.012 / Math.max(0.5, state.cam.zoom);
+            var cy = Math.cos(state.cam.yaw), sy = Math.sin(state.cam.yaw);
+            state.camTarget.tx = Math.max(-6, Math.min(6, state.camTarget.tx - (dx * cy + dy * sy) * panScale));
+            state.camTarget.tz = Math.max(-5, Math.min(5, state.camTarget.tz - (-dx * sy + dy * cy) * panScale));
+          } else {
+            // Grab-and-spin turntable: dragging right pulls front right; dragging down tilts top toward viewer
+            state.camTarget.yaw -= dx * 0.0065;
+            state.camTarget.pitch = Math.max(0.16, Math.min(1.18, state.camTarget.pitch + dy * 0.0055));
+          }
+        } else {
+          var hid = hitTest(e.clientX, e.clientY);
+          state.hoveredId = hid;
+          canvas.classList.toggle('hovering', !!hid);
+        }
+      });
+
+      canvas.addEventListener('pointerup', function (e) {
+        if (!dragMoved) {
+          var hid = hitTest(e.clientX, e.clientY);
+          state.selectedId = hid;
+          if (hid && INSPECT_INFO[hid]) {
+            updateInspector(hid);
+          } else {
+            updateInspector(state.mode === 'single' ? state.activeCam : 'fleet-node');
+          }
+        }
+        dragging = false;
+      });
+
+      canvas.addEventListener('wheel', function (e) {
+        e.preventDefault();
+        var factor = e.deltaY < 0 ? 1.09 : 0.92;
+        state.camTarget.zoom = Math.max(0.55, Math.min(3.0, state.camTarget.zoom * factor));
+      }, { passive: false });
+
+      /* =========================================================================
+       * 10. UI EVENT WIRING
+       * =======================================================================*/
+      function applyTheme(t) {
+        state.theme = t;
+        document.documentElement.setAttribute('data-theme', t);
+        try { localStorage.setItem('antidos-3d-theme', t); } catch (e) {}
+        document.querySelectorAll('.theme-btn').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-theme-val') === t);
+        });
+        updateLegend();
+      }
+
+      function applyCamera(camKey) {
+        var preset = CAM_PRESETS[camKey];
+        if (!preset) return;
+        state.activeCam = camKey;
+        state.camTarget = Object.assign({}, preset);
+        document.querySelectorAll('[data-cam]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-cam') === camKey);
+        });
+        if (INSPECT_INFO[camKey]) updateInspector(camKey);
+      }
+
+      function applyMode(mode) {
+        state.mode = mode;
+        state.selectedId = null;
+        document.querySelectorAll('[data-mode]').forEach(function (b) {
+          var on = b.getAttribute('data-mode') === mode;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        var isSingle = (mode === 'single');
+        document.getElementById('singleCamGroup').classList.toggle('hidden', !isSingle);
+        document.getElementById('fleetPresetGroup').classList.toggle('hidden', isSingle);
+        document.getElementById('fleetCamGroup').classList.toggle('hidden', isSingle);
+        document.getElementById('singleControls').classList.toggle('hidden', !isSingle);
+        document.getElementById('fleetControls').classList.toggle('hidden', isSingle);
+        document.getElementById('drawerTitle').textContent = isSingle ? 'Live Valve Simulation' : 'Fleet & Collector Controls';
+
+        applyCamera(isSingle ? 'single-overview' : 'fleet-overview');
+        if (!isSingle) updateFleetPresetKpis();
+        updateLegend();
+      }
+
+      function updateFleetPresetKpis() {
+        var p = state.preset;
+        document.getElementById('kpiDb').textContent = p === 'prod-pg' ? 'PostgreSQL' : 'SQLite';
+        document.getElementById('kpiCMode').textContent = p === 'prod-pg' ? 'SPLIT' : (p === 'single-sqlite' ? 'FULL' : 'VIEWER');
+        document.getElementById('kpiNodes').textContent = p === 'forensics-mcp' ? '0 (Offline)' : '3';
+        if (p === 'single-sqlite') updateInspector('collector-full');
+        else if (p === 'prod-pg') updateInspector('collector-operator');
+        else updateInspector('collector-viewer');
+      }
+
+      // Theme buttons
+      document.querySelectorAll('.theme-btn').forEach(function (btn) {
+        btn.addEventListener('click', function () { applyTheme(btn.getAttribute('data-theme-val')); });
+      });
+
+      // Mode tabs
+      document.querySelectorAll('[data-mode]').forEach(function (btn) {
+        btn.addEventListener('click', function () { applyMode(btn.getAttribute('data-mode')); });
+      });
+
+      // Camera focus buttons
+      document.querySelectorAll('[data-cam]').forEach(function (btn) {
+        btn.addEventListener('click', function () { applyCamera(btn.getAttribute('data-cam')); });
+      });
+
+      // Fleet Topology Presets
+      document.querySelectorAll('[data-preset]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.preset = btn.getAttribute('data-preset');
+          document.querySelectorAll('[data-preset]').forEach(function (b) {
+            b.classList.toggle('active', b === btn);
+          });
+          updateFleetPresetKpis();
+        });
+      });
+
+      // Pause & Drawer Toggle & Reset View
+      document.getElementById('btnPause').addEventListener('click', function () {
+        state.paused = !state.paused;
+        this.textContent = state.paused ? 'Resume' : 'Pause';
+      });
+      document.getElementById('btnDrawer').addEventListener('click', function () {
+        document.getElementById('drawer').classList.toggle('collapsed');
+      });
+      document.getElementById('btnResetCam').addEventListener('click', function () {
+        applyCamera(state.mode === 'single' ? 'single-overview' : 'fleet-overview');
+      });
+
+      // Sliders
+      function bindSlider(id, valId, fmt, fn) {
+        var el = document.getElementById(id);
+        var vEl = document.getElementById(valId);
+        el.addEventListener('input', function () {
+          var v = parseFloat(el.value);
+          vEl.textContent = fmt(v);
+          fn(v);
+        });
+      }
+      bindSlider('slThreshold', 'valThreshold', function (v) { return v; }, function (v) { state.threshold = v; });
+      bindSlider('slSlotLen',   'valSlotLen',   function (v) { return v + 's'; }, function (v) {
+        state.slotLengthSec = v;
+        if (sim.slotRemainingSec > v) sim.slotRemainingSec = v;
+      });
+      bindSlider('slRetain',    'valRetain',    function (v) { return v + '%'; }, function (v) { state.retainPct = v; });
+      bindSlider('slAttack',    'valAttack',    function (v) { return v + '%'; }, function (v) { state.attackIntensity = v; });
+
+      // Real-Time Speed Multiplier
+      document.querySelectorAll('[data-speed]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.timeScale = parseFloat(btn.getAttribute('data-speed'));
+          document.querySelectorAll('[data-speed]').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        });
+      });
+
+      // Counter Scope (CLIENT IP vs SUBNET /24)
+      document.querySelectorAll('[data-scope]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.counterScope = btn.getAttribute('data-scope');
+          document.querySelectorAll('[data-scope]').forEach(function (b) { b.classList.toggle('active', b === btn); });
+          initCounters(true);
+          sim.particles = [];
+        });
+      });
+
+      // Traffic scenarios
+      document.querySelectorAll('[data-scenario]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var sc = btn.getAttribute('data-scenario');
+          document.querySelectorAll('[data-scenario]').forEach(function (b) { b.classList.toggle('active', b === btn); });
+          if (sc === 'normal') {
+            state.attackIntensity = 15;
+            document.getElementById('slAttack').value = 15;
+            document.getElementById('valAttack').textContent = '15%';
+          } else if (sc === 'botflood') {
+            state.attackIntensity = 75;
+            document.getElementById('slAttack').value = 75;
+            document.getElementById('valAttack').textContent = '75%';
+          } else {
+            state.attackIntensity = 100;
+            document.getElementById('slAttack').value = 100;
+            document.getElementById('valAttack').textContent = '100%';
+            var key = state.counterScope === 'SUBNET' ? '192.0.2.0/24' : '192.0.2.41';
+            if (sim.counters[key]) sim.counters[key].count += 6;
+          }
+        });
+      });
+
+      // Monitor modes
+      document.querySelectorAll('[data-vmode]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.monitorMode = btn.getAttribute('data-vmode');
+          document.querySelectorAll('[data-vmode]').forEach(function (b) { b.classList.toggle('active', b === btn); });
+        });
+      });
+
+      // Fleet Flow toggles & Rule Push button
+      document.getElementById('chkFlowPoll').addEventListener('change', function () { state.flows.poll = this.checked; });
+      document.getElementById('chkFlowDb').addEventListener('change', function () { state.flows.db = this.checked; });
+      document.getElementById('chkFlowRules').addEventListener('change', function () { state.flows.rules = this.checked; });
+      document.getElementById('chkFlowMcp').addEventListener('change', function () { state.flows.mcp = this.checked; });
+      document.getElementById('btnPushRule').addEventListener('click', function () {
+        if (state.preset === 'forensics-mcp') {
+          updateInspector('collector-viewer');
+          return;
+        }
+        state.flows.rules = true;
+        document.getElementById('chkFlowRules').checked = true;
+        state.rulePulseTimer = 3.2;
+        updateInspector('fleet-mitigation');
+      });
+
+      // Init
+      applyTheme(state.theme);
+      applyMode('single');
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

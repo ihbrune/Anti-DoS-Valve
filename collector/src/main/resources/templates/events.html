@@ -11,6 +11,7 @@
     <script th:src="@{/js/collector-tables.js}" defer></script>
     <script th:src="@{/js/htmx.min.js}" defer></script>
     <script th:src="@{/js/htmx-lite.js}" defer></script>
+    <script th:if="${activeTab == 'global'}" th:src="@{/js/chart.umd.min.js}" defer></script>
 </head>
 
 <body>
