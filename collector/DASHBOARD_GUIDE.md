@@ -689,7 +689,7 @@ Subnet profiles operate on an intentional two-tier telemetry architecture balanc
 
 ## Incident Explorer & Forensic Log Search
 
-* **Global Valve Headroom Tab (`/events?tab=global`):** Automatically appears whenever at least one active Valve uses `counterScope = GLOBAL`. Because `GLOBAL` Valves configured with `activeSampleThreshold = 0` only emit `client_events` rows once a block occurs, this dedicated tab reads directly from `slot_snapshots` to display 24h, 7d, and all-time peak request counts, percentage utilization bars against the configured slot limit, and blocked slot counts.
+* **Global Valve Headroom Tab (`/events?tab=global`):** Automatically appears whenever at least one active Valve uses `counterScope = GLOBAL`. Because `GLOBAL` Valves configured with `activeSampleThreshold = 0` only emit `client_events` rows once a block occurs, this dedicated tab reads directly from `slot_snapshots` to display the 24h peak, the highest peak across all currently available history (capped at 7 days, with the exact retained span shown), blocked slot counts, and a peak-preserving Chart.js utilization curve (`MAX(total_requests)` per auto-sized bucket) with a dashed slot-limit line and red markers for buckets containing blocked slots.
 
 Accessible via `/events`. Provides deep-dive, granular search across every recorded rate-limiting event stored in the Collector database.
 

@@ -4,13 +4,13 @@ This project implements a Tomcat valve that enforces dynamic access rate limits 
 
 The valve cannot, of course, provide complete protection against every kind of malicious overload. The goal is rather to provide a simple, easy-to-use overload protection mechanism that can be deployed quickly and with minimal effort, introduces very little overhead in Tomcat, and is particularly effective at slowing down aggressive web crawlers.
 
-For fleet-wide monitoring and forensics across many valve instances, the repository also contains the optional (preview) **[Anti-DoS Collector](collector/README.md)**; the valve works fully standalone without it.
+The valve works fully standalone for straightforward, low-overhead protection. When a simple valve configuration is no longer enough, the optional **[Anti-DoS Collector](collector/README.md)** is the way to protect entire fleets of Tomcat servers against complex, distributed threats — combining fleet-wide telemetry, IP/ASN enrichment, forensic analytics, and dynamic mitigation rule synchronization across multi-valve pipelines.
 
 The valve is highly configurable and also provides options to permanently block specific IP addresses or subnets, or to exclude trusted IP addresses and subnets from blocking altogether.
 
 A key goal during development was comprehensive unit test coverage to ensure the correct functioning of this code at a central point in the Tomcat server.
 
-A configuration helper including a simulation tool is provided in the project, and the valve's status can be monitored via a web-based status page with an HTML dashboard and JSON API.
+To explore how everything fits together before deploying, the repository includes an interactive, self-contained **[3D Architecture Explorer](anti-dos-3d-explorer.html)** (open it directly in any browser without external dependencies) that visualizes both the live time-slot / per-IP & subnet counter mechanics inside Tomcat and multi-server Collector topologies. A browser-based **[configuration helper](anti-dos-valve-config-helper.html)** with a traffic simulator is also included, and each valve's status can be monitored via a built-in web status page with an HTML dashboard and JSON API.
 
 A Dockerfile is included to run Tomcat with the valve using minimal setup.
 
