@@ -166,6 +166,7 @@
                                         th:text="${t.enabled} ? 'ENABLED' : 'DISABLED'">ENABLED</span>
                                 </td>
                                 <td style="white-space:nowrap;">
+                                    <a th:if="${canEdit}" th:href="@{/notifications(editTargetId=${t.id})}" class="btn btn-sm">Edit</a>
                                     <form th:if="${canEdit}" th:action="@{/notifications/targets/{id}/test(id=${t.id})}" method="post" style="display:inline;">
                                         <button type="submit" class="btn btn-sm"
                                             th:text="${deliveryAllowed} ? 'Send Test' : 'Queue Test'">Send Test</button>
@@ -181,33 +182,39 @@
                 </div>
 
                 <form th:if="${canEdit}" th:action="@{/notifications/targets}" method="post" style="border-top:1px solid var(--border-color); padding-top:14px;">
-                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;">Add Webhook Target</h3>
+                    <input type="hidden" name="id" th:if="${editingTarget != null}" th:value="${editingTarget.id}">
+                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;"
+                        th:text="${editingTarget != null} ? ('Edit Webhook Target: ' + editingTarget.name) : 'Add Webhook Target'">Add Webhook Target</h3>
                     <div class="form-grid">
                         <div>
                             <label class="field-label">Name</label>
-                            <input class="field-input" type="text" name="name" placeholder="Slack #security-ops" required>
+                            <input class="field-input" type="text" name="name" placeholder="Slack #security-ops"
+                                th:value="${editingTarget != null ? editingTarget.name : ''}" required>
                         </div>
                         <div>
                             <label class="field-label">Webhook URL or env:VAR_NAME</label>
-                            <input class="field-input" type="text" name="webhookUrl" placeholder="https://hooks.slack.com/services/... or env:SLACK_WEBHOOK_URL" required>
+                            <input class="field-input" type="text" name="webhookUrl" placeholder="https://hooks.slack.com/services/... or env:SLACK_WEBHOOK_URL"
+                                th:value="${editingTarget != null ? editingTarget.webhookUrl : ''}" required>
                         </div>
                         <div>
                             <label class="field-label">Format</label>
                             <select class="field-input" name="format">
-                                <option value="SLACK">Slack Incoming Webhook</option>
-                                <option value="GENERIC_JSON">Generic JSON</option>
+                                <option value="SLACK" th:selected="${editingTarget == null or editingTarget.format.name() == 'SLACK'}">Slack Incoming Webhook</option>
+                                <option value="GENERIC_JSON" th:selected="${editingTarget != null and editingTarget.format.name() == 'GENERIC_JSON'}">Generic JSON</option>
                             </select>
                         </div>
                         <div>
                             <label class="field-label">Description (optional)</label>
-                            <input class="field-input" type="text" name="description" placeholder="Production alerts channel">
+                            <input class="field-input" type="text" name="description" placeholder="Production alerts channel"
+                                th:value="${editingTarget != null ? editingTarget.description : ''}">
                         </div>
                     </div>
                     <div style="margin-top:12px; display:flex; align-items:center; gap:14px;">
                         <label style="font-size:0.86rem; display:flex; align-items:center; gap:6px;">
-                            <input type="checkbox" name="enabled" value="true" checked> Enabled
+                            <input type="checkbox" name="enabled" value="true" th:checked="${editingTarget == null or editingTarget.enabled}"> Enabled
                         </label>
-                        <button type="submit" class="btn btn-primary">Save Target</button>
+                        <button type="submit" class="btn btn-primary" th:text="${editingTarget != null} ? 'Update Target' : 'Save Target'">Save Target</button>
+                        <a th:if="${editingTarget != null}" href="/notifications" class="btn btn-sm">Cancel</a>
                     </div>
                 </form>
             </section>
@@ -227,37 +234,75 @@
                     <table class="table" style="width:100%;">
                         <thead>
                             <tr>
-                                <th>Rule</th>
-                                <th>Target</th>
+                                <th>Rule &amp; Target</th>
                                 <th>Events</th>
                                 <th>Servers</th>
-                                <th>Cadence</th>
+                                <th>Parameters</th>
+                                <th>Schedule / Next Run</th>
                                 <th>Status</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
-                            <tr th:each="r : ${rules}">
-                                <td><strong th:text="${r.name}">Critical Outages</strong></td>
-                                <td th:text="${targetNames[r.targetId]} ?: ('#' + r.targetId)">Slack Ops</td>
-                                <td style="font-size:0.8rem;" th:text="${r.eventTypesCsv()}">SERVER_DOWN,SERVER_RECOVERED</td>
-                                <td style="font-size:0.8rem;">
-                                    <span th:text="${r.serverFilterMode}">ALL</span>
-                                    <span th:if="${!#strings.isEmpty(r.serversCsv())}" th:text="${': ' + r.serversCsv()}"></span>
+                            <tr th:each="r : ${rules}" th:with="sched=${ruleSchedules[r.id]}">
+                                <td>
+                                    <strong th:text="${r.name}">Critical Outages</strong>
+                                    <div style="font-size:0.78rem; color:var(--text-secondary);" th:text="${'Target: ' + (targetNames[r.targetId] ?: ('#' + r.targetId))}">Target: Slack Ops</div>
+                                </td>
+                                <td style="font-size:0.78rem;">
+                                    <div th:each="et : ${r.eventTypes}" style="margin-bottom:2px;"><code th:text="${et.name()}">SERVER_DOWN</code></div>
                                 </td>
                                 <td style="font-size:0.8rem;">
-                                    <div th:text="${r.deliveryMode + (r.deliveryMode.name() == 'DIGEST' ? ' (' + r.digestIntervalMinutes + 'm)' : ' (cooldown ' + r.cooldownMinutes + 'm)')}"></div>
-                                    <div th:if="${r.heartbeatIntervalMinutes > 0}" style="color:var(--text-secondary);"
-                                        th:text="${'Heartbeat: every ' + r.heartbeatIntervalMinutes + 'm'}"></div>
-                                    <div th:if="${r.quietHoursStart != null and r.quietHoursEnd != null}" style="color:var(--text-secondary);"
-                                        th:text="${'Quiet: ' + r.quietHoursStart + '-' + r.quietHoursEnd}"></div>
+                                    <span th:text="${r.serverFilterMode}">ALL</span>
+                                    <div th:if="${!#strings.isEmpty(r.serversCsv())}" style="color:var(--text-secondary); font-size:0.76rem;" th:text="${r.serversCsv()}"></div>
+                                </td>
+                                <td style="font-size:0.78rem; line-height:1.45;">
+                                    <div>
+                                        <strong>Mode:</strong>
+                                        <span th:text="${r.deliveryMode}">IMMEDIATE</span>
+                                        <span th:if="${r.deliveryMode.name() == 'IMMEDIATE'}" th:text="${' (cooldown ' + r.cooldownMinutes + 'm)'}"></span>
+                                        <span th:if="${r.deliveryMode.name() == 'DIGEST'}" th:text="${' (every ' + r.digestIntervalMinutes + 'm)'}"></span>
+                                    </div>
+                                    <div th:if="${r.matchesEvent(T(org.henbru.antidos.collector.notification.NotificationEventType).HEARTBEAT)}">
+                                        <strong>Heartbeat:</strong>
+                                        <span th:text="${r.heartbeatIntervalMinutes > 0 ? ('every ' + r.heartbeatIntervalMinutes + 'm') : '0m (DISABLED)'}"
+                                            th:style="${r.heartbeatIntervalMinutes <= 0 ? 'color:#dc2626; font-weight:600;' : ''}">every 120m</span>
+                                    </div>
+                                    <div th:if="${r.matchesEvent(T(org.henbru.antidos.collector.notification.NotificationEventType).SERVER_DOWN)}">
+                                        <strong>Down hysteresis:</strong>
+                                        <span th:text="${r.downFailureThreshold + ' failed poll(s)' + (r.downRealertMinutes > 0 ? (', re-alert ' + r.downRealertMinutes + 'm') : ', alert once')}"></span>
+                                    </div>
+                                    <div>
+                                        <strong>Quiet hours:</strong>
+                                        <span th:text="${(r.quietHoursStart != null and r.quietHoursEnd != null) ? (r.quietHoursStart + '–' + r.quietHoursEnd + ' (' + timeZoneId + ')') : 'Off'}">Off</span>
+                                    </div>
+                                </td>
+                                <td style="font-size:0.78rem; line-height:1.45;">
+                                    <div th:if="${sched != null and sched.nextHeartbeat != null}">
+                                        <div><strong>Heartbeat next:</strong> <span th:text="${sched.nextHeartbeat}">Due</span></div>
+                                        <div style="color:var(--text-secondary);">Last sent: <span th:text="${sched.lastHeartbeat}">Never</span></div>
+                                        <div th:if="${sched.heartbeatNote != null}" style="color:#d97706;" th:text="${sched.heartbeatNote}"></div>
+                                    </div>
+                                    <div th:if="${sched != null and sched.nextDigest != null}" style="margin-top:4px;">
+                                        <div><strong>Digest next:</strong> <span th:text="${sched.nextDigest}">Waiting</span></div>
+                                        <div style="color:var(--text-secondary);">
+                                            Buffered: <span th:text="${sched.pendingDigestCount}">0</span>
+                                            <span th:if="${sched.lastDigest != null}" th:text="${' • Last: ' + sched.lastDigest}"></span>
+                                        </div>
+                                    </div>
+                                    <div th:if="${sched != null and sched.nextHeartbeat == null and sched.nextDigest == null}" style="color:var(--text-secondary);">
+                                        Event-driven
+                                    </div>
                                 </td>
                                 <td>
                                     <span class="status-pill status-SUPPRESSED" th:if="${!r.enabled}">PAUSED</span>
                                     <span class="status-pill status-SUPPRESSED" th:if="${r.enabled and r.isMuted(now)}">MUTED</span>
                                     <span class="status-pill status-SENT" th:if="${r.enabled and !r.isMuted(now)}">ACTIVE</span>
+                                    <div th:if="${sched != null and sched.mutedUntilFormatted != null}" style="font-size:0.72rem; color:var(--text-secondary); margin-top:3px;"
+                                        th:text="${'until ' + sched.mutedUntilFormatted}"></div>
                                 </td>
                                 <td style="white-space:nowrap;">
+                                    <a th:if="${canEdit}" th:href="@{/notifications(editRuleId=${r.id})}" class="btn btn-sm">Edit</a>
                                     <form th:if="${canEdit}" th:action="@{/notifications/rules/{id}/toggle(id=${r.id})}" method="post" style="display:inline;">
                                         <input type="hidden" name="enabled" th:value="${!r.enabled}">
                                         <button type="submit" class="btn btn-sm" th:text="${r.enabled} ? 'Pause' : 'Enable'">Pause</button>
@@ -282,65 +327,78 @@
 
                 <form th:if="${canEdit and !#lists.isEmpty(targets)}" th:action="@{/notifications/rules}" method="post"
                     style="border-top:1px solid var(--border-color); padding-top:14px;">
-                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;">Add Notification Rule</h3>
+                    <input type="hidden" name="id" th:if="${editingRule != null}" th:value="${editingRule.id}">
+                    <h3 style="margin:0 0 10px 0; font-size:0.95rem;"
+                        th:text="${editingRule != null} ? ('Edit Notification Rule: ' + editingRule.name) : 'Add Notification Rule'">Add Notification Rule</h3>
                     <div class="form-grid">
                         <div>
                             <label class="field-label">Rule Name</label>
-                            <input class="field-input" type="text" name="name" placeholder="Production Server Health" required>
+                            <input class="field-input" type="text" name="name" placeholder="Production Server Health"
+                                th:value="${editingRule != null ? editingRule.name : ''}" required>
                         </div>
                         <div>
                             <label class="field-label">Target</label>
                             <select class="field-input" name="targetId" required>
-                                <option th:each="t : ${targets}" th:value="${t.id}" th:text="${t.name + ' (' + t.format + ')'}"></option>
+                                <option th:each="t : ${targets}" th:value="${t.id}"
+                                    th:selected="${editingRule != null and editingRule.targetId == t.id}"
+                                    th:text="${t.name + ' (' + t.format + ')'}"></option>
                             </select>
                         </div>
                         <div>
                             <label class="field-label">Server Filter Mode</label>
                             <select class="field-input" name="serverFilterMode">
-                                <option value="ALL">All Servers</option>
-                                <option value="INCLUDE">Only Listed Servers</option>
-                                <option value="EXCLUDE">Exclude Listed Servers</option>
+                                <option value="ALL" th:selected="${editingRule == null or editingRule.serverFilterMode.name() == 'ALL'}">All Servers</option>
+                                <option value="INCLUDE" th:selected="${editingRule != null and editingRule.serverFilterMode.name() == 'INCLUDE'}">Only Listed Servers</option>
+                                <option value="EXCLUDE" th:selected="${editingRule != null and editingRule.serverFilterMode.name() == 'EXCLUDE'}">Exclude Listed Servers</option>
                             </select>
                         </div>
                         <div>
                             <label class="field-label">Servers (comma-separated)</label>
                             <input class="field-input" type="text" name="servers"
+                                th:value="${editingRule != null ? editingRule.serversCsv() : ''}"
                                 th:placeholder="${#lists.isEmpty(knownServers) ? 'server-a,server-b' : #strings.listJoin(knownServers, ',')}">
                         </div>
                         <div>
                             <label class="field-label">Delivery Mode</label>
                             <select class="field-input" name="deliveryMode">
-                                <option value="IMMEDIATE">Immediate (with cooldown)</option>
-                                <option value="DIGEST">Digest (batched summary)</option>
+                                <option value="IMMEDIATE" th:selected="${editingRule == null or editingRule.deliveryMode.name() == 'IMMEDIATE'}">Immediate (with cooldown)</option>
+                                <option value="DIGEST" th:selected="${editingRule != null and editingRule.deliveryMode.name() == 'DIGEST'}">Digest (batched summary)</option>
                             </select>
                         </div>
                         <div>
                             <label class="field-label">Cooldown (minutes)</label>
-                            <input class="field-input" type="number" name="cooldownMinutes" value="15" min="0">
+                            <input class="field-input" type="number" name="cooldownMinutes"
+                                th:value="${editingRule != null ? editingRule.cooldownMinutes : 15}" min="0">
                         </div>
                         <div>
                             <label class="field-label">Digest Interval (minutes)</label>
-                            <input class="field-input" type="number" name="digestIntervalMinutes" value="60" min="1">
+                            <input class="field-input" type="number" name="digestIntervalMinutes"
+                                th:value="${editingRule != null ? editingRule.digestIntervalMinutes : 60}" min="1">
                         </div>
                         <div>
-                            <label class="field-label">Heartbeat Interval (min, 0 = off)</label>
-                            <input class="field-input" type="number" name="heartbeatIntervalMinutes" value="0" min="0">
+                            <label class="field-label">Heartbeat Interval (minutes, e.g. 120 = 2h)</label>
+                            <input class="field-input" type="number" name="heartbeatIntervalMinutes"
+                                th:value="${editingRule != null ? editingRule.heartbeatIntervalMinutes : 0}" min="0">
                         </div>
                         <div>
                             <label class="field-label">Down Failure Threshold (polls)</label>
-                            <input class="field-input" type="number" name="downFailureThreshold" value="3" min="1">
+                            <input class="field-input" type="number" name="downFailureThreshold"
+                                th:value="${editingRule != null ? editingRule.downFailureThreshold : 3}" min="1">
                         </div>
                         <div>
                             <label class="field-label">Down Re-Alert (min, 0 = once)</label>
-                            <input class="field-input" type="number" name="downRealertMinutes" value="60" min="0">
+                            <input class="field-input" type="number" name="downRealertMinutes"
+                                th:value="${editingRule != null ? editingRule.downRealertMinutes : 60}" min="0">
                         </div>
                         <div>
                             <label class="field-label">Quiet Hours Start (HH:mm)</label>
-                            <input class="field-input" type="text" name="quietHoursStart" placeholder="22:00">
+                            <input class="field-input" type="text" name="quietHoursStart" placeholder="22:00"
+                                th:value="${editingRule != null ? editingRule.quietHoursStart : ''}">
                         </div>
                         <div>
                             <label class="field-label">Quiet Hours End (HH:mm)</label>
-                            <input class="field-input" type="text" name="quietHoursEnd" placeholder="07:00">
+                            <input class="field-input" type="text" name="quietHoursEnd" placeholder="07:00"
+                                th:value="${editingRule != null ? editingRule.quietHoursEnd : ''}">
                         </div>
                     </div>
 
@@ -348,7 +406,8 @@
                         <label class="field-label">Event Types</label>
                         <div class="event-checks">
                             <label th:each="et : ${eventTypes}" class="event-check-item">
-                                <input type="checkbox" name="eventTypes" th:value="${et.name()}">
+                                <input type="checkbox" name="eventTypes" th:value="${et.name()}"
+                                    th:checked="${editingRule != null and editingRule.matchesEvent(et)}">
                                 <span>
                                     <strong th:text="${et.displayName}">Event</strong><br>
                                     <span style="color:var(--text-secondary); font-size:0.76rem;" th:text="${et.description}">Description</span>
@@ -359,9 +418,10 @@
 
                     <div style="margin-top:12px; display:flex; align-items:center; gap:14px;">
                         <label style="font-size:0.86rem; display:flex; align-items:center; gap:6px;">
-                            <input type="checkbox" name="enabled" value="true" checked> Enabled
+                            <input type="checkbox" name="enabled" value="true" th:checked="${editingRule == null or editingRule.enabled}"> Enabled
                         </label>
-                        <button type="submit" class="btn btn-primary">Save Rule</button>
+                        <button type="submit" class="btn btn-primary" th:text="${editingRule != null} ? 'Update Rule' : 'Save Rule'">Save Rule</button>
+                        <a th:if="${editingRule != null}" href="/notifications" class="btn btn-sm">Cancel</a>
                     </div>
                 </form>
             </section>

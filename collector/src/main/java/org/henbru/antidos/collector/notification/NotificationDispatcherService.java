@@ -682,6 +682,13 @@ public class NotificationDispatcherService {
 		}
 	}
 
+	public int countPendingDigestEvents(NotificationState state) {
+		if (state == null || state.pendingPayload() == null || state.pendingPayload().isBlank()) {
+			return 0;
+		}
+		return deserializeDigestEvents(state.pendingPayload()).size();
+	}
+
 	private List<NotificationEvent> deserializeDigestEvents(String json) {
 		if (json == null || json.isBlank()) {
 			return List.of();

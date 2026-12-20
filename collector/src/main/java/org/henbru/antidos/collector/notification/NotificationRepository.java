@@ -246,6 +246,13 @@ public class NotificationRepository {
 		return list.isEmpty() ? Optional.empty() : Optional.of(list.get(0));
 	}
 
+	public List<NotificationState> findStatesByRuleId(long ruleId) {
+		return jdbcTemplate.query(
+				"SELECT state_key, rule_id, last_sent_at, consecutive_failures, is_down, down_alerted_at, pending_payload, updated_at " +
+						"FROM notification_state WHERE rule_id = ?",
+				this::mapState, ruleId);
+	}
+
 	public void upsertState(NotificationState state) {
 		Instant now = state.updatedAt() != null ? state.updatedAt() : Instant.now();
 		String sql = "INSERT INTO notification_state (state_key, rule_id, last_sent_at, consecutive_failures, is_down, down_alerted_at, pending_payload, updated_at) " +

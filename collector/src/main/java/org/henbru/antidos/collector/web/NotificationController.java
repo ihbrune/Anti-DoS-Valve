@@ -2,6 +2,8 @@ package org.henbru.antidos.collector.web;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,6 +18,7 @@ import org.henbru.antidos.collector.notification.NotificationModels;
 import org.henbru.antidos.collector.notification.NotificationModels.DeliveryMode;
 import org.henbru.antidos.collector.notification.NotificationModels.Format;
 import org.henbru.antidos.collector.notification.NotificationModels.NotificationRule;
+import org.henbru.antidos.collector.notification.NotificationModels.NotificationState;
 import org.henbru.antidos.collector.notification.NotificationModels.NotificationTarget;
 import org.henbru.antidos.collector.notification.NotificationModels.ServerFilterMode;
 import org.henbru.antidos.collector.notification.NotificationRepository;
@@ -41,6 +44,19 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 @ConditionalOnWebApplication
 public class NotificationController {
 
+	private static final DateTimeFormatter TS_FMT =
+			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss").withZone(ZoneId.systemDefault());
+
+	public record RuleScheduleInfo(
+			String lastHeartbeat,
+			String nextHeartbeat,
+			String heartbeatNote,
+			String lastDigest,
+			String nextDigest,
+			int pendingDigestCount,
+			String mutedUntilFormatted
+	) {}
+
 	private final NotificationRepository repository;
 	private final NotificationDispatcherService dispatcher;
 	private final HeartbeatRepository heartbeatRepository;
@@ -58,12 +74,31 @@ public class NotificationController {
 	}
 
 	@GetMapping("/notifications")
-	public String notificationsPage(Model model) {
+	public String notificationsPage(
+			@RequestParam(required = false) Long editTargetId,
+			@RequestParam(required = false) Long editRuleId,
+			Model model) {
+		Instant now = Instant.now();
+		ZoneId zone = ZoneId.systemDefault();
 		List<NotificationTarget> targets = repository.findAllTargets();
 		List<NotificationRule> rules = repository.findAllRules();
 		Map<Long, String> targetNames = new LinkedHashMap<>();
+		Map<Long, Boolean> targetEnabled = new LinkedHashMap<>();
 		for (NotificationTarget t : targets) {
 			targetNames.put(t.id(), t.name());
+			targetEnabled.put(t.id(), t.enabled());
+		}
+
+		NotificationTarget editingTarget = (editTargetId != null && editTargetId > 0)
+				? targets.stream().filter(t -> t.id().equals(editTargetId)).findFirst().orElse(null)
+				: null;
+		NotificationRule editingRule = (editRuleId != null && editRuleId > 0)
+				? rules.stream().filter(r -> r.id().equals(editRuleId)).findFirst().orElse(null)
+				: null;
+
+		Map<Long, RuleScheduleInfo> ruleSchedules = new LinkedHashMap<>();
+		for (NotificationRule rule : rules) {
+			ruleSchedules.put(rule.id(), buildScheduleInfo(rule, targetEnabled.getOrDefault(rule.targetId(), false), now, zone));
 		}
 
 		List<String> knownServers = heartbeatRepository != null
@@ -73,6 +108,9 @@ public class NotificationController {
 		model.addAttribute("targets", targets);
 		model.addAttribute("rules", rules);
 		model.addAttribute("targetNames", targetNames);
+		model.addAttribute("ruleSchedules", ruleSchedules);
+		model.addAttribute("editingTarget", editingTarget);
+		model.addAttribute("editingRule", editingRule);
 		model.addAttribute("deliveryLogs", repository.findRecentDeliveryLogs(50));
 		model.addAttribute("eventTypes", List.of(
 				NotificationEventType.AUTO_BLOCK,
@@ -90,8 +128,69 @@ public class NotificationController {
 		model.addAttribute("deliveryAllowed", dispatcher.isDeliveryAllowed());
 		model.addAttribute("proxyActive", dispatcher.isProxyActive());
 		model.addAttribute("proxyConfig", properties.getNotification() != null ? properties.getNotification().getProxy() : null);
-		model.addAttribute("now", Instant.now());
+		model.addAttribute("now", now);
+		model.addAttribute("timeZoneId", zone.getId());
 		return "notifications";
+	}
+
+	private RuleScheduleInfo buildScheduleInfo(NotificationRule rule, boolean targetEnabled, Instant now, ZoneId zone) {
+		List<NotificationState> states = repository.findStatesByRuleId(rule.id());
+		NotificationState hbState = states.stream()
+				.filter(s -> ("heartbeat:" + rule.id()).equals(s.stateKey()))
+				.findFirst().orElse(null);
+		NotificationState digestState = states.stream()
+				.filter(s -> ("digest:" + rule.id()).equals(s.stateKey()))
+				.findFirst().orElse(null);
+
+		String lastHb = (hbState != null && hbState.lastSentAt() != null) ? TS_FMT.format(hbState.lastSentAt()) : "Never";
+		String nextHb = null;
+		String hbNote = null;
+		if (rule.matchesEvent(NotificationEventType.HEARTBEAT)) {
+			if (rule.heartbeatIntervalMinutes() <= 0) {
+				nextHb = "Disabled";
+				hbNote = "Interval is 0 minutes — edit rule to set e.g. 120.";
+			} else if (!rule.enabled()) {
+				nextHb = "Paused";
+				hbNote = "Rule is paused.";
+			} else if (!targetEnabled) {
+				nextHb = "Blocked";
+				hbNote = "Webhook target is disabled.";
+			} else if (rule.isMuted(now)) {
+				nextHb = "Muted";
+				hbNote = "Muted until " + TS_FMT.format(rule.mutedUntil());
+			} else if (rule.isInQuietHours(now, zone)) {
+				nextHb = "Deferred (quiet hours)";
+				hbNote = "Quiet hours: " + rule.quietHoursStart() + "–" + rule.quietHoursEnd();
+			} else if (hbState == null || hbState.lastSentAt() == null) {
+				nextHb = "Due on next cycle (~15s)";
+				hbNote = "No heartbeat sent yet.";
+			} else {
+				Instant dueAt = hbState.lastSentAt().plus(Duration.ofMinutes(rule.heartbeatIntervalMinutes()));
+				if (!dueAt.isAfter(now)) {
+					nextHb = "Due on next cycle (~15s)";
+				} else {
+					long minsLeft = Duration.between(now, dueAt).toMinutes();
+					nextHb = TS_FMT.format(dueAt) + " (in ~" + Math.max(1, minsLeft) + "m)";
+				}
+			}
+		}
+
+		String lastDigest = (digestState != null && digestState.lastSentAt() != null) ? TS_FMT.format(digestState.lastSentAt()) : null;
+		int pendingCount = dispatcher.countPendingDigestEvents(digestState);
+		String nextDigest = null;
+		if (rule.deliveryMode() == DeliveryMode.DIGEST) {
+			if (pendingCount == 0) {
+				nextDigest = "Waiting for events";
+			} else if (digestState == null || digestState.lastSentAt() == null) {
+				nextDigest = "Due on next cycle (~15s)";
+			} else {
+				Instant dueAt = digestState.lastSentAt().plus(Duration.ofMinutes(Math.max(1, rule.digestIntervalMinutes())));
+				nextDigest = !dueAt.isAfter(now) ? "Due on next cycle (~15s)" : TS_FMT.format(dueAt);
+			}
+		}
+
+		String mutedUntilFmt = rule.isMuted(now) ? TS_FMT.format(rule.mutedUntil()) : null;
+		return new RuleScheduleInfo(lastHb, nextHb, hbNote, lastDigest, nextDigest, pendingCount, mutedUntilFmt);
 	}
 
 	@PostMapping("/notifications/targets")
@@ -221,8 +320,14 @@ public class NotificationController {
 			redirect.addFlashAttribute("errorMsg", "Select at least one event type.");
 			return "redirect:/notifications";
 		}
+		if (selectedTypes.contains(NotificationEventType.HEARTBEAT) && heartbeatIntervalMinutes <= 0) {
+			redirect.addFlashAttribute("errorMsg",
+					"Heartbeat Interval must be greater than 0 minutes when 'Heartbeat / Quick Status' is selected (e.g., 120 for every 2 hours).");
+			return (id != null && id > 0) ? ("redirect:/notifications?editRuleId=" + id) : "redirect:/notifications";
+		}
 
 		try {
+			NotificationRule existing = (id != null && id > 0) ? repository.findRuleById(id).orElse(null) : null;
 			NotificationRule rule = new NotificationRule(
 					(id != null && id > 0) ? id : null,
 					targetId,
@@ -239,9 +344,9 @@ public class NotificationController {
 					Math.max(0, downRealertMinutes),
 					quietHoursStart,
 					quietHoursEnd,
-					null,
-					currentActor(),
-					Instant.now(),
+					existing != null ? existing.mutedUntil() : null,
+					existing != null ? existing.createdBy() : currentActor(),
+					existing != null ? existing.createdAt() : Instant.now(),
 					Instant.now()
 			);
 			if (id != null && id > 0) {
