@@ -2,7 +2,7 @@
 
 Version 2.3.0 builds directly on real-world operational experience defending against a **highly distributed, multi-wave application-layer attack**. During the peak hour, traffic surged from a baseline of fewer than **2,000 requests/hour** to roughly **50,000 requests/hour**, spread across nearly **5,000 distinct network ranges**. A single wave originated from **500+ subnets across ~130 network operators worldwide**, peaking at **90+ requests/second**, with browser-like requests crafted so that individual sources stayed below standard per-client thresholds. After tuning thresholds and mitigation rules, a follow-up wave of **44,000+ requests within 15 minutes** was largely rejected immediately with normal millisecond response times and minimal server load.
 
-Drawing from those high-load lessons, this release significantly strengthens the Collector's autonomous mitigation engine, introduces a **multi-target webhook notification & alerting subsystem**, adds a first-class **SQLite-to-PostgreSQL migration CLI**, eliminates double-counting across cascaded Valve pipelines with **pipeline-aware traffic accounting**, and brings deeper visibility into **global counter-scope headroom**, **version-agnostic User-Agent overrides**, and **enhanced MCP forensic tooling**.
+Drawing from those high-load lessons, this release significantly strengthens the Collector's autonomous mitigation engine, introduces a **multi-target webhook notification & alerting subsystem**, adds a first-class **SQLite-to-PostgreSQL migration CLI**, eliminates double-counting across cascaded Valve pipelines with **pipeline-aware traffic accounting**, ships a self-contained **Interactive 3D Architecture Explorer**, and brings deeper visibility into **global counter-scope headroom**, **version-agnostic User-Agent overrides**, and **enhanced MCP forensic tooling**.
 
 ---
 
@@ -64,7 +64,8 @@ To support operators scaling from zero-ops single-file SQLite deployments to pro
   - Fleet rate calculations in `DailyReportService` now use net incoming requests as the denominator when available.
 - **Global Valve Headroom Tab (`/events?tab=global`):**
   - Appears automatically whenever at least one active Valve uses `counterScope = GLOBAL`.
-  - Reads directly from `slot_snapshots` to display 24h, 7d, and all-time peak request counts, utilization bars against the configured slot ceiling, and blocked slot counts—even when `activeSampleThreshold = 0`.
+  - Reads directly from `slot_snapshots` to display the 24h peak, the highest peak across all currently retained history (capped at 7 days, with the exact retained span shown), and blocked slot counts—even when `activeSampleThreshold = 0`.
+  - Features a peak-preserving Chart.js utilization curve (`MAX(total_requests)` per auto-sized bucket) with a dashed slot-limit reference line and red markers highlighting buckets that contain blocked slots (`SlotSnapshotRepository.queryGlobalValveCoverage()` / `queryPeakHistorySeries()`).
 - **Valve-Dimension Traffic Timeline Grouping:**
   - Traffic timelines can now be grouped by Valve dimension for clearer comparison across multi-layer protection pipelines.
 
@@ -90,6 +91,17 @@ To support operators scaling from zero-ops single-file SQLite deployments to pro
   - Added `ServerResourceNodeSummary` aggregation for multi-node resource correlation, and included server time zone and UTC offset metadata in dataset horizon responses and reports.
 - **Anchor-Bounded Advisor Queries:**
   - Advisor evaluation queries now respect snapshot anchor time bounds and prioritize active resource-pressure findings.
+
+---
+
+### 🧊 Interactive 3D Architecture Explorer & Traffic Simulator *(Standalone Tool)*
+Version 2.3.0 introduces `anti-dos-3d-explorer.html`, a completely self-contained, zero-dependency browser visualization (open directly in any browser—no server or external CDN required):
+- **Two Interactive Visualization Modes:**
+  - **Single Server & Valve:** Visualizes live sliding time-slots, per-IP/subnet counter mechanics, and request blocking directly inside Apache Tomcat.
+  - **Fleet & Collector:** Demonstrates multi-server Tomcat topologies streaming telemetry to the Collector and pushing dynamic mitigation rules back down to the edge.
+- **Built-In Traffic Scenarios & Controls:**
+  - Switch between `Normal`, `Bot Flood`, and `Burst Spike` traffic scenarios, pause/resume the simulation, reset the camera view, adjust parameters from the controls drawer, and trigger dynamic mitigation rule pushes live.
+- **Four Visual Themes:** Supports `light`, `dark`, `cyber`, and `blueprint` themes with persistent `localStorage` preference.
 
 ---
 
