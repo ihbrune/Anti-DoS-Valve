@@ -87,6 +87,17 @@
                 </div>
                 <div class="nav-divider"></div>
                 <div class="nav-utilities">
+                    <button type="button" class="nav-util-btn"
+                        hx-get="/fragments/help?doc=ui&section=7-webhook-slack-alerting"
+                        hx-target="#help-drawer-content" onclick="openHelpDrawer()"
+                        title="Open Webhook Notifications Help Guide"
+                        aria-label="Help Guide">
+                        <span>&#x2753;</span>
+                    </button>
+                    <a href="/help" class="nav-util-btn" title="Full offline documentation repository"
+                        aria-label="Documentation">
+                        <span>&#x1F4D6;</span>
+                    </a>
                     <button type="button" class="nav-util-btn btn-theme-toggle" onclick="toggleTheme()"
                         title="Toggle Dark / Light Theme" aria-label="Toggle Theme">
                         <span>&#x1F313;</span>
@@ -115,10 +126,22 @@
                             Read-only mode: webhook configuration and test requests are disabled.
                         </span>
                     </div>
-                    <div style="font-size:0.85rem; color:var(--text-secondary);">
-                        <strong>Outbound Proxy:</strong>
-                        <span th:if="${proxyActive}" th:text="${proxyConfig.host + ':' + proxyConfig.port}">proxy:8080</span>
-                        <span th:unless="${proxyActive}">Direct connection (disabled)</span>
+                    <div style="display:flex; align-items:center; gap:10px; font-size:0.85rem; color:var(--text-secondary);">
+                        <span>
+                            <strong>Outbound Proxy:</strong>
+                            <span th:if="${proxyActive}" th:text="${proxyConfig.host + ':' + proxyConfig.port}">proxy:8080</span>
+                            <span th:unless="${proxyActive}">Direct connection (disabled)</span>
+                        </span>
+                        <button type="button" class="btn btn-sm"
+                            hx-get="/fragments/help?doc=ui&section=7-webhook-slack-alerting"
+                            hx-target="#help-drawer-content" onclick="openHelpDrawer()">
+                            &#x2753; Alerts Guide
+                        </button>
+                        <button type="button" class="btn btn-sm"
+                            hx-get="/fragments/help?doc=setup&section=outbound-webhook-notifications-http-proxy-headless-operator"
+                            hx-target="#help-drawer-content" onclick="openHelpDrawer()">
+                            &#x1F4D6; Proxy &amp; Setup Guide
+                        </button>
                     </div>
                 </div>
             </section>
@@ -462,6 +485,9 @@
                 </div>
             </section>
         </main>
+
+        <!-- Contextual Slide-Over Help Drawer -->
+        <div th:replace="~{fragments/help-drawer :: helpDrawer}"></div>
     </div>
 </body>
 
