@@ -1291,30 +1291,24 @@ public class DailyReportService {
 		// 8c. Query Host & Runtime Resource Telemetry Summaries (from server_resource_rollups)
 		List<ServerResourceSummary> serverResourceSummaries = queryServerResourceSummaries(startInstant, endInstant);
 
-		// 9. Overall Status Classification (strictly based on hard HTTP 429 blocks, never soft marking/simulation)
-		String status;
+		// 9. Tiered Fleet Status Classification (HA groups + sustained resource pressure + per-group net block rate)
 		long rateDenominator = netIncomingRequests > 0 ? netIncomingRequests : totalRequests;
 		double blockRateFleet = rateDenominator > 0 ? (totalBlocked * 100.0) / rateDenominator : 0.0;
 		double markRateFleet = rateDenominator > 0 ? (totalMarked * 100.0) / rateDenominator : 0.0;
 		double errorPollRate = pollSummary.totalPolls() > 0 ? (pollSummary.errorPolls() * 100.0) / pollSummary.totalPolls() : 0.0;
 
-		if (!outages.isEmpty() && errorPollRate > 2.0) {
-			status = "DEGRADED";
-		} else if (totalBlocked > 50 || blockRateFleet > 1.0 || distinctBlockedClients >= 10
-				|| (mitigationSummary != null && (mitigationSummary.totalDynamicHits() > 50 || mitigationSummary.totalRulesCreatedCount() > 0))) {
-			status = "ATTACK_MITIGATED";
-		} else if (errorPollRate > 0.5) {
-			status = "WARNING";
-		} else {
-			status = "NORMAL";
-		}
+		FleetStatusEvaluation statusEval = evaluateFleetStatus(
+				startInstant, endInstant, valveAggregates, outageIncidents,
+				blockRateFleet, errorPollRate, netIncomingRequests, totalBlocked);
+		String status = statusEval.status();
+		String statusReason = statusEval.reasonLine();
 
 		// 10. Render Markdown Content
 		Optional<DailyReportNote> dayNote = noteRepository.findByReportDate(dateStr);
 		String noteMarkdown = dayNote.map(DailyReportNote::noteMarkdown).orElse(null);
 
 		String markdown = buildMarkdownReport(
-				reportDate, status, totalRequests, netIncomingRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
+				reportDate, status, statusReason, totalRequests, netIncomingRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
 				fleetBlockedSlots, fleetMarkedSlots, fleetTotalSlots,
 				serverCount, distinctBlockedClients, distinctMarkedClients, totalIncidents, totalMarkedIncidents,
 				fleetPeakReqRate, fleetPeakReqRaw, fleetPeakReqDuration, peakReqServer, peakReqValve, fleetPeakReqTime,
@@ -1404,9 +1398,341 @@ public class DailyReportService {
 		}
 	}
 
+	private record FleetStatusEvaluation(String status, String reasonLine) {}
+
+	private record SustainedResourceSummary(
+			String worstCritServer, int worstCritMinutes, String worstCritMetric,
+			String worstDegServer, int worstDegMinutes, String worstDegMetric
+	) {}
+
+	private record HaOutageEvaluation(
+			List<String> fullOutageGroups,
+			List<String> reducedRedundancyGroups
+	) {}
+
+	private FleetStatusEvaluation evaluateFleetStatus(
+			Instant startInstant,
+			Instant endInstant,
+			List<ValveAggregate> valveAggregates,
+			List<OutageIncident> outageIncidents,
+			double blockRateFleet,
+			double errorPollRate,
+			long netIncomingRequests,
+			long totalBlocked
+	) {
+		CollectorProperties.DailyReportConfig cfg = properties != null && properties.getDailyReport() != null
+				? properties.getDailyReport()
+				: new CollectorProperties.DailyReportConfig();
+
+		// 1. Build server -> group mapping from configured endpoints (ungrouped servers act as 1-node groups)
+		Map<String, String> serverToGroup = new LinkedHashMap<>();
+		Map<String, Set<String>> groupMembers = new LinkedHashMap<>();
+		if (properties != null && properties.getEndpoints() != null) {
+			for (var ep : properties.getEndpoints()) {
+				if (ep == null || ep.getName() == null || ep.getName().isBlank()) {
+					continue;
+				}
+				String sId = ep.getName().trim();
+				String grp = ep.effectiveGroup();
+				serverToGroup.put(sId, grp);
+				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(sId);
+			}
+		}
+		if (valveAggregates != null) {
+			for (ValveAggregate v : valveAggregates) {
+				if (v.serverId() == null || v.serverId().isBlank()) {
+					continue;
+				}
+				String grp = serverToGroup.computeIfAbsent(v.serverId(), k -> k);
+				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(v.serverId());
+			}
+		}
+		if (outageIncidents != null) {
+			for (OutageIncident inc : outageIncidents) {
+				if (inc.serverId() == null || inc.serverId().isBlank()) {
+					continue;
+				}
+				String grp = serverToGroup.computeIfAbsent(inc.serverId(), k -> k);
+				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(inc.serverId());
+			}
+		}
+
+		// 2. Compute per-group net incoming & blocked requests for fair block-rate evaluation
+		Map<String, Long> netByServer = computeNetIncomingByServer(startInstant, endInstant);
+		Map<String, long[]> groupTotals = new LinkedHashMap<>(); // [0]=netIncoming, [1]=blocked
+		if (valveAggregates != null) {
+			Map<String, Long> blockedByServer = new LinkedHashMap<>();
+			for (ValveAggregate v : valveAggregates) {
+				blockedByServer.merge(v.serverId(), v.blockedRequests(), Long::sum);
+			}
+			for (Map.Entry<String, Long> e : blockedByServer.entrySet()) {
+				String sId = e.getKey();
+				String grp = serverToGroup.getOrDefault(sId, sId);
+				long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[2]);
+				acc[1] += e.getValue();
+			}
+		}
+		for (Map.Entry<String, Long> e : netByServer.entrySet()) {
+			String sId = e.getKey();
+			String grp = serverToGroup.getOrDefault(sId, sId);
+			long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[2]);
+			acc[0] += e.getValue();
+		}
+
+		double maxGroupBlockRate = -1.0;
+		String worstBlockGroup = null;
+		for (Map.Entry<String, long[]> e : groupTotals.entrySet()) {
+			long net = e.getValue()[0];
+			long blk = e.getValue()[1];
+			if (net >= 100L) {
+				double rate = (blk * 100.0) / net;
+				if (rate > maxGroupBlockRate) {
+					maxGroupBlockRate = rate;
+					worstBlockGroup = e.getKey();
+				}
+			}
+		}
+		double effectiveBlockRate = maxGroupBlockRate >= 0.0 ? maxGroupBlockRate : blockRateFleet;
+		String blockGroupLabel = worstBlockGroup != null ? worstBlockGroup : "fleet";
+
+		// 3. HA-aware group outage detection
+		HaOutageEvaluation haEval = evaluateHaGroupOutages(
+				outageIncidents, serverToGroup, groupMembers, cfg.getMinGroupOutageMinutes());
+
+		// 4. Sustained resource pressure (ignores transient restart spikes shorter than sustainedResourceMinutes)
+		SustainedResourceSummary resSummary = computeSustainedResourceMinutes(startInstant, endInstant, cfg);
+		boolean hasCriticalResource = resSummary.worstCritMinutes() >= cfg.getSustainedResourceMinutes();
+		boolean hasDegradedResource = resSummary.worstDegMinutes() >= cfg.getSustainedResourceMinutes();
+
+		boolean hasMultiNodeGroup = groupMembers.values().stream().anyMatch(s -> s.size() >= 2);
+		boolean fullOutage = !haEval.fullOutageGroups().isEmpty();
+		boolean partialOutage = !haEval.reducedRedundancyGroups().isEmpty();
+		boolean ungroupedCriticalPollError = !hasMultiNodeGroup && errorPollRate > cfg.getCriticalErrorPollRatePct();
+		boolean ungroupedDegradedPollError = !hasMultiNodeGroup && errorPollRate > cfg.getDegradedErrorPollRatePct();
+
+		String status;
+		if (fullOutage || hasCriticalResource || effectiveBlockRate >= cfg.getCriticalBlockRatePct() || ungroupedCriticalPollError) {
+			status = "CRITICAL";
+		} else if (partialOutage || hasDegradedResource || effectiveBlockRate >= cfg.getDegradedBlockRatePct() || ungroupedDegradedPollError) {
+			status = "DEGRADED";
+		} else if (effectiveBlockRate >= cfg.getAttackMitigatedBlockRatePct()) {
+			status = "ATTACK_MITIGATED";
+		} else if (effectiveBlockRate >= cfg.getElevatedBlockRatePct()) {
+			status = "ELEVATED";
+		} else {
+			status = "NORMAL";
+		}
+
+		List<String> reasons = new ArrayList<>();
+		reasons.add(String.format(Locale.US, "Block rate %.1f%% (%s)", effectiveBlockRate, blockGroupLabel));
+		if (fullOutage) {
+			reasons.add("Full group outage: " + String.join(", ", haEval.fullOutageGroups()));
+		} else if (partialOutage) {
+			reasons.add("Reduced redundancy: " + String.join(", ", haEval.reducedRedundancyGroups()));
+		} else {
+			reasons.add("HA: all groups healthy");
+		}
+		if (hasCriticalResource) {
+			reasons.add(String.format(Locale.US, "Sustained %s on %s (%dm)",
+					resSummary.worstCritMetric(), resSummary.worstCritServer(), resSummary.worstCritMinutes()));
+		} else if (hasDegradedResource) {
+			reasons.add(String.format(Locale.US, "Elevated %s on %s (%dm)",
+					resSummary.worstDegMetric(), resSummary.worstDegServer(), resSummary.worstDegMinutes()));
+		}
+		if (ungroupedCriticalPollError || ungroupedDegradedPollError) {
+			reasons.add(String.format(Locale.US, "Poll error rate %.2f%%", errorPollRate));
+		}
+		return new FleetStatusEvaluation(status, String.join(" • ", reasons));
+	}
+
+	private Map<String, Long> computeNetIncomingByServer(Instant startInstant, Instant endInstant) {
+		Map<String, Long> result = new LinkedHashMap<>();
+		try {
+			List<MonitoredValve> activeValves = valveRepository.findAllActive();
+			if (activeValves.isEmpty()) {
+				return result;
+			}
+			Map<String, List<MonitoredValve>> byServer = new LinkedHashMap<>();
+			for (MonitoredValve mv : activeValves) {
+				byServer.computeIfAbsent(mv.serverId(), k -> new ArrayList<>()).add(mv);
+			}
+			Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roleByServerValve = new HashMap<>();
+			for (Map.Entry<String, List<MonitoredValve>> entry : byServer.entrySet()) {
+				Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roles =
+						org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.classifyServerPipeline(entry.getValue());
+				for (Map.Entry<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> r : roles.entrySet()) {
+					roleByServerValve.put(entry.getKey() + "\0" + r.getKey(), r.getValue());
+				}
+			}
+			jdbcTemplate.query(
+					"SELECT server_id, valve_name, COALESCE(SUM(total_requests), 0) AS reqs FROM slot_snapshots WHERE start_time >= ? AND start_time < ? GROUP BY server_id, valve_name",
+					rs -> {
+						String sId = rs.getString("server_id");
+						var role = roleByServerValve.get(sId + "\0" + rs.getString("valve_name"));
+						if (role == org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role.NET_ENTRY) {
+							result.merge(sId, rs.getLong("reqs"), Long::sum);
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+			jdbcTemplate.query(
+					"SELECT server_id, valve_name, COALESCE(SUM(request_count), 0) AS reqs FROM client_events WHERE status = 'BLOCKED' AND slot_time >= ? AND slot_time < ? GROUP BY server_id, valve_name",
+					rs -> {
+						String sId = rs.getString("server_id");
+						var role = roleByServerValve.get(sId + "\0" + rs.getString("valve_name"));
+						if (role == org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role.PRE_BLOCK) {
+							result.merge(sId, rs.getLong("reqs"), Long::sum);
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+		} catch (Exception e) {
+			log.debug("Failed to compute per-server net incoming requests: {}", e.getMessage());
+		}
+		return result;
+	}
+
+	private HaOutageEvaluation evaluateHaGroupOutages(
+			List<OutageIncident> outageIncidents,
+			Map<String, String> serverToGroup,
+			Map<String, Set<String>> groupMembers,
+			int minGroupOutageMinutes
+	) {
+		List<String> fullOutageGroups = new ArrayList<>();
+		List<String> reducedRedundancyGroups = new ArrayList<>();
+		if (outageIncidents == null || outageIncidents.isEmpty()) {
+			return new HaOutageEvaluation(fullOutageGroups, reducedRedundancyGroups);
+		}
+		long thresholdSeconds = Math.max(1, minGroupOutageMinutes) * 60L;
+
+		Map<String, List<OutageIncident>> byGroup = new LinkedHashMap<>();
+		for (OutageIncident inc : outageIncidents) {
+			if (inc.startTime() == null || inc.endTime() == null) {
+				continue;
+			}
+			String grp = serverToGroup.getOrDefault(inc.serverId(), inc.serverId());
+			byGroup.computeIfAbsent(grp, k -> new ArrayList<>()).add(inc);
+		}
+
+		for (Map.Entry<String, List<OutageIncident>> entry : byGroup.entrySet()) {
+			String grp = entry.getKey();
+			int groupSize = Math.max(1, groupMembers.getOrDefault(grp, Set.of()).size());
+			List<OutageIncident> incs = entry.getValue();
+
+			record SweepEvent(long epochSec, String serverId, int delta) {}
+			List<SweepEvent> events = new ArrayList<>(incs.size() * 2);
+			for (OutageIncident inc : incs) {
+				long s = inc.startTime().getEpochSecond();
+				long e = Math.max(s, inc.endTime().getEpochSecond());
+				events.add(new SweepEvent(s, inc.serverId(), +1));
+				events.add(new SweepEvent(e, inc.serverId(), -1));
+			}
+			events.sort(Comparator.comparingLong(SweepEvent::epochSec).thenComparingInt(SweepEvent::delta));
+
+			Map<String, Integer> activeByServer = new HashMap<>();
+			long prevTime = events.getFirst().epochSec();
+			long fullSeconds = 0L;
+			long partialSeconds = 0L;
+			for (SweepEvent ev : events) {
+				if (ev.epochSec() > prevTime) {
+					int downNodes = (int) activeByServer.values().stream().filter(c -> c > 0).count();
+					long span = ev.epochSec() - prevTime;
+					if (downNodes >= groupSize) {
+						fullSeconds += span;
+					} else if (downNodes > 0) {
+						partialSeconds += span;
+					}
+					prevTime = ev.epochSec();
+				}
+				activeByServer.merge(ev.serverId(), ev.delta(), Integer::sum);
+			}
+			if (fullSeconds >= thresholdSeconds) {
+				fullOutageGroups.add(grp);
+			} else if (groupSize >= 2 && partialSeconds >= thresholdSeconds) {
+				reducedRedundancyGroups.add(grp);
+			}
+		}
+		return new HaOutageEvaluation(fullOutageGroups, reducedRedundancyGroups);
+	}
+
+	private SustainedResourceSummary computeSustainedResourceMinutes(
+			Instant startInstant, Instant endInstant, CollectorProperties.DailyReportConfig cfg) {
+		Map<String, int[]> accByServer = new LinkedHashMap<>();
+		// [0]=critThreadMin, [1]=critGcMin, [2]=degThreadMin, [3]=degGcMin
+		try {
+			jdbcTemplate.query(
+					"SELECT server_id, bucket_minutes, thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms "
+							+ "FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ?",
+					rs -> {
+						String sId = rs.getString("server_id");
+						if (sId == null) {
+							return;
+						}
+						int bucketMin = Math.max(1, rs.getInt("bucket_minutes"));
+						int[] acc = accByServer.computeIfAbsent(sId, k -> new int[4]);
+						int tSamples = rs.getInt("thread_samples");
+						int maxThr = rs.getInt("last_max_threads");
+						if (tSamples > 0 && maxThr > 0) {
+							double avgThrPct = (rs.getLong("sum_busy_threads") / (double) tSamples) * 100.0 / maxThr;
+							if (avgThrPct >= cfg.getCriticalBusyThreadsPct()) {
+								acc[0] += bucketMin;
+							}
+							if (avgThrPct >= cfg.getDegradedBusyThreadsPct()) {
+								acc[2] += bucketMin;
+							}
+						}
+						long gcElapsed = rs.getLong("gc_elapsed_ms");
+						if (gcElapsed > 0) {
+							double gcPct = (rs.getLong("gc_time_delta_ms") * 100.0) / gcElapsed;
+							if (gcPct >= cfg.getCriticalGcOverheadPct()) {
+								acc[1] += bucketMin;
+							}
+							if (gcPct >= cfg.getDegradedGcOverheadPct()) {
+								acc[3] += bucketMin;
+							}
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+		} catch (Exception e) {
+			log.debug("Could not evaluate sustained resource pressure: {}", e.getMessage());
+		}
+
+		String worstCritServer = null;
+		int worstCritMin = 0;
+		String worstCritMetric = "";
+		String worstDegServer = null;
+		int worstDegMin = 0;
+		String worstDegMetric = "";
+		for (Map.Entry<String, int[]> e : accByServer.entrySet()) {
+			int[] a = e.getValue();
+			if (a[0] > worstCritMin) {
+				worstCritMin = a[0];
+				worstCritServer = e.getKey();
+				worstCritMetric = "busy threads";
+			}
+			if (a[1] > worstCritMin) {
+				worstCritMin = a[1];
+				worstCritServer = e.getKey();
+				worstCritMetric = "GC overhead";
+			}
+			if (a[2] > worstDegMin) {
+				worstDegMin = a[2];
+				worstDegServer = e.getKey();
+				worstDegMetric = "busy threads";
+			}
+			if (a[3] > worstDegMin) {
+				worstDegMin = a[3];
+				worstDegServer = e.getKey();
+				worstDegMetric = "GC overhead";
+			}
+		}
+		return new SustainedResourceSummary(
+				worstCritServer, worstCritMin, worstCritMetric,
+				worstDegServer, worstDegMin, worstDegMetric);
+	}
+
 	private String buildMarkdownReport(
 			LocalDate date,
 			String status,
+			String statusReason,
 			long totalRequests,
 			long netIncomingRequests,
 			long totalBlocked,
@@ -1463,14 +1789,19 @@ public class DailyReportService {
 		StringBuilder sb = new StringBuilder();
 
 		String statusBadge = switch (status) {
-			case "ATTACK_MITIGATED" -> "🔴 **ATTACK DETECTED & MITIGATED** (Active DoS wave mitigated)";
-			case "DEGRADED" -> "🟡 **DEGRADED PERFORMANCE** (Elevated latencies or node outages)";
+			case "CRITICAL" -> "🔴 **CRITICAL INCIDENT / OUTAGE** (Full group outage, sustained node saturation, or severe attack)";
+			case "DEGRADED" -> "🟠 **DEGRADED / REDUCED REDUNDANCY** (Partial group downtime, elevated sustained load, or heavy attack)";
+			case "ATTACK_MITIGATED" -> "🟡 **MODERATE ATTACK MITIGATED** (Significant abusive traffic deflected while servers remained healthy)";
+			case "ELEVATED" -> "🔵 **ELEVATED BACKGROUND MITIGATION** (Routine bot and scraper activity deflected)";
 			case "WARNING" -> "🟡 **WARNING** (Sporadic warnings or timeout spikes)";
 			default -> "🟢 **ALL SYSTEMS OPERATIONAL** (Nominal fleet operations)";
 		};
 
 		sb.append("# 🛡️ Anti-DoS Fleet Operational Report — ").append(date).append("\n\n");
 		sb.append("> **Fleet Status:** ").append(statusBadge).append("  \n");
+		if (statusReason != null && !statusReason.isBlank()) {
+			sb.append("> **Status Reason:** `").append(statusReason).append("`  \n");
+		}
 		sb.append("> **Analysis Period:** `").append(date).append(" 00:00:00` to `").append(date).append(" 23:59:59` (System Time)  \n");
 		sb.append("> **Report Compiled:** `").append(LocalDateTime.now(ZoneId.systemDefault()).format(DATETIME_FORMATTER)).append("`\n\n");
 

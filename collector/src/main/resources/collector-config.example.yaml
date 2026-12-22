@@ -186,6 +186,10 @@ collector:
   endpoints:
     # Example 1: Local Tomcat instance - polls all valves by default using the rules above
     - name: "Local-Tomcat"
+      # Optional: Logical HA / reporting group for Daily Report outage and block-rate evaluation.
+      # Servers sharing the same group only trigger CRITICAL outage when ALL nodes are down
+      # simultaneously (single-node maintenance triggers DEGRADED "Reduced redundancy").
+      # group: "public-web"
       url: "http://localhost:8080/antidos-status"
       token: "secretToken1"
       # Optional: Override the global collector.mitigation-token specifically for this node
@@ -193,9 +197,10 @@ collector:
       poll-intermediate-slots: false
       enabled: true
 
-    # Example 2: Remote Production Node with valve filtering
+    # Example 2: Remote Production Node with valve filtering & HA group
     # Only the listed valves are polled. Telemetry settings are inherited from global valve-rules.
     - name: "Prod-Web-01"
+      group: "public-web"
       url: "https://web01.internal.example.com/antidos-status"
       token: "productionStatusToken123"
       poll-intermediate-slots: true
@@ -207,6 +212,7 @@ collector:
     # Example 3: Node with an endpoint-specific override
     # Overrides active tracking settings specifically for this server node
     - name: "Staging-Node"
+      group: "staging"
       url: "https://staging.internal.example.com/antidos-status"
       token: "stagingToken456"
       poll-intermediate-slots: true
@@ -215,6 +221,26 @@ collector:
         - name: "IP-Aggregator"
           active-min-count: 3 # Staging override: capture lower traffic starting from count 3
           active-limit: 500
+
+  # ---------------------------------------------------------------------------
+  # Optional: Daily Operational Report Tiered Fleet Status Thresholds
+  # ---------------------------------------------------------------------------
+  # Controls how Daily Reports classify each day into NORMAL, ELEVATED,
+  # ATTACK_MITIGATED, DEGRADED, or CRITICAL using per-group net block rates,
+  # HA group outages (see endpoints[].group above), and sustained resource load.
+  # daily-report:
+  #   elevated-block-rate-pct: 2.0
+  #   attack-mitigated-block-rate-pct: 10.0
+  #   degraded-block-rate-pct: 25.0
+  #   critical-block-rate-pct: 50.0
+  #   degraded-error-poll-rate-pct: 0.5
+  #   critical-error-poll-rate-pct: 2.0
+  #   degraded-busy-threads-pct: 65.0
+  #   critical-busy-threads-pct: 85.0
+  #   degraded-gc-overhead-pct: 8.0
+  #   critical-gc-overhead-pct: 15.0
+  #   sustained-resource-minutes: 15
+  #   min-group-outage-minutes: 5
 
   # ---------------------------------------------------------------------------
   # Optional: IP Enrichment, ASN/Country Lookups & Bot Classification

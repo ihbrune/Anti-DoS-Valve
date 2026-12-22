@@ -90,8 +90,9 @@ public record DailyReport(
 			return "badge-success";
 		}
 		return switch (status.toUpperCase()) {
-			case "ATTACK_MITIGATED" -> "badge-danger";
-			case "DEGRADED", "WARNING" -> "badge-warning";
+			case "CRITICAL" -> "badge-danger";
+			case "DEGRADED", "ATTACK_MITIGATED", "WARNING" -> "badge-warning";
+			case "ELEVATED" -> "badge-info";
 			default -> "badge-success";
 		};
 	}
@@ -101,8 +102,10 @@ public record DailyReport(
 			return "🟢";
 		}
 		return switch (status.toUpperCase()) {
-			case "ATTACK_MITIGATED" -> "🔴";
-			case "DEGRADED", "WARNING" -> "🟡";
+			case "CRITICAL" -> "🔴";
+			case "DEGRADED" -> "🟠";
+			case "ATTACK_MITIGATED", "WARNING" -> "🟡";
+			case "ELEVATED" -> "🔵";
 			default -> "🟢";
 		};
 	}
@@ -112,8 +115,10 @@ public record DailyReport(
 			return "OPERATIONAL";
 		}
 		return switch (status.toUpperCase()) {
+			case "CRITICAL" -> "CRITICAL";
 			case "ATTACK_MITIGATED" -> "ATTACK MITIGATED";
 			case "DEGRADED" -> "DEGRADED";
+			case "ELEVATED" -> "ELEVATED";
 			case "WARNING" -> "WARNING";
 			default -> "OPERATIONAL";
 		};

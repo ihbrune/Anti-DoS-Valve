@@ -50,6 +50,7 @@ public class CollectorProperties {
 	private AutoMitigationConfig autoMitigation = new AutoMitigationConfig();
 	private UserAgentHeuristicConfig userAgentHeuristics = new UserAgentHeuristicConfig();
 	private NotificationConfig notification = new NotificationConfig();
+	private DailyReportConfig dailyReport = new DailyReportConfig();
 	private BrowserReferenceConfig browserReference = new BrowserReferenceConfig();
 	private SecurityConfig security = new SecurityConfig();
 	private SelfProtectionConfig selfProtection = new SelfProtectionConfig();
@@ -440,6 +441,14 @@ public class CollectorProperties {
 
 	public void setNotification(NotificationConfig notification) {
 		this.notification = notification != null ? notification : new NotificationConfig();
+	}
+
+	public DailyReportConfig getDailyReport() {
+		return dailyReport;
+	}
+
+	public void setDailyReport(DailyReportConfig dailyReport) {
+		this.dailyReport = dailyReport != null ? dailyReport : new DailyReportConfig();
 	}
 
 	public BrowserReferenceConfig getBrowserReference() {
@@ -1126,6 +1135,122 @@ public class CollectorProperties {
 
 		public void setMaxPoolSize(int maxPoolSize) {
 			this.maxPoolSize = Math.max(1, Math.min(8, maxPoolSize));
+		}
+	}
+
+	/**
+	 * Configurable thresholds for tiered Daily Operational Report fleet status classification.
+	 * Uses HA server groups (configured via {@link EndpointConfig#getGroup()}) and sustained
+	 * resource saturation windows to avoid noise from planned rolling updates or restart spikes.
+	 */
+	public static class DailyReportConfig {
+		private double elevatedBlockRatePct = 2.0;
+		private double attackMitigatedBlockRatePct = 10.0;
+		private double degradedBlockRatePct = 25.0;
+		private double criticalBlockRatePct = 50.0;
+		private double degradedErrorPollRatePct = 0.5;
+		private double criticalErrorPollRatePct = 2.0;
+		private double degradedBusyThreadsPct = 65.0;
+		private double criticalBusyThreadsPct = 85.0;
+		private double degradedGcOverheadPct = 8.0;
+		private double criticalGcOverheadPct = 15.0;
+		private int sustainedResourceMinutes = 15;
+		private int minGroupOutageMinutes = 5;
+
+		public double getElevatedBlockRatePct() {
+			return elevatedBlockRatePct;
+		}
+
+		public void setElevatedBlockRatePct(double elevatedBlockRatePct) {
+			this.elevatedBlockRatePct = Math.max(0.0, elevatedBlockRatePct);
+		}
+
+		public double getAttackMitigatedBlockRatePct() {
+			return attackMitigatedBlockRatePct;
+		}
+
+		public void setAttackMitigatedBlockRatePct(double attackMitigatedBlockRatePct) {
+			this.attackMitigatedBlockRatePct = Math.max(0.0, attackMitigatedBlockRatePct);
+		}
+
+		public double getDegradedBlockRatePct() {
+			return degradedBlockRatePct;
+		}
+
+		public void setDegradedBlockRatePct(double degradedBlockRatePct) {
+			this.degradedBlockRatePct = Math.max(0.0, degradedBlockRatePct);
+		}
+
+		public double getCriticalBlockRatePct() {
+			return criticalBlockRatePct;
+		}
+
+		public void setCriticalBlockRatePct(double criticalBlockRatePct) {
+			this.criticalBlockRatePct = Math.max(0.0, criticalBlockRatePct);
+		}
+
+		public double getDegradedErrorPollRatePct() {
+			return degradedErrorPollRatePct;
+		}
+
+		public void setDegradedErrorPollRatePct(double degradedErrorPollRatePct) {
+			this.degradedErrorPollRatePct = Math.max(0.0, degradedErrorPollRatePct);
+		}
+
+		public double getCriticalErrorPollRatePct() {
+			return criticalErrorPollRatePct;
+		}
+
+		public void setCriticalErrorPollRatePct(double criticalErrorPollRatePct) {
+			this.criticalErrorPollRatePct = Math.max(0.0, criticalErrorPollRatePct);
+		}
+
+		public double getDegradedBusyThreadsPct() {
+			return degradedBusyThreadsPct;
+		}
+
+		public void setDegradedBusyThreadsPct(double degradedBusyThreadsPct) {
+			this.degradedBusyThreadsPct = Math.max(0.0, degradedBusyThreadsPct);
+		}
+
+		public double getCriticalBusyThreadsPct() {
+			return criticalBusyThreadsPct;
+		}
+
+		public void setCriticalBusyThreadsPct(double criticalBusyThreadsPct) {
+			this.criticalBusyThreadsPct = Math.max(0.0, criticalBusyThreadsPct);
+		}
+
+		public double getDegradedGcOverheadPct() {
+			return degradedGcOverheadPct;
+		}
+
+		public void setDegradedGcOverheadPct(double degradedGcOverheadPct) {
+			this.degradedGcOverheadPct = Math.max(0.0, degradedGcOverheadPct);
+		}
+
+		public double getCriticalGcOverheadPct() {
+			return criticalGcOverheadPct;
+		}
+
+		public void setCriticalGcOverheadPct(double criticalGcOverheadPct) {
+			this.criticalGcOverheadPct = Math.max(0.0, criticalGcOverheadPct);
+		}
+
+		public int getSustainedResourceMinutes() {
+			return sustainedResourceMinutes;
+		}
+
+		public void setSustainedResourceMinutes(int sustainedResourceMinutes) {
+			this.sustainedResourceMinutes = Math.max(1, sustainedResourceMinutes);
+		}
+
+		public int getMinGroupOutageMinutes() {
+			return minGroupOutageMinutes;
+		}
+
+		public void setMinGroupOutageMinutes(int minGroupOutageMinutes) {
+			this.minGroupOutageMinutes = Math.max(1, minGroupOutageMinutes);
 		}
 	}
 }

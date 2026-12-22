@@ -195,11 +195,40 @@ collector:
 
   endpoints:
     - name: "Edge-Node-01"
+      group: "public-web"     # Optional HA/reporting group (paired with Edge-Node-02)
       url: "http://10.0.1.10:8080/antidos-status"
       token: "productionSecretToken1"
+    - name: "Edge-Node-02"
+      group: "public-web"
+      url: "http://10.0.1.11:8080/antidos-status"
+      token: "productionSecretToken1"
     - name: "API-Gateway"
+      group: "api"            # Omit 'group' to treat a node as its own single-node group
       url: "http://10.0.1.20:8080/antidos-status"
       token: "productionSecretToken2"
+```
+
+##### Optional: HA Server Groups & Tiered Daily Report Status (`collector.daily-report`)
+Assigning the same `group` name to redundant nodes improves Daily Operational Report classification in two ways:
+1. **Maintenance-safe outage detection:** Taking a single node offline (e.g. for OS patching while its peer remains online) is reported as `DEGRADED` (*Reduced redundancy*) instead of `CRITICAL`. `CRITICAL` (*Full group outage*) is triggered only when **all** nodes in a group are simultaneously unreachable for at least `min-group-outage-minutes`.
+2. **Fair per-group block rates:** Each group's deduplicated net block rate is evaluated independently (requiring ≥ 100 net incoming requests), so low-traffic internal groups do not dilute active public-facing attack rates.
+
+All status thresholds can be overridden in `collector-config.yaml` (or `application.yaml` / environment variables):
+```yaml
+collector:
+  daily-report:
+    elevated-block-rate-pct: 2.0
+    attack-mitigated-block-rate-pct: 10.0
+    degraded-block-rate-pct: 25.0
+    critical-block-rate-pct: 50.0
+    degraded-error-poll-rate-pct: 0.5
+    critical-error-poll-rate-pct: 2.0
+    degraded-busy-threads-pct: 65.0
+    critical-busy-threads-pct: 85.0
+    degraded-gc-overhead-pct: 8.0
+    critical-gc-overhead-pct: 15.0
+    sustained-resource-minutes: 15   # Ignores brief post-restart spikes
+    min-group-outage-minutes: 5
 ```
 
 #### Step 3: Install the Executable Binary

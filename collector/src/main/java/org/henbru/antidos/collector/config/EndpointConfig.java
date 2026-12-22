@@ -10,6 +10,7 @@ import java.util.Optional;
 public class EndpointConfig {
 
 	private String name;
+	private String group;
 	private String url;
 	private String token;
 	private String mitigationUrl;
@@ -49,6 +50,25 @@ public class EndpointConfig {
 
 	public void setName(String name) {
 		this.name = name;
+	}
+
+	public String getGroup() {
+		return group;
+	}
+
+	public void setGroup(String group) {
+		this.group = group;
+	}
+
+	/**
+	 * Returns the configured HA/reporting group name, or falls back to the endpoint name
+	 * when no group is configured (treating the server as its own single-node group).
+	 */
+	public String effectiveGroup() {
+		if (group != null && !group.isBlank()) {
+			return group.trim();
+		}
+		return name != null ? name.trim() : "";
 	}
 
 	public String getUrl() {

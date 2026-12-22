@@ -218,4 +218,19 @@ collector:
       password: ${COLLECTOR_NOTIFICATION_PROXY_PASSWORD:}
       non-proxy-hosts: ${COLLECTOR_NOTIFICATION_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
 
+  # Daily operational report status classification thresholds (all configurable)
+  daily-report:
+    elevated-block-rate-pct: ${COLLECTOR_REPORT_ELEVATED_BLOCK_RATE_PCT:2.0}
+    attack-mitigated-block-rate-pct: ${COLLECTOR_REPORT_ATTACK_MITIGATED_BLOCK_RATE_PCT:10.0}
+    degraded-block-rate-pct: ${COLLECTOR_REPORT_DEGRADED_BLOCK_RATE_PCT:25.0}
+    critical-block-rate-pct: ${COLLECTOR_REPORT_CRITICAL_BLOCK_RATE_PCT:50.0}
+    degraded-error-poll-rate-pct: ${COLLECTOR_REPORT_DEGRADED_ERROR_POLL_RATE_PCT:0.5}
+    critical-error-poll-rate-pct: ${COLLECTOR_REPORT_CRITICAL_ERROR_POLL_RATE_PCT:2.0}
+    degraded-busy-threads-pct: ${COLLECTOR_REPORT_DEGRADED_BUSY_THREADS_PCT:65.0}
+    critical-busy-threads-pct: ${COLLECTOR_REPORT_CRITICAL_BUSY_THREADS_PCT:85.0}
+    degraded-gc-overhead-pct: ${COLLECTOR_REPORT_DEGRADED_GC_OVERHEAD_PCT:8.0}
+    critical-gc-overhead-pct: ${COLLECTOR_REPORT_CRITICAL_GC_OVERHEAD_PCT:15.0}
+    sustained-resource-minutes: ${COLLECTOR_REPORT_SUSTAINED_RESOURCE_MINUTES:15}
+    min-group-outage-minutes: ${COLLECTOR_REPORT_MIN_GROUP_OUTAGE_MINUTES:5}
+
 

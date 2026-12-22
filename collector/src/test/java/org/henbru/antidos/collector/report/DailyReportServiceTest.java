@@ -45,6 +45,9 @@ class DailyReportServiceTest {
 	private DailyReportService dailyReportService;
 
 	@Autowired
+	private org.henbru.antidos.collector.config.CollectorProperties properties;
+
+	@Autowired
 	private DailyReportRepository dailyReportRepository;
 
 	@Autowired
@@ -785,7 +788,7 @@ class DailyReportServiceTest {
 
 		DailyReport report = dailyReportService.generateDailyReport(mitDate);
 		assertNotNull(report);
-		assertEquals("ATTACK_MITIGATED", report.status());
+		assertEquals("NORMAL", report.status(), "Fixture has 0% net blocked requests and no outages/resource pressure");
 
 		String md = report.reportMarkdown();
 		assertNotNull(md);
@@ -1444,7 +1447,7 @@ class DailyReportServiceTest {
 
 		DailyReport report = dailyReportService.generateDailyReport(uaDate);
 		assertNotNull(report);
-		assertEquals("ATTACK_MITIGATED", report.status(), "Report status must reflect attack mitigated due to active UA defense");
+		assertEquals("NORMAL", report.status(), "Fixture has 0% net blocked requests and no outages/resource pressure");
 
 		String md = report.reportMarkdown();
 		assertNotNull(md);
@@ -1555,5 +1558,94 @@ class DailyReportServiceTest {
 				"Section 6 must separately label cumulative hits on newly created rules");
 		assertTrue(md.contains("max 5,000 concurrent rules"),
 				"Circuit Breaker Ceiling must reflect configured max_active_rules instead of hardcoded 50");
+	}
+
+	@Test
+	void testTieredFleetStatusHaGroupsSustainedLoadAndConfigurableThresholds() {
+		LocalDate reportDate = LocalDate.of(2026, 12, 22);
+		Instant dayStart = reportDate.atStartOfDay(ZoneId.systemDefault()).toInstant();
+		Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
+
+		List<org.henbru.antidos.collector.config.EndpointConfig> prevEndpoints = properties.getEndpoints();
+		double prevAttackThreshold = properties.getDailyReport().getAttackMitigatedBlockRatePct();
+		try {
+			org.henbru.antidos.collector.config.EndpointConfig pubA = new org.henbru.antidos.collector.config.EndpointConfig();
+			pubA.setName("ha-pub-01");
+			pubA.setGroup("public-web");
+			org.henbru.antidos.collector.config.EndpointConfig pubB = new org.henbru.antidos.collector.config.EndpointConfig();
+			pubB.setName("ha-pub-02");
+			pubB.setGroup("public-web");
+			org.henbru.antidos.collector.config.EndpointConfig intA = new org.henbru.antidos.collector.config.EndpointConfig();
+			intA.setName("ha-int-01");
+			intA.setGroup("internal");
+			properties.setEndpoints(List.of(pubA, pubB, intA));
+
+			jdbcTemplate.update("DELETE FROM daily_reports WHERE report_date = ?", reportDate.toString());
+			jdbcTemplate.update("DELETE FROM slot_snapshots WHERE start_time >= ? AND start_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+			jdbcTemplate.update("DELETE FROM client_events WHERE slot_time >= ? AND slot_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+			jdbcTemplate.update("DELETE FROM poll_event_log WHERE poll_time >= ? AND poll_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+			jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+			jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id IN ('ha-pub-01','ha-pub-02','ha-int-01')");
+
+			// Register active valves: public-web has 15% blocked (150/1000), internal has 0% (0/10000)
+			for (String sId : List.of("ha-pub-01", "ha-pub-02", "ha-int-01")) {
+				monitoredValveRepository.upsert(new MonitoredValve(
+						sId, "BASE", sId, 1, "BLOCKING", false, false,
+						429, 100, 10, 6, 0.5f, 32, 128, 10000, 5000, "", "", "", false, "", "/status", "*", "auto",
+						false, "_adv", false, "", "", "", 0, 0, "ALL", 0,
+						false, null, 0, 0L, 0L, 1, 16, 32, 86400, 5000, 0, 0L, 0L, 0L, Instant.now(), 5556, true));
+			}
+			slotSnapshotRepository.upsert(new SlotSnapshot(null, "ha-pub-01", "BASE", 1L,
+					dayStart.plus(1, ChronoUnit.HOURS), dayStart.plus(1, ChronoUnit.HOURS).plusSeconds(10), 1000L, 10, 1, 0, true, dayStart));
+			clientEventRepository.batchUpsert(List.of(new ClientEvent(
+					null, "ha-pub-01", "BASE", 1L, dayStart.plus(1, ChronoUnit.HOURS), "198.51.100.1", 4, 32,
+					3325256705L, 3325256705L, null, null, "198.51.100.0/24",
+					150, 150, true, ClientEvent.STATUS_BLOCKED, true, dayStart.plus(1, ChronoUnit.HOURS),
+					64512L, "Example Transit Network", "DE", ClientType.DATACENTER,
+					org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null, 1, 0, null, null, null, null, null, null, null, null)));
+			slotSnapshotRepository.upsert(new SlotSnapshot(null, "ha-int-01", "BASE", 2L,
+					dayStart.plus(1, ChronoUnit.HOURS), dayStart.plus(1, ChronoUnit.HOURS).plusSeconds(10), 10_000L, 10, 0, 0, true, dayStart));
+
+			// 1. Per-group net block rate: internal 0% must NOT dilute public-web 15% -> ATTACK_MITIGATED
+			DailyReport r1 = dailyReportService.generateDailyReport(reportDate);
+			assertEquals("ATTACK_MITIGATED", r1.status());
+			assertTrue(r1.reportMarkdown().contains("Block rate 15.0% (public-web)"));
+
+			// 2. Transient 5m restart spike (95% busy threads) must NOT escalate to CRITICAL
+			jdbcTemplate.update(
+					"INSERT INTO server_resource_rollups (bucket_start, bucket_minutes, server_id, sample_count, "
+							+ "thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms, updated_at) "
+							+ "VALUES (?, 5, 'ha-pub-01', 10, 10, 950, 100, 0, 1000, ?)",
+					Timestamp.from(dayStart.plus(2, ChronoUnit.HOURS)), Timestamp.from(dayStart.plus(2, ChronoUnit.HOURS)));
+			DailyReport r2 = dailyReportService.generateDailyReport(reportDate);
+			assertEquals("ATTACK_MITIGATED", r2.status(), "Single 5m restart spike must not trigger CRITICAL");
+
+			// 3. Single-node maintenance outage (30m on ha-pub-01 only, ha-pub-02 online) -> DEGRADED (Reduced redundancy), NOT CRITICAL
+			for (int m = 0; m <= 30; m += 1) {
+				pollEventLogRepository.insert(new PollEventLog(null, "ha-pub-01", "http://ha-pub-01",
+						dayStart.plus(3, ChronoUnit.HOURS).plus(m, ChronoUnit.MINUTES), "ERROR", 503, 100L, 0, 0, 0, 0, 0, "maint", null));
+			}
+			DailyReport r3 = dailyReportService.generateDailyReport(reportDate);
+			assertEquals("DEGRADED", r3.status(), "Single-node HA outage should be DEGRADED, not CRITICAL");
+			assertTrue(r3.reportMarkdown().contains("Reduced redundancy: public-web"));
+
+			// 4. Simultaneous outage on BOTH HA nodes (10m overlap) -> CRITICAL (Full group outage)
+			for (int m = 10; m <= 20; m += 1) {
+				pollEventLogRepository.insert(new PollEventLog(null, "ha-pub-02", "http://ha-pub-02",
+						dayStart.plus(3, ChronoUnit.HOURS).plus(m, ChronoUnit.MINUTES), "ERROR", 503, 100L, 0, 0, 0, 0, 0, "outage", null));
+			}
+			DailyReport r4 = dailyReportService.generateDailyReport(reportDate);
+			assertEquals("CRITICAL", r4.status(), "Full HA group outage must be CRITICAL");
+			assertTrue(r4.reportMarkdown().contains("Full group outage: public-web"));
+
+			// 5. Configurable threshold override via properties
+			jdbcTemplate.update("DELETE FROM poll_event_log WHERE poll_time >= ? AND poll_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+			properties.getDailyReport().setAttackMitigatedBlockRatePct(20.0);
+			DailyReport r5 = dailyReportService.generateDailyReport(reportDate);
+			assertEquals("ELEVATED", r5.status(), "15% block rate must fall back to ELEVATED when threshold is raised to 20%");
+		} finally {
+			properties.setEndpoints(prevEndpoints);
+			properties.getDailyReport().setAttackMitigatedBlockRatePct(prevAttackThreshold);
+		}
 	}
 }
