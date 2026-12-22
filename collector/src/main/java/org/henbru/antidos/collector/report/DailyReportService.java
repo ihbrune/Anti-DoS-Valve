@@ -114,7 +114,10 @@ public class DailyReportService {
 			boolean uaEngineDryRun,
 			long fleetCidrBlockedHits,
 			long fleetUaBlockedHits,
-			long fleetUaBypassedHits
+			long fleetUaBypassedHits,
+			long dailyDynamicBlockedRequests,
+			long dailyUaRollupBlockedRequests,
+			int configuredMaxActiveRules
 	) {
 		public DailyMitigationSummary(
 				int activeValvesCount,
@@ -143,8 +146,12 @@ public class DailyReportService {
 					auditBlocksCount, auditAutoBlocksCount, auditExtendsCount, auditRevokesCount, auditFlushesCount,
 					dayRules, dayAuditEntries, engineEnabled, engineDryRun,
 					totalDynamicHits, 0L, 0L, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-					List.of(), false, false, fleetBlockedHits, 0L, 0L
+					List.of(), false, false, fleetBlockedHits, 0L, 0L, 0L, 0L, 50
 			);
+		}
+
+		public long effectiveDailyDynamicHits() {
+			return dailyDynamicBlockedRequests > 0 ? dailyDynamicBlockedRequests : totalDynamicHits;
 		}
 
 		public int totalManualRulesCount() {
@@ -1525,7 +1532,7 @@ public class DailyReportService {
 		}
 		sb.append("| **Incident Events (Client Log)** | **").append(numFmt.format(totalIncidents)).append("** | Forensic blocking incident events logged in database |\n");
 		if (mitigationSummary != null) {
-			if (mitigationSummary.totalDynamicHits() > 0 || mitigationSummary.totalRulesCreatedCount() > 0) {
+			if (mitigationSummary.effectiveDailyDynamicHits() > 0 || mitigationSummary.totalRulesCreatedCount() > 0) {
 				if (mitigationSummary.uaRulesCreatedCount() > 0) {
 					sb.append("| **Dynamic Rules Enforced** | **")
 							.append(numFmt.format(mitigationSummary.totalRulesCreatedCount())).append(" created today (")
@@ -1544,14 +1551,12 @@ public class DailyReportService {
 							.append(" created today (").append(mitigationSummary.formatManualBreakdown()).append(", ")
 							.append(mitigationSummary.autoRulesCount()).append(" Auto)** | Self-expiring server-wide CIDR blocks deployed across fleet Valves |\n");
 				}
-				String hitsBreakdown = numFmt.format(mitigationSummary.totalDynamicHits()) + " hits";
-				if (mitigationSummary.totalUaBlockedHits() > 0 && mitigationSummary.totalCidrHits() > 0) {
-					hitsBreakdown += " (" + numFmt.format(mitigationSummary.totalCidrHits()) + " CIDR, " + numFmt.format(mitigationSummary.totalUaBlockedHits()) + " User-Agent)";
-				} else if (mitigationSummary.totalUaBlockedHits() > 0) {
-					hitsBreakdown += " (User-Agent)";
-				}
+				String hitsBreakdown = formatDynamicHitsBreakdown(mitigationSummary, numFmt);
+				String hitsContext = mitigationSummary.dailyDynamicBlockedRequests() > 0
+						? "Requests deflected today across dynamic-mitigation Valves (all active rules, including extended rules)"
+						: "Cumulative hits on dynamic block rules created on this date (prior to URL routing)";
 				sb.append("| **Dynamically Blocked Requests** | **").append(hitsBreakdown)
-						.append("** | Requests deflected server-wide by active dynamic block rules (prior to URL routing) |\n");
+						.append("** | ").append(hitsContext).append(" |\n");
 			}
 			if (mitigationSummary.engineEnabled()) {
 				if (mitigationSummary.engineDryRun()) {
@@ -2168,6 +2173,7 @@ public class DailyReportService {
 		long fleetCidrBlockedHits = 0L;
 		long fleetUaBlockedHits = 0L;
 		long fleetUaBypassedHits = 0L;
+		List<MonitoredValve> pureMitigationValves = new ArrayList<>();
 		try {
 			List<MonitoredValve> valves = valveRepository.findAllActive();
 			for (MonitoredValve v : valves) {
@@ -2176,6 +2182,9 @@ public class DailyReportService {
 					fleetCidrBlockedHits += v.dynamicBlocksBlockedRequests();
 					fleetUaBlockedHits += v.dynamicUaBlocksBlockedRequests();
 					fleetUaBypassedHits += v.dynamicUaBlocksBypassedRequests();
+					if (v.relevantPaths() == null || v.relevantPaths().isBlank()) {
+						pureMitigationValves.add(v);
+					}
 				}
 			}
 			fleetBlockedHits = fleetCidrBlockedHits + fleetUaBlockedHits;
@@ -2183,11 +2192,60 @@ public class DailyReportService {
 			log.debug("Error querying valve mitigation stats: {}", e.getMessage());
 		}
 
+		long dailyDynamicBlockedRequests = 0L;
+		for (MonitoredValve v : pureMitigationValves) {
+			try {
+				Long eventBlocked = jdbcTemplate.queryForObject(
+						"SELECT COALESCE(SUM(request_count), 0) FROM client_events "
+								+ "WHERE status = 'BLOCKED' AND server_id = ? AND valve_name = ? "
+								+ "AND slot_time >= ? AND slot_time < ?",
+						Long.class,
+						v.serverId(), v.valveName(), Timestamp.from(startInstant), Timestamp.from(endInstant));
+				long b = eventBlocked != null ? eventBlocked : 0L;
+				if (b == 0L) {
+					Long snapBlocked = jdbcTemplate.queryForObject(
+							"SELECT COALESCE(SUM(blocked_counters), 0) FROM slot_snapshots "
+									+ "WHERE server_id = ? AND valve_name = ? "
+									+ "AND start_time >= ? AND start_time < ?",
+							Long.class,
+							v.serverId(), v.valveName(), Timestamp.from(startInstant), Timestamp.from(endInstant));
+					b = snapBlocked != null ? snapBlocked : 0L;
+				}
+				dailyDynamicBlockedRequests += b;
+			} catch (Exception e) {
+				log.debug("Error querying daily dynamic blocks for {}/{}: {}", v.serverId(), v.valveName(), e.getMessage());
+			}
+		}
+
+		long dailyUaRollupBlockedRequests = 0L;
+		try {
+			Long uaRollupSum = jdbcTemplate.queryForObject(
+					"SELECT COALESCE(SUM(blocked_requests), 0) FROM ua_mitigation_rollups "
+							+ "WHERE bucket_start >= ? AND bucket_start < ?",
+					Long.class,
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+			dailyUaRollupBlockedRequests = uaRollupSum != null ? uaRollupSum : 0L;
+		} catch (Exception e) {
+			log.debug("Error querying daily ua_mitigation_rollups: {}", e.getMessage());
+		}
+
+		int configuredMaxActiveRules = properties.getAutoMitigation().getMaxActiveRules();
 		boolean engineEnabled = properties.getAutoMitigation().isEnabled();
 		boolean engineDryRun = properties.getAutoMitigation().isDryRun();
 		boolean uaEngineEnabled = false;
 		boolean uaEngineDryRun = false;
 		try {
+			List<String> maxRuleVals = jdbcTemplate.queryForList(
+					"SELECT setting_value FROM system_settings WHERE setting_key = 'mitigation.auto.max_active_rules'", String.class);
+			if (!maxRuleVals.isEmpty()) {
+				try {
+					int parsed = Integer.parseInt(maxRuleVals.getFirst().trim());
+					if (parsed > 0) {
+						configuredMaxActiveRules = parsed;
+					}
+				} catch (NumberFormatException ignored) {
+				}
+			}
 			List<String> enabledVals = jdbcTemplate.queryForList(
 					"SELECT setting_value FROM system_settings WHERE setting_key = 'mitigation.auto.enabled'", String.class);
 			if (enabledVals.isEmpty()) {
@@ -2411,8 +2469,30 @@ public class DailyReportService {
 				uaEngineDryRun,
 				fleetCidrBlockedHits,
 				fleetUaBlockedHits,
-				fleetUaBypassedHits
+				fleetUaBypassedHits,
+				dailyDynamicBlockedRequests,
+				dailyUaRollupBlockedRequests,
+				configuredMaxActiveRules
 		);
+	}
+
+	private static String formatDynamicHitsBreakdown(DailyMitigationSummary mit, NumberFormat numFmt) {
+		if (mit.dailyDynamicBlockedRequests() > 0) {
+			long total = mit.dailyDynamicBlockedRequests();
+			String out = numFmt.format(total) + " hits";
+			if (mit.dailyUaRollupBlockedRequests() > 0 && mit.dailyUaRollupBlockedRequests() <= total) {
+				long cidrPart = total - mit.dailyUaRollupBlockedRequests();
+				out += " (" + numFmt.format(cidrPart) + " CIDR, " + numFmt.format(mit.dailyUaRollupBlockedRequests()) + " User-Agent)";
+			}
+			return out;
+		}
+		String hitsVal = numFmt.format(mit.totalDynamicHits()) + " hits";
+		if (mit.totalUaBlockedHits() > 0 && mit.totalCidrHits() > 0) {
+			hitsVal += " (" + numFmt.format(mit.totalCidrHits()) + " CIDR, " + numFmt.format(mit.totalUaBlockedHits()) + " User-Agent)";
+		} else if (mit.totalUaBlockedHits() > 0) {
+			hitsVal += " (User-Agent)";
+		}
+		return hitsVal;
 	}
 
 	private String buildMitigationSectionMarkdown(DailyMitigationSummary mit, NumberFormat numFmt) {
@@ -2428,13 +2508,23 @@ public class DailyReportService {
 		sb.append("| :--- | :--- | :--- |\n");
 		sb.append("| **Mitigation-Capable Valves** | **").append(mit.activeValvesCount()).append(" Valves** | Fleet Valves with dynamic mitigation enabled in Tomcat server.xml |\n");
 
-		String hitsVal = numFmt.format(mit.totalDynamicHits()) + " hits";
-		if (mit.totalUaBlockedHits() > 0 && mit.totalCidrHits() > 0) {
-			hitsVal += " (" + numFmt.format(mit.totalCidrHits()) + " CIDR, " + numFmt.format(mit.totalUaBlockedHits()) + " User-Agent)";
-		} else if (mit.totalUaBlockedHits() > 0) {
-			hitsVal += " (User-Agent)";
+		String hitsVal = formatDynamicHitsBreakdown(mit, numFmt);
+		String hitsContext = mit.dailyDynamicBlockedRequests() > 0
+				? "Requests deflected today across dynamic-mitigation Valves (all active rules, including extended rules)"
+				: "Cumulative hits on dynamic block rules created on this date (prior to URL routing)";
+		sb.append("| **Dynamically Blocked Requests** | **").append(hitsVal).append("** | ").append(hitsContext).append(" |\n");
+
+		if (mit.dailyDynamicBlockedRequests() > 0 && mit.totalDynamicHits() > 0
+				&& mit.totalDynamicHits() != mit.dailyDynamicBlockedRequests()) {
+			String createdHitsVal = numFmt.format(mit.totalDynamicHits()) + " hits";
+			if (mit.totalUaBlockedHits() > 0 && mit.totalCidrHits() > 0) {
+				createdHitsVal += " (" + numFmt.format(mit.totalCidrHits()) + " CIDR, " + numFmt.format(mit.totalUaBlockedHits()) + " User-Agent)";
+			} else if (mit.totalUaBlockedHits() > 0) {
+				createdHitsVal += " (User-Agent)";
+			}
+			sb.append("| **Hits on Rules Created Today (Cumulative)** | **").append(createdHitsVal)
+					.append("** | Lifetime hit counters of rules newly created on this date (excludes older active/extended rules) |\n");
 		}
-		sb.append("| **Dynamically Blocked Requests** | **").append(hitsVal).append("** | Requests deflected server-wide by active dynamic block rules (prior to URL routing) |\n");
 
 		if (mit.totalUaBypassedHits() > 0) {
 			sb.append("| **Legitimate Bypassed Requests** | **").append(numFmt.format(mit.totalUaBypassedHits())).append(" bypassed** | Requests matching blocked User-Agents permitted via authenticated SSO / session cookies |\n");
@@ -2894,7 +2984,11 @@ public class DailyReportService {
 		}
 		sb.append("| **Search Engine & Crawler Safety** | ✅ **0 verified crawlers affected** | Verified Googlebot, Bingbot, OpenAI, and commercial crawlers are automatically bypassed |\n");
 		sb.append("| **Residential Returning Ratio** | ✅ **Passed (< 5.0% threshold)** | Targeted subnets exhibited near-zero returning cookies, typical of automated carpet botnets |\n");
-		sb.append("| **Circuit Breaker Ceiling** | ✅ **Within limits** (max 50 concurrent rules) | Safe fleet capacity bounds maintained throughout the day |\n\n");
+		int maxRulesCeiling = (mit != null && mit.configuredMaxActiveRules() > 0)
+				? mit.configuredMaxActiveRules()
+				: properties.getAutoMitigation().getMaxActiveRules();
+		sb.append("| **Circuit Breaker Ceiling** | ✅ **Within limits** (max ").append(NumberFormat.getIntegerInstance(Locale.US).format(maxRulesCeiling))
+				.append(" concurrent rules) | Safe fleet capacity bounds maintained throughout the day |\n\n");
 		return sb.toString();
 	}
 

@@ -1486,4 +1486,74 @@ class DailyReportServiceTest {
 		// Admin Action Items:
 		assertTrue(md.contains("User-Agent Threat Mitigation Active"), "Actionable items must mention active UA threat mitigation");
 	}
+
+	@Test
+	void testDailyReportUsesExactDailyDynamicBlocksAndConfiguredCircuitBreaker() {
+		LocalDate reportDate = LocalDate.of(2026, 12, 21);
+		Instant dayStart = reportDate.atStartOfDay(ZoneId.systemDefault()).toInstant();
+		Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
+
+		jdbcTemplate.update("DELETE FROM daily_reports WHERE report_date = ?", reportDate.toString());
+		jdbcTemplate.update("DELETE FROM slot_snapshots WHERE start_time >= ? AND start_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM client_events WHERE slot_time >= ? AND slot_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM ua_mitigation_rollups WHERE bucket_start >= ? AND bucket_start < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM mitigation_rules WHERE created_at >= ? AND created_at < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id = 'edge-node-01'");
+
+		// Register pure dynamic-mitigation valve (relevant_paths = "")
+		monitoredValveRepository.upsert(new MonitoredValve(
+				"edge-node-01", "STATUS-AND-MITIGATION", "Edge Node", 1, "BLOCKING", false, false,
+				429, 1000, 30, 6, 0.5f, 32, 128, 10000, 5000, "", "", "", false, "", "/status", "*", "auto",
+				false, "_adv", false, "", "", "", 0, 0, "ALL", 0,
+				true, "http://edge-node-01/antidos-mitigation", 0, 0L, 0L, 1,
+				16, 32, 86400, 5000,
+				0, 0L, 0L, 0L,
+				Instant.now(), 5556, true
+		));
+
+		// Seed slot snapshot & blocked client_events reflecting 10,000 daily blocks from ALL active rules (including older extended rules)
+		slotSnapshotRepository.upsert(new SlotSnapshot(
+				null, "edge-node-01", "STATUS-AND-MITIGATION", 101L,
+				dayStart.plus(2, ChronoUnit.HOURS), dayStart.plus(2, ChronoUnit.HOURS).plusSeconds(30),
+				10_000L, 100, 100, 0, true, dayStart.plus(2, ChronoUnit.HOURS)));
+		clientEventRepository.batchUpsert(List.of(new ClientEvent(
+				null, "edge-node-01", "STATUS-AND-MITIGATION", 101L,
+				dayStart.plus(2, ChronoUnit.HOURS), "198.51.100.10", 4, 32,
+				3325256714L, 3325256714L, null, null, "198.51.100.0/24",
+				10_000, 10_000, true, ClientEvent.STATUS_BLOCKED, true, dayStart.plus(2, ChronoUnit.HOURS),
+				64512L, "Example Transit Network", "DE", ClientType.DATACENTER,
+				org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null, 1, 0, null, null, null, null, null, null, null, null)));
+
+		// Seed hourly UA mitigation rollup: 7,000 UA blocks on the report day
+		jdbcTemplate.update(
+				"INSERT INTO ua_mitigation_rollups (bucket_start, server_id, valve_name, total_requests, blocked_requests, marked_requests, distinct_ua_rules, created_at) "
+						+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+				Timestamp.from(dayStart.plus(2, ChronoUnit.HOURS)), "edge-node-01", "STATUS-AND-MITIGATION",
+				7_000L, 7_000L, 0L, 5, Timestamp.from(dayStart.plus(3, ChronoUnit.HOURS)));
+
+		// Seed only ONE rule newly created today with 500 lifetime hits (simulating older extended rules doing the remaining 9,500)
+		mitigationRuleRepository.upsertRule(new MitigationRule(
+				null, "198.51.100.0/24", 4, 24, "ALL", "ACTIVE", "AUTO_CARPET", null,
+				"Test carpet block", 64512L, "Example Transit Network",
+				dayStart.plus(1, ChronoUnit.HOURS), dayStart.plus(1, ChronoUnit.HOURS),
+				dayStart.plus(25, ChronoUnit.HOURS), null, null,
+				500L, 3, dayStart.plus(2, ChronoUnit.HOURS), "PERSISTENT"));
+
+		// Configure max_active_rules = 5000 in system_settings
+		jdbcTemplate.update(
+				"INSERT INTO system_settings (setting_key, setting_value, description, updated_at, updated_by) "
+						+ "VALUES ('mitigation.auto.max_active_rules', '5000', 'test', ?, 'ADMIN') "
+						+ "ON CONFLICT (setting_key) DO UPDATE SET setting_value = '5000'",
+				Timestamp.from(dayStart));
+
+		DailyReport report = dailyReportService.generateDailyReport(reportDate);
+		String md = report.reportMarkdown();
+
+		assertTrue(md.contains("**10,000 hits (3,000 CIDR, 7,000 User-Agent)**"),
+				"Dynamically Blocked Requests must reflect daily valve blocks split by UA rollups");
+		assertTrue(md.contains("**Hits on Rules Created Today (Cumulative)** | **500 hits**"),
+				"Section 6 must separately label cumulative hits on newly created rules");
+		assertTrue(md.contains("max 5,000 concurrent rules"),
+				"Circuit Breaker Ceiling must reflect configured max_active_rules instead of hardcoded 50");
+	}
 }
