@@ -50,6 +50,7 @@ public class CollectorProperties {
 	private AutoMitigationConfig autoMitigation = new AutoMitigationConfig();
 	private UserAgentHeuristicConfig userAgentHeuristics = new UserAgentHeuristicConfig();
 	private NotificationConfig notification = new NotificationConfig();
+	private ProxyConfig proxy = new ProxyConfig();
 	private DailyReportConfig dailyReport = new DailyReportConfig();
 	private BrowserReferenceConfig browserReference = new BrowserReferenceConfig();
 	private SecurityConfig security = new SecurityConfig();
@@ -443,6 +444,30 @@ public class CollectorProperties {
 		this.notification = notification != null ? notification : new NotificationConfig();
 	}
 
+	public ProxyConfig getProxy() {
+		return proxy;
+	}
+
+	public void setProxy(ProxyConfig proxy) {
+		this.proxy = proxy != null ? proxy : new ProxyConfig();
+	}
+
+	/**
+	 * Returns the effective outbound HTTP proxy configuration for external internet calls
+	 * (webhooks, crawler IP feeds, browser version APIs). Prefers the central
+	 * {@code collector.proxy} block and falls back to the legacy
+	 * {@code collector.notification.proxy} block for backward compatibility.
+	 */
+	public ProxyConfig getEffectiveProxy() {
+		if (proxy != null && proxy.isActive()) {
+			return proxy;
+		}
+		if (notification != null && notification.getProxy() != null && notification.getProxy().isActive()) {
+			return notification.getProxy();
+		}
+		return proxy != null ? proxy : new ProxyConfig();
+	}
+
 	public DailyReportConfig getDailyReport() {
 		return dailyReport;
 	}
@@ -568,6 +593,7 @@ public class CollectorProperties {
 		public void setPassword(String password) { this.password = password; }
 		public String getNonProxyHosts() { return nonProxyHosts; }
 		public void setNonProxyHosts(String nonProxyHosts) { this.nonProxyHosts = nonProxyHosts; }
+		public boolean isActive() { return enabled && host != null && !host.isBlank(); }
 	}
 
 	/**

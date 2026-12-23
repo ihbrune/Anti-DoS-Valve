@@ -1131,36 +1131,39 @@ Environment variable form: `COLLECTOR_MCP_SQL_ALLOWED_ROLES=ADMIN,OPERATOR,VIEWE
 
 Multi-target Slack and generic JSON webhook notifications are configured in the web UI at **`/notifications`** (editable in both **`FULL`** and **`OPERATOR`** modes, read-only in **`VIEWER`**). Outbound HTTP requests are dispatched **exclusively** by instances with background processing enabled (**`FULL`** and **`HEADLESS`**).
 
-### 1. Outbound HTTP Proxy Configuration
-When running `HEADLESS` inside a restricted network zone that reaches Slack through a corporate HTTP proxy, configure `collector.notification.proxy` in `application.yaml` / `collector-config.yaml` or via environment variables:
+### 1. Shared Outbound HTTP Proxy Configuration
+When running `HEADLESS` inside a restricted network zone that reaches external internet targets (Slack webhooks, crawler IP feeds, and browser version APIs) through a corporate HTTP proxy, configure the central **`collector.proxy`** block in `application.yaml` / `collector-config.yaml` or via environment variables. Internal Tomcat Valve polling (`collector.endpoints`) **always connects directly** and never uses this proxy.
 
 ```yaml
 collector:
+  proxy:
+    enabled: ${COLLECTOR_PROXY_ENABLED:false}
+    host: ${COLLECTOR_PROXY_HOST:}
+    port: ${COLLECTOR_PROXY_PORT:8080}
+    username: ${COLLECTOR_PROXY_USERNAME:}
+    password: ${COLLECTOR_PROXY_PASSWORD:}
+    non-proxy-hosts: ${COLLECTOR_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
+
   notification:
     enabled: ${COLLECTOR_NOTIFICATION_ENABLED:false}
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
-    proxy:
-      enabled: ${COLLECTOR_NOTIFICATION_PROXY_ENABLED:false}
-      host: ${COLLECTOR_NOTIFICATION_PROXY_HOST:}
-      port: ${COLLECTOR_NOTIFICATION_PROXY_PORT:8080}
-      username: ${COLLECTOR_NOTIFICATION_PROXY_USERNAME:}
-      password: ${COLLECTOR_NOTIFICATION_PROXY_PASSWORD:}
-      non-proxy-hosts: ${COLLECTOR_NOTIFICATION_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
 ```
 
 | Property | Environment Variable | Default | Description |
 |---|---|---|---|
+| `collector.proxy.enabled` | `COLLECTOR_PROXY_ENABLED` | `false` | Enables the shared outbound HTTP proxy for webhooks, crawler feed sync, and browser version sync. |
+| `collector.proxy.host` | `COLLECTOR_PROXY_HOST` | *(empty)* | Proxy hostname or IP address. |
+| `collector.proxy.port` | `COLLECTOR_PROXY_PORT` | `8080` | Proxy TCP port (`1..65535`). |
+| `collector.proxy.username` | `COLLECTOR_PROXY_USERNAME` | *(empty)* | Optional proxy Basic authentication username. |
+| `collector.proxy.password` | `COLLECTOR_PROXY_PASSWORD` | *(empty)* | Optional proxy Basic authentication password. |
+| `collector.proxy.non-proxy-hosts` | `COLLECTOR_PROXY_NON_PROXY_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames or wildcard suffixes (e.g. `*.internal.example`) that bypass the proxy. |
 | `collector.notification.delivery-log-retention-days` | `COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS` | `7` | Retention window for `notification_delivery_log` entries purged during nightly cleanup. |
 | `collector.notification.connect-timeout-seconds` | `COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS` | `5` | TCP/TLS connect timeout for outbound webhook requests. |
 | `collector.notification.request-timeout-seconds` | `COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS` | `8` | Total HTTP request timeout per webhook delivery. |
-| `collector.notification.proxy.enabled` | `COLLECTOR_NOTIFICATION_PROXY_ENABLED` | `false` | Enables the outbound HTTP proxy for webhook delivery. |
-| `collector.notification.proxy.host` | `COLLECTOR_NOTIFICATION_PROXY_HOST` | *(empty)* | Proxy hostname or IP address. |
-| `collector.notification.proxy.port` | `COLLECTOR_NOTIFICATION_PROXY_PORT` | `8080` | Proxy TCP port (`1..65535`). |
-| `collector.notification.proxy.username` | `COLLECTOR_NOTIFICATION_PROXY_USERNAME` | *(empty)* | Optional proxy Basic authentication username. |
-| `collector.notification.proxy.password` | `COLLECTOR_NOTIFICATION_PROXY_PASSWORD` | *(empty)* | Optional proxy Basic authentication password. |
-| `collector.notification.proxy.non-proxy-hosts` | `COLLECTOR_NOTIFICATION_PROXY_NON_PROXY_HOSTS` | `localhost,127.0.0.1` | Comma-separated hostnames or wildcard suffixes (e.g. `*.internal.example`) that bypass the proxy. |
+
+> **Backward Compatibility:** If `collector.proxy` is disabled, the legacy `collector.notification.proxy` block is still honored as a fallback.
 
 ### 2. Keeping Webhook URLs Out of the Database (`env:VAR_NAME`)
 When creating a target in `/notifications`, you may enter either a direct `https://...` URL or an environment variable reference such as `env:SLACK_OPS_WEBHOOK_URL`. The `HEADLESS`/`FULL` instance resolves the variable from its process environment at delivery time, so copied database snapshots do not expose the secret URL.

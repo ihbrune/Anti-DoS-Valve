@@ -204,12 +204,23 @@ collector:
     datacenter-min-requests: ${COLLECTOR_UA_DATACENTER_MIN_REQUESTS:1500}
     datacenter-min-ratio-pct: ${COLLECTOR_UA_DATACENTER_MIN_RATIO_PCT:80.0}
 
+  # Shared outbound HTTP proxy for external internet calls (webhooks, crawler feeds, browser version APIs).
+  # Internal Tomcat Valve polling (endpoints) always connects directly.
+  proxy:
+    enabled: ${COLLECTOR_PROXY_ENABLED:false}
+    host: ${COLLECTOR_PROXY_HOST:}
+    port: ${COLLECTOR_PROXY_PORT:8080}
+    username: ${COLLECTOR_PROXY_USERNAME:}
+    password: ${COLLECTOR_PROXY_PASSWORD:}
+    non-proxy-hosts: ${COLLECTOR_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
+
   # Outbound webhook notifications (multi-target rules configured via /notifications UI)
   notification:
     enabled: ${COLLECTOR_NOTIFICATION_ENABLED:false}
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
+    # Deprecated fallback: prefer top-level collector.proxy above
     proxy:
       enabled: ${COLLECTOR_NOTIFICATION_PROXY_ENABLED:false}
       host: ${COLLECTOR_NOTIFICATION_PROXY_HOST:}

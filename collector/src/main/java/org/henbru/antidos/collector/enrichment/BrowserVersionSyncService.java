@@ -69,8 +69,8 @@ public class BrowserVersionSyncService {
 		this.properties = properties;
 		this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
 		this.clock = clock != null ? clock : Clock.systemUTC();
-		this.httpClient = HttpClient.newBuilder()
-				.connectTimeout(Duration.ofSeconds(8))
+		this.httpClient = org.henbru.antidos.collector.config.OutboundHttpClientFactory
+				.newBuilder(properties, Duration.ofSeconds(8))
 				.followRedirects(HttpClient.Redirect.NORMAL)
 				.build();
 	}

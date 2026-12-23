@@ -94,68 +94,9 @@ public class NotificationDispatcherService {
 	 */
 	public static HttpClient buildHttpClient(CollectorProperties properties) {
 		CollectorProperties.NotificationConfig cfg = properties != null ? properties.getNotification() : new CollectorProperties.NotificationConfig();
-		HttpClient.Builder builder = HttpClient.newBuilder()
-				.connectTimeout(Duration.ofSeconds(cfg.getConnectTimeoutSeconds()));
-
-		CollectorProperties.ProxyConfig proxy = cfg.getProxy();
-		if (proxy != null && proxy.isEnabled() && proxy.getHost() != null && !proxy.getHost().isBlank()) {
-			String proxyHost = proxy.getHost().trim();
-			int proxyPort = proxy.getPort();
-			Set<String> nonProxy = NotificationModels.parseCsvStrings(proxy.getNonProxyHosts());
-			InetSocketAddress proxyAddr = new InetSocketAddress(proxyHost, proxyPort);
-
-			builder.proxy(new ProxySelector() {
-				@Override
-				public List<Proxy> select(URI uri) {
-					String targetHost = uri != null ? uri.getHost() : null;
-					if (targetHost != null && matchesNonProxy(targetHost, nonProxy)) {
-						return List.of(Proxy.NO_PROXY);
-					}
-					return List.of(new Proxy(Proxy.Type.HTTP, proxyAddr));
-				}
-
-				@Override
-				public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
-					log.warn("Webhook proxy connection failed for {} via {}: {}", uri, sa, ioe.getMessage());
-				}
-			});
-
-			if (proxy.getUsername() != null && !proxy.getUsername().isBlank()) {
-				String user = proxy.getUsername().trim();
-				char[] pass = proxy.getPassword() != null ? proxy.getPassword().toCharArray() : new char[0];
-				builder.authenticator(new Authenticator() {
-					@Override
-					protected PasswordAuthentication getPasswordAuthentication() {
-						if (getRequestorType() == RequestorType.PROXY) {
-							return new PasswordAuthentication(user, pass);
-						}
-						return null;
-					}
-				});
-			}
-			log.info("Configured outbound webhook HTTP proxy: {}:{} (nonProxyHosts={})", proxyHost, proxyPort, nonProxy);
-		}
-		return builder.build();
-	}
-
-	private static boolean matchesNonProxy(String host, Set<String> patterns) {
-		if (patterns == null || patterns.isEmpty()) {
-			return false;
-		}
-		String lower = host.toLowerCase(Locale.ROOT);
-		for (String raw : patterns) {
-			String p = raw.toLowerCase(Locale.ROOT);
-			if (p.equals(lower)) {
-				return true;
-			}
-			if (p.startsWith("*.") && lower.endsWith(p.substring(1))) {
-				return true;
-			}
-			if (p.startsWith(".") && lower.endsWith(p)) {
-				return true;
-			}
-		}
-		return false;
+		return org.henbru.antidos.collector.config.OutboundHttpClientFactory
+				.newBuilder(properties, Duration.ofSeconds(cfg.getConnectTimeoutSeconds()))
+				.build();
 	}
 
 	// =========================================================================
@@ -474,8 +415,7 @@ public class NotificationDispatcherService {
 	}
 
 	public boolean isProxyActive() {
-		CollectorProperties.ProxyConfig proxy = properties.getNotification() != null ? properties.getNotification().getProxy() : null;
-		return proxy != null && proxy.isEnabled() && proxy.getHost() != null && !proxy.getHost().isBlank();
+		return org.henbru.antidos.collector.config.OutboundHttpClientFactory.isProxyActive(properties);
 	}
 
 	public boolean isDeliveryAllowed() {

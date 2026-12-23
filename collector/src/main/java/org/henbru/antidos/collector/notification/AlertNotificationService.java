@@ -76,9 +76,10 @@ public class AlertNotificationService {
 			CollectorProperties properties,
 			SystemSettingsRepository systemSettings,
 			ObjectMapper objectMapper) {
-		this(properties, systemSettings, objectMapper, HttpClient.newBuilder()
-				.connectTimeout(Duration.ofSeconds(5))
-				.build());
+		this(properties, systemSettings, objectMapper,
+				org.henbru.antidos.collector.config.OutboundHttpClientFactory
+						.newBuilder(properties, Duration.ofSeconds(5))
+						.build());
 	}
 
 	public AlertNotificationService(

@@ -127,7 +127,7 @@ public class NotificationController {
 		model.addAttribute("canEdit", properties.getMode().canModifyOperationalData());
 		model.addAttribute("deliveryAllowed", dispatcher.isDeliveryAllowed());
 		model.addAttribute("proxyActive", dispatcher.isProxyActive());
-		model.addAttribute("proxyConfig", properties.getNotification() != null ? properties.getNotification().getProxy() : null);
+		model.addAttribute("proxyConfig", properties.getEffectiveProxy());
 		model.addAttribute("now", now);
 		model.addAttribute("timeZoneId", zone.getId());
 		return "notifications";

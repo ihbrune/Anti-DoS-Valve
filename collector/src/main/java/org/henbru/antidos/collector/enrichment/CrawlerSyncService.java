@@ -63,8 +63,8 @@ public class CrawlerSyncService {
 		this.intelRangeRepository = intelRangeRepository;
 		this.intelRegistry = intelRegistry;
 		this.objectMapper = objectMapper;
-		this.httpClient = HttpClient.newBuilder()
-				.connectTimeout(Duration.ofSeconds(10))
+		this.httpClient = org.henbru.antidos.collector.config.OutboundHttpClientFactory
+				.newBuilder(properties, Duration.ofSeconds(10))
 				.followRedirects(HttpClient.Redirect.NORMAL)
 				.build();
 		if (properties != null && properties.getEnrichment() != null) {
