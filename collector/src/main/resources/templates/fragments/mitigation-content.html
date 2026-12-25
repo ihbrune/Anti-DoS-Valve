@@ -2505,8 +2505,7 @@
                         style="font-weight: 400; color: var(--text-muted);"
                         th:text="'(UA:' + ${uaPreflightResult.uaHash32} + ')'">(UA:123456)</span>
                     <span th:if="${uaPreflightResult.uaHash32 == 0}" class="badge"
-                        style="background: #e0f2fe; color: #0369a1; font-size: 10.5px; margin-left: 4px;">Empty /
-                        Missing User-Agent</span>
+                        style="background: #e0f2fe; color: #0369a1; font-size: 10.5px; margin-left: 4px;">Empty / Missing User-Agent</span>
                     (<span th:text="${uaPreflightResult.browserFamily}">OTHER</span>) &bull;
                     24h Requests: <span
                         th:text="${#numbers.formatInteger(uaPreflightResult.observedRequests24h, 1, 'COMMA')}">0</span>

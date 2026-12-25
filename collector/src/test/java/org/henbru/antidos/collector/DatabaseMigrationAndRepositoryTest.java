@@ -1731,9 +1731,13 @@ class DatabaseMigrationAndRepositoryTest {
 			assertEquals(1700L, summary.totalRequests());
 			assertEquals(1700L, summary.blockedRequests());
 
-			// 4. Test deleteOlderThan
+			// 4. Test deleteOlderThan (count only rows inserted by this test so unrelated rows in the shared test DB don't skew the assertion)
+			int totalBefore = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM ua_mitigation_rollups WHERE server_id = 'TEST-SRV-1'", Integer.class);
+			assertEquals(2, totalBefore);
 			int deleted = uaMitigationRollupRepository.deleteOlderThan(bucket2);
-			assertEquals(1, deleted);
+			assertTrue(deleted >= 1, "Expected at least bucket1 to be deleted");
+			int remainingForTestServer = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM ua_mitigation_rollups WHERE server_id = 'TEST-SRV-1'", Integer.class);
+			assertEquals(1, remainingForTestServer);
 		} finally {
 			jdbcTemplate.update("DELETE FROM ua_mitigation_rollups WHERE server_id = 'TEST-SRV-1'");
 			jdbcTemplate.update("DELETE FROM mitigation_ua_rules WHERE user_agent_hash = ?", testSha);
