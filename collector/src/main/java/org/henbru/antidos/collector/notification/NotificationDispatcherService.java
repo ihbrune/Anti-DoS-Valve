@@ -164,15 +164,40 @@ public class NotificationDispatcherService {
 
 			if (healthy) {
 				if (state.isDown() && wantsRecovered) {
+					GroupStatus gs = computeGroupStatusForServer(serverId, true);
+					boolean fullRedundancy = gs.upNodes() >= gs.totalNodes();
+					String severity = fullRedundancy ? "OK" : "WARN";
+					String groupLabel = gs.totalNodes() > 1
+							? " [" + gs.groupName() + ": " + gs.upNodes() + "/" + gs.totalNodes() + " UP" + (fullRedundancy ? " — full redundancy" : "") + "]"
+							: "";
+					String title = "Server recovered" + (gs.totalNodes() > 1 && !fullRedundancy ? " (partial)" : "") + ": " + serverId + groupLabel;
+					StringBuilder body = new StringBuilder();
+					body.append("*Server:* `").append(SlackPayloadFormatter.escapeSlackText(serverId)).append("` is reachable again.\n");
+					if (gs.totalNodes() > 1) {
+						body.append("• *Group:* `").append(SlackPayloadFormatter.escapeSlackText(gs.groupName())).append("` (*")
+								.append(gs.upNodes()).append("/").append(gs.totalNodes()).append("* UP");
+						if (!gs.downServerIds().isEmpty()) {
+							body.append(", still down: ").append(formatServerCodeList(gs.downServerIds()));
+						}
+						body.append(")\n");
+					}
+					body.append("• *Previous consecutive failures:* ").append(state.consecutiveFailures());
+
+					Map<String, Object> details = new LinkedHashMap<>();
+					details.put("serverId", serverId);
+					details.put("group", gs.groupName());
+					details.put("groupUpCount", gs.upNodes());
+					details.put("groupTotalCount", gs.totalNodes());
+					details.put("previousFailures", state.consecutiveFailures());
+
 					NotificationEvent recovered = new NotificationEvent(
 							NotificationEventType.SERVER_RECOVERED,
-							"INFO",
-							"Server recovered: " + serverId,
-							"*Server:* `" + SlackPayloadFormatter.escapeSlackText(serverId) + "` is reachable again.\n"
-									+ "• *Previous consecutive failures:* " + state.consecutiveFailures(),
+							severity,
+							title,
+							body.toString(),
 							serverId,
 							serverId,
-							Map.of("serverId", serverId, "previousFailures", state.consecutiveFailures()),
+							details,
 							now
 					);
 					processRuleForEvent(rule, recovered, now);
@@ -200,15 +225,46 @@ public class NotificationDispatcherService {
 					newIsDown = true;
 					newAlertedAt = now;
 					String safeErr = errorMessage != null && !errorMessage.isBlank() ? errorMessage.trim() : "Connection failed";
+					GroupStatus gs = computeGroupStatusForServer(serverId, false);
+					boolean groupOutage = gs.upNodes() == 0;
+					String severity = groupOutage ? "CRITICAL" : "WARN";
+					String prefix = groupOutage
+							? (state.isDown() ? "CRITICAL outage continues: " : "CRITICAL outage: ")
+							: (state.isDown() ? "Server still down (reduced redundancy): " : "Server down (reduced redundancy): ");
+					String groupSuffix = gs.totalNodes() > 1
+							? " [" + gs.groupName() + ": " + gs.upNodes() + "/" + gs.totalNodes() + " UP]"
+							: "";
+					StringBuilder body = new StringBuilder();
+					body.append("*Server:* `").append(SlackPayloadFormatter.escapeSlackText(serverId))
+							.append("` failed *").append(failures).append("* consecutive poll(s).\n");
+					if (gs.totalNodes() > 1) {
+						body.append("• *Group:* `").append(SlackPayloadFormatter.escapeSlackText(gs.groupName())).append("` (*")
+								.append(gs.upNodes()).append("/").append(gs.totalNodes()).append("* UP — ")
+								.append(groupOutage ? "all nodes down" : "reduced redundancy");
+						if (!gs.downServerIds().isEmpty()) {
+							body.append(", down: ").append(formatServerCodeList(gs.downServerIds()));
+						}
+						body.append(")\n");
+					}
+					body.append("• *Last error:* ").append(SlackPayloadFormatter.escapeSlackText(safeErr));
+
+					Map<String, Object> details = new LinkedHashMap<>();
+					details.put("serverId", serverId);
+					details.put("group", gs.groupName());
+					details.put("groupUpCount", gs.upNodes());
+					details.put("groupTotalCount", gs.totalNodes());
+					details.put("groupOutage", groupOutage);
+					details.put("consecutiveFailures", failures);
+					details.put("error", safeErr);
+
 					NotificationEvent downEvent = new NotificationEvent(
 							NotificationEventType.SERVER_DOWN,
-							"CRITICAL",
-							(state.isDown() ? "Server still down: " : "Server down: ") + serverId,
-							"*Server:* `" + SlackPayloadFormatter.escapeSlackText(serverId) + "` failed *" + failures + "* consecutive poll(s).\n"
-									+ "• *Last error:* " + SlackPayloadFormatter.escapeSlackText(safeErr),
+							severity,
+							prefix + serverId + groupSuffix,
+							body.toString(),
 							serverId,
 							serverId,
-							Map.of("serverId", serverId, "consecutiveFailures", failures, "error", safeErr),
+							details,
 							now
 					);
 					processRuleForEvent(rule, downEvent, now);
@@ -521,6 +577,60 @@ public class NotificationDispatcherService {
 		}
 	}
 
+	private record GroupStatus(String groupName, int totalNodes, int upNodes, List<String> downServerIds) {}
+
+	private String resolveGroupForServer(String serverId) {
+		if (serverId == null || serverId.isBlank()) {
+			return "default";
+		}
+		if (properties != null && properties.getEndpoints() != null) {
+			for (org.henbru.antidos.collector.config.EndpointConfig ep : properties.getEndpoints()) {
+				if (ep.getName() != null && ep.getName().equalsIgnoreCase(serverId.trim())) {
+					return ep.effectiveGroup();
+				}
+			}
+		}
+		return serverId.trim();
+	}
+
+	private GroupStatus computeGroupStatusForServer(String serverId, boolean effectiveHealthy) {
+		String groupName = resolveGroupForServer(serverId);
+		Map<String, Boolean> memberHealth = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+
+		if (properties != null && properties.getEndpoints() != null) {
+			for (org.henbru.antidos.collector.config.EndpointConfig ep : properties.getEndpoints()) {
+				if (ep.isEnabled() && ep.getName() != null && groupName.equalsIgnoreCase(ep.effectiveGroup())) {
+					memberHealth.put(ep.getName(), Boolean.TRUE);
+				}
+			}
+		}
+		if (heartbeatRepository != null) {
+			for (EndpointHeartbeat hb : heartbeatRepository.findAll()) {
+				if (groupName.equalsIgnoreCase(resolveGroupForServer(hb.serverId()))) {
+					memberHealth.put(hb.serverId(), hb.online());
+				}
+			}
+		}
+		memberHealth.put(serverId.trim(), effectiveHealthy);
+
+		int up = 0;
+		List<String> down = new ArrayList<>();
+		for (var entry : memberHealth.entrySet()) {
+			if (Boolean.TRUE.equals(entry.getValue())) {
+				up++;
+			} else {
+				down.add(entry.getKey());
+			}
+		}
+		return new GroupStatus(groupName, memberHealth.size(), up, down);
+	}
+
+	private static String formatServerCodeList(List<String> serverIds) {
+		return String.join(", ", serverIds.stream()
+				.map(s -> "`" + SlackPayloadFormatter.escapeSlackText(s) + "`")
+				.toList());
+	}
+
 	private NotificationEvent buildHeartbeatEvent(NotificationRule rule, Instant now) {
 		List<EndpointHeartbeat> all = heartbeatRepository != null ? heartbeatRepository.findAll() : List.of();
 		List<EndpointHeartbeat> matching = all.stream()
@@ -529,26 +639,66 @@ public class NotificationDispatcherService {
 		long upCount = matching.stream().filter(EndpointHeartbeat::online).count();
 		long downCount = matching.size() - upCount;
 
-		String severity = downCount > 0 ? "WARN" : "OK";
-		String title = "Status heartbeat: " + upCount + "/" + matching.size() + " server(s) UP";
+		Map<String, List<EndpointHeartbeat>> byGroup = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+		for (EndpointHeartbeat hb : matching) {
+			byGroup.computeIfAbsent(resolveGroupForServer(hb.serverId()), k -> new ArrayList<>()).add(hb);
+		}
+
+		int fullGroups = 0;
+		int degradedGroups = 0;
+		int outageGroups = 0;
+		StringBuilder groupLines = new StringBuilder();
+		List<Map<String, Object>> groupSummaries = new ArrayList<>();
+
+		for (var entry : byGroup.entrySet()) {
+			String groupName = entry.getKey();
+			List<EndpointHeartbeat> members = entry.getValue();
+			int gTotal = members.size();
+			int gUp = (int) members.stream().filter(EndpointHeartbeat::online).count();
+			List<String> gDown = members.stream()
+					.filter(hb -> !hb.online())
+					.map(EndpointHeartbeat::serverId)
+					.sorted()
+					.toList();
+
+			String icon;
+			String statusText;
+			if (gUp == gTotal) {
+				fullGroups++;
+				icon = "🟢";
+				statusText = gUp + "/" + gTotal + " UP";
+			} else if (gUp > 0) {
+				degradedGroups++;
+				icon = "🟡";
+				statusText = gUp + "/" + gTotal + " UP — reduced redundancy (down: " + formatServerCodeList(gDown) + ")";
+			} else {
+				outageGroups++;
+				icon = "🔴";
+				statusText = "0/" + gTotal + " UP — OUTAGE (down: " + formatServerCodeList(gDown) + ")";
+			}
+			groupLines.append("• ").append(icon).append(" `")
+					.append(SlackPayloadFormatter.escapeSlackText(groupName))
+					.append("` — ").append(statusText).append("\n");
+
+			Map<String, Object> gsMap = new LinkedHashMap<>();
+			gsMap.put("group", groupName);
+			gsMap.put("up", gUp);
+			gsMap.put("total", gTotal);
+			gsMap.put("downServers", gDown);
+			groupSummaries.add(gsMap);
+		}
+
+		String severity = outageGroups > 0 ? "CRITICAL" : (degradedGroups > 0 ? "WARN" : "OK");
+		String title = "Status heartbeat: " + fullGroups + "/" + byGroup.size() + " group(s) fully UP ("
+				+ upCount + "/" + matching.size() + " server(s) UP)";
 		StringBuilder body = new StringBuilder();
 		body.append("*Collector mode:* `").append(properties.getEffectiveMode()).append("`\n");
-		body.append("*Selected servers:* *").append(upCount).append(" UP*, *").append(downCount).append(" DOWN*\n");
-		int shown = Math.min(matching.size(), 15);
-		for (int i = 0; i < shown; i++) {
-			EndpointHeartbeat hb = matching.get(i);
-			body.append(hb.online() ? "• 🟢 `" : "• 🔴 `")
-					.append(SlackPayloadFormatter.escapeSlackText(hb.serverId()))
-					.append("` — ").append(hb.online() ? "UP" : "DOWN");
-			if (!hb.online() && hb.lastError() != null && !hb.lastError().isBlank()) {
-				body.append(" (").append(SlackPayloadFormatter.escapeSlackText(hb.lastError())).append(")");
-			}
-			body.append("\n");
-		}
-		if (matching.size() > shown) {
-			body.append("_... and ").append(matching.size() - shown).append(" more server(s)._");
-		}
-		if (matching.isEmpty()) {
+		body.append("*Groups:* *").append(fullGroups).append(" healthy*, *")
+				.append(degradedGroups).append(" degraded*, *").append(outageGroups).append(" outage*\n");
+		body.append("*Servers:* *").append(upCount).append(" UP*, *").append(downCount).append(" DOWN*\n\n");
+		if (!matching.isEmpty()) {
+			body.append(groupLines);
+		} else {
 			body.append("_No server heartbeats match this rule's filter yet._");
 		}
 
@@ -556,6 +706,10 @@ public class NotificationDispatcherService {
 		details.put("totalServers", matching.size());
 		details.put("upCount", upCount);
 		details.put("downCount", downCount);
+		details.put("healthyGroups", fullGroups);
+		details.put("degradedGroups", degradedGroups);
+		details.put("outageGroups", outageGroups);
+		details.put("groups", groupSummaries);
 		return new NotificationEvent(NotificationEventType.HEARTBEAT, severity, title, body.toString(), null, "heartbeat", details, now);
 	}
 

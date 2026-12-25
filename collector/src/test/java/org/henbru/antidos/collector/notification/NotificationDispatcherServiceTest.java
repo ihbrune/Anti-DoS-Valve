@@ -272,4 +272,60 @@ class NotificationDispatcherServiceTest {
 		assertTrue(rule.isInQuietHours(Instant.parse("2026-12-20T06:15:00Z"), ZoneOffset.UTC));
 		assertFalse(rule.isInQuietHours(Instant.parse("2026-12-20T12:00:00Z"), ZoneOffset.UTC));
 	}
+
+	@Test
+	void serverDownAndHeartbeatUseThreeLevelGroupLogic() throws Exception {
+		CollectorProperties props = propsWithMode(CollectorMode.HEADLESS);
+		org.henbru.antidos.collector.config.EndpointConfig web1 = new org.henbru.antidos.collector.config.EndpointConfig();
+		web1.setName("web-01");
+		web1.setGroup("public-web");
+		web1.setEnabled(true);
+		org.henbru.antidos.collector.config.EndpointConfig web2 = new org.henbru.antidos.collector.config.EndpointConfig();
+		web2.setName("web-02");
+		web2.setGroup("public-web");
+		web2.setEnabled(true);
+		org.henbru.antidos.collector.config.EndpointConfig api1 = new org.henbru.antidos.collector.config.EndpointConfig();
+		api1.setName("api-01");
+		api1.setGroup("api");
+		api1.setEnabled(true);
+		props.setEndpoints(List.of(web1, web2, api1));
+
+		NotificationTarget target = repository.createTarget(new NotificationTarget(
+				null, "Ops Slack", "https://hooks.slack.com/services/T00/B00/GRP",
+				Format.SLACK, true, null, "ADMIN", Instant.now(), Instant.now()));
+		repository.createRule(new NotificationRule(
+				null, target.id(), "HA Group Alerts", true,
+				Set.of(NotificationEventType.SERVER_DOWN, NotificationEventType.SERVER_RECOVERED, NotificationEventType.HEARTBEAT),
+				ServerFilterMode.ALL, Set.of(),
+				DeliveryMode.IMMEDIATE, 0, 60, 60, 1, 60,
+				null, null, null, "ADMIN", Instant.now(), Instant.now()));
+
+		Instant t0 = Instant.parse("2026-12-24T15:00:00Z");
+		heartbeatRepository.upsert(new EndpointHeartbeat("web-01", "http://web-01.example/antidos-status", true, t0, t0, null, 20L, 1));
+		heartbeatRepository.upsert(new EndpointHeartbeat("web-02", "http://web-02.example/antidos-status", false, t0, null, "refused", 50L, 0));
+		heartbeatRepository.upsert(new EndpointHeartbeat("api-01", "http://api-01.example/antidos-status", true, t0, t0, null, 15L, 1));
+
+		NotificationDispatcherService dispatcher = new NotificationDispatcherService(
+				props, repository, heartbeatRepository, objectMapper, mockHttpClient, ZoneOffset.UTC);
+
+		// Capture payloads sent to Slack
+		org.mockito.ArgumentCaptor<HttpRequest> reqCaptor = org.mockito.ArgumentCaptor.forClass(HttpRequest.class);
+
+		// 1) Heartbeat with 1 healthy group (api) and 1 degraded group (public-web: 1/2 UP)
+		assertEquals(1, dispatcher.sendDueHeartbeats(t0));
+		// 2) Single node down while peer is UP -> WARN (reduced redundancy)
+		dispatcher.onServerPollResult("web-02", false, "refused", t0.plusSeconds(10));
+		// 3) Peer also goes down -> CRITICAL outage (0/2 UP)
+		heartbeatRepository.upsert(new EndpointHeartbeat("web-01", "http://web-01.example/antidos-status", false, t0.plusSeconds(15), null, "timeout", 50L, 0));
+		dispatcher.onServerPollResult("web-01", false, "timeout", t0.plusSeconds(15));
+		// 4) One node recovers while peer still down -> partial recovery
+		dispatcher.onServerPollResult("web-01", true, null, t0.plusSeconds(30));
+
+		verify(mockHttpClient, times(4)).send(reqCaptor.capture(), any());
+		List<NotificationDeliveryLog> logs = repository.findRecentDeliveryLogs(10);
+		assertTrue(logs.stream().anyMatch(l -> l.summary().contains("1/2 group(s) fully UP")));
+		assertTrue(logs.stream().anyMatch(l -> l.summary().contains("reduced redundancy") && l.summary().contains("public-web: 1/2 UP")));
+		assertTrue(logs.stream().anyMatch(l -> l.summary().contains("CRITICAL outage") && l.summary().contains("public-web: 0/2 UP")));
+		assertTrue(logs.stream().anyMatch(l -> l.summary().contains("partial") && l.summary().contains("public-web: 1/2 UP")));
+	}
 }
