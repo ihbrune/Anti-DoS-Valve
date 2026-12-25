@@ -1182,6 +1182,7 @@ public class CollectorProperties {
 		private double criticalGcOverheadPct = 15.0;
 		private int sustainedResourceMinutes = 15;
 		private int minGroupOutageMinutes = 5;
+		private long unprotectedBlacklistMinRequests = 500;
 
 		public double getElevatedBlockRatePct() {
 			return elevatedBlockRatePct;
@@ -1277,6 +1278,14 @@ public class CollectorProperties {
 
 		public void setMinGroupOutageMinutes(int minGroupOutageMinutes) {
 			this.minGroupOutageMinutes = Math.max(1, minGroupOutageMinutes);
+		}
+
+		public long getUnprotectedBlacklistMinRequests() {
+			return unprotectedBlacklistMinRequests;
+		}
+
+		public void setUnprotectedBlacklistMinRequests(long unprotectedBlacklistMinRequests) {
+			this.unprotectedBlacklistMinRequests = Math.max(1L, unprotectedBlacklistMinRequests);
 		}
 	}
 }

@@ -253,6 +253,7 @@ collector:
   #   critical-gc-overhead-pct: 15.0
   #   sustained-resource-minutes: 15
   #   min-group-outage-minutes: 5
+  #   unprotected-blacklist-min-requests: 500
 
   # ---------------------------------------------------------------------------
   # Optional: IP Enrichment, ASN/Country Lookups & Bot Classification

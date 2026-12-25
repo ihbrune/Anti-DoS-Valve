@@ -1308,7 +1308,8 @@ public class DailyReportService {
 		String noteMarkdown = dayNote.map(DailyReportNote::noteMarkdown).orElse(null);
 
 		String markdown = buildMarkdownReport(
-				reportDate, status, statusReason, totalRequests, netIncomingRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
+				reportDate, status, statusReason, statusEval.totalExternalBlocked(), statusEval.totalInternalBlocked(), statusEval.unprotectedBlacklistedAsnHits(),
+				totalRequests, netIncomingRequests, totalBlocked, totalMarked, blockRateFleet, markRateFleet,
 				fleetBlockedSlots, fleetMarkedSlots, fleetTotalSlots,
 				serverCount, distinctBlockedClients, distinctMarkedClients, totalIncidents, totalMarkedIncidents,
 				fleetPeakReqRate, fleetPeakReqRaw, fleetPeakReqDuration, peakReqServer, peakReqValve, fleetPeakReqTime,
@@ -1398,7 +1399,15 @@ public class DailyReportService {
 		}
 	}
 
-	private record FleetStatusEvaluation(String status, String reasonLine) {}
+	private record UnprotectedBlacklistHit(String serverId, long asn, String asOrg, long totalRequests) {}
+
+	private record FleetStatusEvaluation(
+			String status,
+			String reasonLine,
+			long totalExternalBlocked,
+			long totalInternalBlocked,
+			List<UnprotectedBlacklistHit> unprotectedBlacklistedAsnHits
+	) {}
 
 	private record SustainedResourceSummary(
 			String worstCritServer, int worstCritMinutes, String worstCritMetric,
@@ -1457,9 +1466,11 @@ public class DailyReportService {
 			}
 		}
 
-		// 2. Compute per-group net incoming & blocked requests for fair block-rate evaluation
+		// 2. Compute per-group net incoming & EXTERNAL blocked requests for fair status classification
 		Map<String, Long> netByServer = computeNetIncomingByServer(startInstant, endInstant);
-		Map<String, long[]> groupTotals = new LinkedHashMap<>(); // [0]=netIncoming, [1]=blocked
+		Map<String, Long> internalBlockedByServer = computeInternalBlockedByServer(startInstant, endInstant);
+		long totalInternalBlocked = 0L;
+		Map<String, long[]> groupTotals = new LinkedHashMap<>(); // [0]=netIncoming, [1]=externalBlocked, [2]=internalBlocked
 		if (valveAggregates != null) {
 			Map<String, Long> blockedByServer = new LinkedHashMap<>();
 			for (ValveAggregate v : valveAggregates) {
@@ -1468,14 +1479,20 @@ public class DailyReportService {
 			for (Map.Entry<String, Long> e : blockedByServer.entrySet()) {
 				String sId = e.getKey();
 				String grp = serverToGroup.getOrDefault(sId, sId);
-				long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[2]);
-				acc[1] += e.getValue();
+				long serverBlk = e.getValue();
+				long serverIntBlk = Math.min(serverBlk, internalBlockedByServer.getOrDefault(sId, 0L));
+				long serverExtBlk = Math.max(0L, serverBlk - serverIntBlk);
+				totalInternalBlocked += serverIntBlk;
+				long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[3]);
+				acc[1] += serverExtBlk;
+				acc[2] += serverIntBlk;
 			}
 		}
+		long totalExternalBlocked = Math.max(0L, totalBlocked - totalInternalBlocked);
 		for (Map.Entry<String, Long> e : netByServer.entrySet()) {
 			String sId = e.getKey();
 			String grp = serverToGroup.getOrDefault(sId, sId);
-			long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[2]);
+			long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[3]);
 			acc[0] += e.getValue();
 		}
 
@@ -1483,23 +1500,26 @@ public class DailyReportService {
 		String worstBlockGroup = null;
 		for (Map.Entry<String, long[]> e : groupTotals.entrySet()) {
 			long net = e.getValue()[0];
-			long blk = e.getValue()[1];
+			long extBlk = e.getValue()[1];
 			if (net >= 100L) {
-				double rate = (blk * 100.0) / net;
+				double rate = (extBlk * 100.0) / net;
 				if (rate > maxGroupBlockRate) {
 					maxGroupBlockRate = rate;
 					worstBlockGroup = e.getKey();
 				}
 			}
 		}
-		double effectiveBlockRate = maxGroupBlockRate >= 0.0 ? maxGroupBlockRate : blockRateFleet;
+		double fallbackExternalRate = netIncomingRequests > 0
+				? (totalExternalBlocked * 100.0) / netIncomingRequests
+				: (totalBlocked > 0 && blockRateFleet > 0 ? (blockRateFleet * totalExternalBlocked) / totalBlocked : blockRateFleet);
+		double effectiveBlockRate = maxGroupBlockRate >= 0.0 ? maxGroupBlockRate : fallbackExternalRate;
 		String blockGroupLabel = worstBlockGroup != null ? worstBlockGroup : "fleet";
 
 		// 3. HA-aware group outage detection
 		HaOutageEvaluation haEval = evaluateHaGroupOutages(
 				outageIncidents, serverToGroup, groupMembers, cfg.getMinGroupOutageMinutes());
 
-		// 4. Sustained resource pressure (ignores transient restart spikes shorter than sustainedResourceMinutes)
+		// 4. Sustained resource pressure (consecutive streak; ignores transient or scattered restart spikes)
 		SustainedResourceSummary resSummary = computeSustainedResourceMinutes(startInstant, endInstant, cfg);
 		boolean hasCriticalResource = resSummary.worstCritMinutes() >= cfg.getSustainedResourceMinutes();
 		boolean hasDegradedResource = resSummary.worstDegMinutes() >= cfg.getSustainedResourceMinutes();
@@ -1524,7 +1544,11 @@ public class DailyReportService {
 		}
 
 		List<String> reasons = new ArrayList<>();
-		reasons.add(String.format(Locale.US, "Block rate %.1f%% (%s)", effectiveBlockRate, blockGroupLabel));
+		reasons.add(String.format(Locale.US, "External block rate %.1f%% (%s)", effectiveBlockRate, blockGroupLabel));
+		if (totalInternalBlocked > 0) {
+			reasons.add(String.format(Locale.US, "Internal blocked: %s (excluded from status)",
+					NumberFormat.getIntegerInstance(Locale.US).format(totalInternalBlocked)));
+		}
 		if (fullOutage) {
 			reasons.add("Full group outage: " + String.join(", ", haEval.fullOutageGroups()));
 		} else if (partialOutage) {
@@ -1533,16 +1557,103 @@ public class DailyReportService {
 			reasons.add("HA: all groups healthy");
 		}
 		if (hasCriticalResource) {
-			reasons.add(String.format(Locale.US, "Sustained %s on %s (%dm)",
+			reasons.add(String.format(Locale.US, "Sustained %s streak on %s (%dm)",
 					resSummary.worstCritMetric(), resSummary.worstCritServer(), resSummary.worstCritMinutes()));
 		} else if (hasDegradedResource) {
-			reasons.add(String.format(Locale.US, "Elevated %s on %s (%dm)",
+			reasons.add(String.format(Locale.US, "Elevated %s streak on %s (%dm)",
 					resSummary.worstDegMetric(), resSummary.worstDegServer(), resSummary.worstDegMinutes()));
 		}
 		if (ungroupedCriticalPollError || ungroupedDegradedPollError) {
 			reasons.add(String.format(Locale.US, "Poll error rate %.2f%%", errorPollRate));
 		}
-		return new FleetStatusEvaluation(status, String.join(" • ", reasons));
+
+		List<UnprotectedBlacklistHit> unprotectedBlacklistHits = queryUnprotectedBlacklistedAsnHits(startInstant, endInstant);
+		return new FleetStatusEvaluation(
+				status, String.join(" • ", reasons), totalExternalBlocked, totalInternalBlocked, unprotectedBlacklistHits);
+	}
+
+	private Map<String, Long> computeInternalBlockedByServer(Instant startInstant, Instant endInstant) {
+		Map<String, Long> result = new LinkedHashMap<>();
+		try {
+			jdbcTemplate.query(
+					"SELECT server_id, COALESCE(SUM(request_count), 0) AS reqs FROM client_events "
+							+ "WHERE status = 'BLOCKED' AND client_type IN ('INTERNAL_NETWORK', 'PRIVATE_NETWORK') "
+							+ "AND slot_time >= ? AND slot_time < ? GROUP BY server_id",
+					rs -> {
+						String sId = rs.getString("server_id");
+						if (sId != null) {
+							result.put(sId, rs.getLong("reqs"));
+						}
+					},
+					Timestamp.from(startInstant), Timestamp.from(endInstant));
+		} catch (Exception e) {
+			log.debug("Failed to compute internal blocked requests per server: {}", e.getMessage());
+		}
+		return result;
+	}
+
+	private List<UnprotectedBlacklistHit> queryUnprotectedBlacklistedAsnHits(Instant startInstant, Instant endInstant) {
+		List<UnprotectedBlacklistHit> hits = new ArrayList<>();
+		try {
+			String rawBlockedAsns = properties != null && properties.getAutoMitigation() != null
+					? properties.getAutoMitigation().getBlockedAsns()
+					: null;
+			List<String> dbVals = jdbcTemplate.queryForList(
+					"SELECT setting_value FROM system_settings WHERE setting_key = 'mitigation.auto.blocked_asns'", String.class);
+			if (!dbVals.isEmpty() && dbVals.getFirst() != null && !dbVals.getFirst().isBlank()) {
+				rawBlockedAsns = dbVals.getFirst();
+			}
+			if (rawBlockedAsns == null || rawBlockedAsns.isBlank()) {
+				return hits;
+			}
+			List<Long> blockedAsns = new ArrayList<>();
+			for (String token : rawBlockedAsns.split("[,\\s]+")) {
+				if (!token.isBlank()) {
+					try {
+						long asn = Long.parseLong(token.trim());
+						if (asn > 0) {
+							blockedAsns.add(asn);
+						}
+					} catch (NumberFormatException ignored) {
+					}
+				}
+			}
+			if (blockedAsns.isEmpty()) {
+				return hits;
+			}
+			Set<String> protectedServers = new java.util.HashSet<>();
+			for (MonitoredValve v : valveRepository.findAllActive()) {
+				if (v.dynamicMitigationEnabled()) {
+					protectedServers.add(v.serverId());
+				}
+			}
+			long minUnprotectedReqs = properties != null && properties.getDailyReport() != null
+					? properties.getDailyReport().getUnprotectedBlacklistMinRequests()
+					: 500L;
+			String placeholders = String.join(", ", Collections.nCopies(blockedAsns.size(), "?"));
+			String sql = "SELECT server_id, asn, MAX(as_org) AS as_org, COALESCE(SUM(total_requests), 0) AS reqs "
+					+ "FROM client_subnet_rollups "
+					+ "WHERE bucket_start >= ? AND bucket_start < ? "
+					+ "AND asn IN (" + placeholders + ") "
+					+ "GROUP BY server_id, asn "
+					+ "HAVING COALESCE(SUM(total_requests), 0) >= ? "
+					+ "ORDER BY reqs DESC";
+			List<Object> params = new ArrayList<>();
+			params.add(Timestamp.from(startInstant));
+			params.add(Timestamp.from(endInstant));
+			params.addAll(blockedAsns);
+			params.add(minUnprotectedReqs);
+			jdbcTemplate.query(sql, rs -> {
+				String sId = rs.getString("server_id");
+				if (sId != null && !protectedServers.contains(sId)) {
+					hits.add(new UnprotectedBlacklistHit(
+							sId, rs.getLong("asn"), rs.getString("as_org"), rs.getLong("reqs")));
+				}
+			}, params.toArray());
+		} catch (Exception e) {
+			log.debug("Failed to query unprotected blacklisted ASN hits: {}", e.getMessage());
+		}
+		return hits;
 	}
 
 	private Map<String, Long> computeNetIncomingByServer(Instant startInstant, Instant endInstant) {
@@ -1655,38 +1766,59 @@ public class DailyReportService {
 
 	private SustainedResourceSummary computeSustainedResourceMinutes(
 			Instant startInstant, Instant endInstant, CollectorProperties.DailyReportConfig cfg) {
-		Map<String, int[]> accByServer = new LinkedHashMap<>();
+		Map<String, int[]> maxStreakByServer = new LinkedHashMap<>();
+		Map<String, int[]> curStreakByServer = new LinkedHashMap<>();
+		Map<String, Long> prevBucketMsByServer = new HashMap<>();
 		// [0]=critThreadMin, [1]=critGcMin, [2]=degThreadMin, [3]=degGcMin
 		try {
 			jdbcTemplate.query(
-					"SELECT server_id, bucket_minutes, thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms "
-							+ "FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ?",
+					"SELECT server_id, bucket_start, bucket_minutes, thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms "
+							+ "FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ? "
+							+ "ORDER BY server_id ASC, bucket_start ASC",
 					rs -> {
 						String sId = rs.getString("server_id");
-						if (sId == null) {
+						Timestamp ts = rs.getTimestamp("bucket_start");
+						if (sId == null || ts == null) {
 							return;
 						}
+						long bucketMs = ts.getTime();
 						int bucketMin = Math.max(1, rs.getInt("bucket_minutes"));
-						int[] acc = accByServer.computeIfAbsent(sId, k -> new int[4]);
+						long maxGapMs = (bucketMin * 2L + 1L) * 60_000L;
+						Long prevMs = prevBucketMsByServer.put(sId, bucketMs);
+						int[] cur = curStreakByServer.computeIfAbsent(sId, k -> new int[4]);
+						int[] max = maxStreakByServer.computeIfAbsent(sId, k -> new int[4]);
+						if (prevMs != null && (bucketMs - prevMs) > maxGapMs) {
+							cur[0] = 0;
+							cur[1] = 0;
+							cur[2] = 0;
+							cur[3] = 0;
+						}
+
+						boolean critThr = false;
+						boolean degThr = false;
 						int tSamples = rs.getInt("thread_samples");
 						int maxThr = rs.getInt("last_max_threads");
 						if (tSamples > 0 && maxThr > 0) {
 							double avgThrPct = (rs.getLong("sum_busy_threads") / (double) tSamples) * 100.0 / maxThr;
-							if (avgThrPct >= cfg.getCriticalBusyThreadsPct()) {
-								acc[0] += bucketMin;
-							}
-							if (avgThrPct >= cfg.getDegradedBusyThreadsPct()) {
-								acc[2] += bucketMin;
-							}
+							critThr = avgThrPct >= cfg.getCriticalBusyThreadsPct();
+							degThr = avgThrPct >= cfg.getDegradedBusyThreadsPct();
 						}
+						boolean critGc = false;
+						boolean degGc = false;
 						long gcElapsed = rs.getLong("gc_elapsed_ms");
 						if (gcElapsed > 0) {
 							double gcPct = (rs.getLong("gc_time_delta_ms") * 100.0) / gcElapsed;
-							if (gcPct >= cfg.getCriticalGcOverheadPct()) {
-								acc[1] += bucketMin;
-							}
-							if (gcPct >= cfg.getDegradedGcOverheadPct()) {
-								acc[3] += bucketMin;
+							critGc = gcPct >= cfg.getCriticalGcOverheadPct();
+							degGc = gcPct >= cfg.getDegradedGcOverheadPct();
+						}
+
+						cur[0] = critThr ? cur[0] + bucketMin : 0;
+						cur[1] = critGc ? cur[1] + bucketMin : 0;
+						cur[2] = degThr ? cur[2] + bucketMin : 0;
+						cur[3] = degGc ? cur[3] + bucketMin : 0;
+						for (int i = 0; i < 4; i++) {
+							if (cur[i] > max[i]) {
+								max[i] = cur[i];
 							}
 						}
 					},
@@ -1701,7 +1833,7 @@ public class DailyReportService {
 		String worstDegServer = null;
 		int worstDegMin = 0;
 		String worstDegMetric = "";
-		for (Map.Entry<String, int[]> e : accByServer.entrySet()) {
+		for (Map.Entry<String, int[]> e : maxStreakByServer.entrySet()) {
 			int[] a = e.getValue();
 			if (a[0] > worstCritMin) {
 				worstCritMin = a[0];
@@ -1733,6 +1865,9 @@ public class DailyReportService {
 			LocalDate date,
 			String status,
 			String statusReason,
+			long totalExternalBlocked,
+			long totalInternalBlocked,
+			List<UnprotectedBlacklistHit> unprotectedBlacklistedAsnHits,
 			long totalRequests,
 			long netIncomingRequests,
 			long totalBlocked,
@@ -1820,6 +1955,13 @@ public class DailyReportService {
 					.append("** | Deduplicated server total (`PRE_BLOCK` blocked + `NET_ENTRY` base Valve) |\n");
 		}
 		sb.append("| **Blocked Requests** | **").append(numFmt.format(totalBlocked)).append("** | Denied abusive requests (HTTP 429) |\n");
+		long splitDenom = netIncomingRequests > 0 ? netIncomingRequests : totalRequests;
+		double extBlockRatePct = splitDenom > 0 ? (totalExternalBlocked * 100.0) / splitDenom : 0.0;
+		double intBlockRatePct = splitDenom > 0 ? (totalInternalBlocked * 100.0) / splitDenom : 0.0;
+		sb.append("| **Blocked Requests (External)** | **").append(numFmt.format(totalExternalBlocked))
+				.append(" (").append(String.format(Locale.US, "%.2f%%", extBlockRatePct)).append(")** | External HTTP 429 blocks (used for Fleet Status classification) |\n");
+		sb.append("| **Blocked Requests (Internal / Private)** | **").append(numFmt.format(totalInternalBlocked))
+				.append(" (").append(String.format(Locale.US, "%.2f%%", intBlockRatePct)).append(")** | `INTERNAL_NETWORK` & `PRIVATE_NETWORK` blocks (excluded from status escalation) |\n");
 		sb.append("| **Fleet Block Rate** | **").append(String.format(Locale.US, "%.2f%%", blockRateFleet)).append("** | Ratio of denied requests to ")
 				.append(netIncomingRequests > 0 ? "deduplicated net incoming requests" : "total fleet traffic").append(" |\n");
 		sb.append("| **Marked / Simulated Requests** | **").append(numFmt.format(totalMarked)).append("** | Soft-marked or simulation-mode threshold hits (no HTTP 429) |\n");
@@ -1949,7 +2091,8 @@ public class DailyReportService {
 		// Actionable Insights & Triage Recommendations
 		sb.append(buildAdminActionItemsMarkdown(
 				topExternalClients, topInternalClients, mitigationSummary,
-				valveCapacityAudits, outageIncidents, fingerprintAnomalies, verifiedBots, numFmt));
+				valveCapacityAudits, outageIncidents, fingerprintAnomalies, verifiedBots,
+				unprotectedBlacklistedAsnHits, numFmt));
 
 		// Server- & Valve-Breakdown
 		sb.append("## ⚡ 2. Server & Valve Telemetry (Normalized Peaks)\n\n");
@@ -3375,6 +3518,7 @@ public class DailyReportService {
 			List<OutageIncident> outageIncidents,
 			List<FingerprintAnomaly> fingerprintAnomalies,
 			List<VerifiedBotSummary> verifiedBots,
+			List<UnprotectedBlacklistHit> unprotectedBlacklistedAsnHits,
 			NumberFormat numFmt
 	) {
 		StringBuilder sb = new StringBuilder();
@@ -3429,6 +3573,19 @@ public class DailyReportService {
 						"🕵️ **User-Agent Threat Mitigation Active:** Deployed **%s dynamic User-Agent blocks**, deflecting **%s abusive scraper requests** (%s legitimate bypassed via session cookie). Review Section 6 for targeted signatures.",
 						numFmt.format(mitigationSummary.uaRulesCreatedCount()), numFmt.format(mitigationSummary.totalUaBlockedHits()), numFmt.format(mitigationSummary.totalUaBypassedHits())));
 			}
+		}
+
+		// 3b. Blacklisted ASNs Reaching Unprotected Servers (no dynamic_mitigation_enabled Valve)
+		if (unprotectedBlacklistedAsnHits != null && !unprotectedBlacklistedAsnHits.isEmpty()) {
+			long totalUnprotectedReqs = unprotectedBlacklistedAsnHits.stream()
+					.mapToLong(UnprotectedBlacklistHit::totalRequests).sum();
+			String breakdown = unprotectedBlacklistedAsnHits.stream()
+					.limit(5)
+					.map(h -> "`" + h.serverId() + "` AS" + h.asn() + ": " + numFmt.format(h.totalRequests()))
+					.collect(Collectors.joining(", "));
+			items.add(String.format(Locale.US,
+					"🚨 **Blacklisted ASNs Reaching Unprotected Servers:** **%s requests** from `mitigation.auto.blocked_asns` hit server(s) without dynamic mitigation enabled (%s). Enable `dynamicMitigationEnabled=\"true\"` on a Valve on those nodes to enforce active blacklist rules there.",
+					numFmt.format(totalUnprotectedReqs), breakdown));
 		}
 
 		// 4. Valve Cache Capacity & Saturated Slots

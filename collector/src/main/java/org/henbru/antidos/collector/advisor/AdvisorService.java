@@ -199,16 +199,18 @@ public class AdvisorService {
 			long authReq = rs.getLong("auth_req");
 			int peakReq = rs.getInt("peak_req");
 
-			double blockPct = totalReq > 0 ? (double) blockedReq / totalReq * 100.0 : 100.0;
-			blockPct = Math.round(blockPct * 10.0) / 10.0;
+			long effectiveTotalReq = resolveServerSubnetTotalRequests(cutoff, anchor, serverId, subnetGroup, totalReq);
+			double blockPct = computeBlockPct(blockedReq, effectiveTotalReq);
 
 			ValveConfigInfo valveInfo = resolveValveConfig(serverId, valveName);
 
 			String explanation = String.format(
-					"Subnet %s (%s, %s) experienced %d blocked requests (%.1f%% of %d total requests) on valve '%s' on node '%s', " +
+					"Subnet %s (%s, %s) experienced %d blocked requests (%s) on valve '%s' on node '%s', " +
 					"despite carrying valid authentication credentials (%d authenticated requests recorded). " +
 					"Blocking verified authenticated users represents a critical false-positive that disrupts legitimate operations or customers.",
-					subnetGroup, entityName, country, blockedReq, blockPct, totalReq, valveName, serverId, authReq);
+					subnetGroup, entityName, country, blockedReq,
+					formatBlockRateContext(blockedReq, totalReq, effectiveTotalReq, blockPct, valveName),
+					valveName, serverId, authReq);
 
 			String recommendation = String.format(
 					"To protect authenticated users from aggressive rate limiting:\n" +
@@ -230,7 +232,7 @@ public class AdvisorService {
 					subnetGroup,
 					entityName + " (" + country + ")",
 					clientType,
-					totalReq,
+					effectiveTotalReq,
 					blockedReq,
 					blockPct,
 					peakReq,
@@ -285,8 +287,8 @@ public class AdvisorService {
 			long blockedReq = rs.getLong("blocked_req");
 			int peakReq = rs.getInt("peak_req");
 
-			double blockPct = totalReq > 0 ? (double) blockedReq / totalReq * 100.0 : 100.0;
-			blockPct = Math.round(blockPct * 10.0) / 10.0;
+			long effectiveTotalReq = resolveServerSubnetTotalRequests(cutoff, anchor, serverId, subnetGroup, totalReq);
+			double blockPct = computeBlockPct(blockedReq, effectiveTotalReq);
 
 			ValveConfigInfo valveInfo = resolveValveConfig(serverId, valveName);
 			String subnetRegex = cidrToRegex(subnetGroup);
@@ -301,9 +303,11 @@ public class AdvisorService {
 					valveName, serverId, valveName, suggestedRegex);
 
 			String explanation = String.format(
-					"Verified search engine crawler '%s' in subnet %s was blocked %d times (%.1f%% of %d requests) by valve '%s' on node '%s'. " +
+					"Verified search engine crawler '%s' in subnet %s was blocked %d times (%s) by valve '%s' on node '%s'. " +
 					"The crawler generated up to %d requests per client in a single slot, exceeding the configured limit of %s req / %ss.",
-					entityName, subnetGroup, blockedReq, blockPct, totalReq, valveName, serverId,
+					entityName, subnetGroup, blockedReq,
+					formatBlockRateContext(blockedReq, totalReq, effectiveTotalReq, blockPct, valveName),
+					valveName, serverId,
 					peakReq, formatLimit(valveInfo.allowedRequestsPerSlot), formatSlotLength(valveInfo.slotLength));
 
 			String recommendation = String.format(
@@ -324,7 +328,7 @@ public class AdvisorService {
 					subnetGroup,
 					entityName,
 					clientType,
-					totalReq,
+					effectiveTotalReq,
 					blockedReq,
 					blockPct,
 					peakReq,
@@ -379,8 +383,8 @@ public class AdvisorService {
 			long blockedReq = rs.getLong("blocked_req");
 			int peakReq = rs.getInt("peak_req");
 
-			double blockPct = totalReq > 0 ? (double) blockedReq / totalReq * 100.0 : 100.0;
-			blockPct = Math.round(blockPct * 10.0) / 10.0;
+			long effectiveTotalReq = resolveServerSubnetTotalRequests(cutoff, anchor, serverId, subnetGroup, totalReq);
+			double blockPct = computeBlockPct(blockedReq, effectiveTotalReq);
 
 			ValveConfigInfo valveInfo = resolveValveConfig(serverId, valveName);
 			String subnetRegex = cidrToRegex(subnetGroup);
@@ -396,9 +400,11 @@ public class AdvisorService {
 					subnetGroup, valveName, serverId, valveName, suggestedRegex);
 
 			String explanation = String.format(
-					"Internal infrastructure or intranet clients in subnet %s were blocked %d times (%.1f%%) by valve '%s' on node '%s' (peak %d req/client vs. limit %s). " +
+					"Internal infrastructure or intranet clients in subnet %s were blocked %d times (%s) by valve '%s' on node '%s' (peak %d req/client vs. limit %s). " +
 					"This typically happens when internal services/users access public endpoints without whitelisting, or when a reverse proxy / ingress controller IP is evaluated because RemoteIpValve is missing.",
-					subnetGroup, blockedReq, blockPct, valveName, serverId, peakReq, formatLimit(valveInfo.allowedRequestsPerSlot));
+					subnetGroup, blockedReq,
+					formatBlockRateContext(blockedReq, totalReq, effectiveTotalReq, blockPct, valveName),
+					valveName, serverId, peakReq, formatLimit(valveInfo.allowedRequestsPerSlot));
 
 			String recommendation = String.format(
 					"1) If this subnet represents trusted corporate, campus, or service networks: Whitelist the subnet in 'alwaysAllowedIPs=\"%s\"' on valve '%s'.\n" +
@@ -418,7 +424,7 @@ public class AdvisorService {
 					subnetGroup,
 					entityName,
 					clientType,
-					totalReq,
+					effectiveTotalReq,
 					blockedReq,
 					blockPct,
 					peakReq,
@@ -479,15 +485,17 @@ public class AdvisorService {
 			int peakReq = rs.getInt("peak_req");
 			double retPct = rs.getDouble("ret_pct");
 
-			double blockPct = totalReq > 0 ? (double) blockedReq / totalReq * 100.0 : 100.0;
-			blockPct = Math.round(blockPct * 10.0) / 10.0;
+			long effectiveTotalReq = resolveServerSubnetTotalRequests(cutoff, anchor, serverId, subnetGroup, totalReq);
+			double blockPct = computeBlockPct(blockedReq, effectiveTotalReq);
 
 			ValveConfigInfo valveInfo = resolveValveConfig(serverId, valveName);
 
 			String explanation = String.format(
-					"Subnet %s (%s, %s) had %d blocked requests (%.1f%%) on valve '%s', despite having a very high returning visitor ratio (%.1f%% returning cookies) and %d distinct client(s). " +
+					"Subnet %s (%s, %s) had %d blocked requests (%s) on valve '%s', despite having a very high returning visitor ratio (%.1f%% returning cookies) and %d distinct client(s). " +
 					"This indicates legitimate returning users or a shared Carrier-Grade NAT (CGNAT) / university / corporate network where multiple users share an external IP.",
-					subnetGroup, entityName, country, blockedReq, blockPct, valveName, retPct, maxClients);
+					subnetGroup, entityName, country, blockedReq,
+					formatBlockRateContext(blockedReq, totalReq, effectiveTotalReq, blockPct, valveName),
+					valveName, retPct, maxClients);
 
 			String recommendation = String.format(
 					"To avoid false-positive lockouts for legitimate returning users:\n" +
@@ -516,7 +524,7 @@ public class AdvisorService {
 					subnetGroup,
 					entityName + " (" + country + ")",
 					clientType,
-					totalReq,
+					effectiveTotalReq,
 					blockedReq,
 					blockPct,
 					peakReq,
@@ -529,6 +537,51 @@ public class AdvisorService {
 					null
 			));
 		}, params.toArray());
+	}
+
+	private long resolveServerSubnetTotalRequests(
+			Timestamp cutoff,
+			Timestamp anchor,
+			String serverId,
+			String subnetGroup,
+			long fallbackValveTotal) {
+		try {
+			Long maxValveTotal = jdbcTemplate.queryForObject("""
+					SELECT MAX(valve_total)
+					FROM (
+					    SELECT SUM(total_requests) AS valve_total
+					    FROM client_subnet_rollups
+					    WHERE server_id = ?
+					      AND subnet_group = ?
+					      AND bucket_start >= ? AND bucket_start < ?
+					    GROUP BY valve_name
+					) t
+					""", Long.class, serverId, subnetGroup, cutoff, anchor);
+			return maxValveTotal != null ? Math.max(fallbackValveTotal, maxValveTotal) : fallbackValveTotal;
+		} catch (Exception e) {
+			return fallbackValveTotal;
+		}
+	}
+
+	private static double computeBlockPct(long blockedReq, long effectiveTotalReq) {
+		double pct = effectiveTotalReq > 0 ? (double) blockedReq / effectiveTotalReq * 100.0 : 100.0;
+		return Math.round(pct * 10.0) / 10.0;
+	}
+
+	private static String formatBlockRateContext(
+			long blockedReq,
+			long valveTotalReq,
+			long serverTotalReq,
+			double serverBlockPct,
+			String valveName) {
+		if (serverTotalReq > valveTotalReq) {
+			double valvePct = computeBlockPct(blockedReq, valveTotalReq);
+			return String.format(
+					Locale.ROOT,
+					"%.1f%% of %d server-wide subnet requests; %.1f%% of %d requests logged on valve '%s'",
+					serverBlockPct, serverTotalReq, valvePct, valveTotalReq, valveName);
+		}
+		return String.format(Locale.ROOT, "%.1f%% of %d requests", serverBlockPct, valveTotalReq);
 	}
 
 	private void evaluateDatacenterScraping(

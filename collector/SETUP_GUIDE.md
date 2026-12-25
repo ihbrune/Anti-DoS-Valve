@@ -229,6 +229,7 @@ collector:
     critical-gc-overhead-pct: 15.0
     sustained-resource-minutes: 15   # Ignores brief post-restart spikes
     min-group-outage-minutes: 5
+    unprotected-blacklist-min-requests: 500
 ```
 
 #### Step 3: Install the Executable Binary

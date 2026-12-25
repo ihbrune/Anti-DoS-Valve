@@ -1609,7 +1609,7 @@ class DailyReportServiceTest {
 			// 1. Per-group net block rate: internal 0% must NOT dilute public-web 15% -> ATTACK_MITIGATED
 			DailyReport r1 = dailyReportService.generateDailyReport(reportDate);
 			assertEquals("ATTACK_MITIGATED", r1.status());
-			assertTrue(r1.reportMarkdown().contains("Block rate 15.0% (public-web)"));
+			assertTrue(r1.reportMarkdown().contains("External block rate 15.0% (public-web)"));
 
 			// 2. Transient 5m restart spike (95% busy threads) must NOT escalate to CRITICAL
 			jdbcTemplate.update(
@@ -1647,5 +1647,88 @@ class DailyReportServiceTest {
 			properties.setEndpoints(prevEndpoints);
 			properties.getDailyReport().setAttackMitigatedBlockRatePct(prevAttackThreshold);
 		}
+	}
+
+	@Test
+	void testExternalInternalSplitConsecutiveStreakAndUnprotectedBlacklistWarning() {
+		LocalDate reportDate = LocalDate.of(2026, 12, 23);
+		Instant dayStart = reportDate.atStartOfDay(ZoneId.systemDefault()).toInstant();
+		Instant dayEnd = dayStart.plus(1, ChronoUnit.DAYS);
+
+		jdbcTemplate.update("DELETE FROM daily_reports WHERE report_date = ?", reportDate.toString());
+		jdbcTemplate.update("DELETE FROM slot_snapshots WHERE start_time >= ? AND start_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM client_events WHERE slot_time >= ? AND slot_time < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM client_subnet_rollups WHERE bucket_start >= ? AND bucket_start < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		jdbcTemplate.update("DELETE FROM monitored_valves WHERE server_id = 'edge-unprotected-01'");
+		jdbcTemplate.update(
+				"INSERT INTO system_settings (setting_key, setting_value, description, updated_at, updated_by) "
+						+ "VALUES ('mitigation.auto.blocked_asns', '64512', 'test', ?, 'ADMIN') "
+						+ "ON CONFLICT (setting_key) DO UPDATE SET setting_value = '64512'",
+				Timestamp.from(dayStart));
+
+		monitoredValveRepository.upsert(new MonitoredValve(
+				"edge-unprotected-01", "BASE", "Unprotected Node", 1, "BLOCKING", false, false,
+				429, 100, 10, 6, 0.5f, 32, 128, 10000, 5000, "", "", "", false, "", "/status", "*", "auto",
+				false, "_adv", false, "", "", "", 0, 0, "ALL", 0,
+				false, null, 0, 0L, 0L, 1, 16, 32, 86400, 5000, 0, 0L, 0L, 0L, Instant.now(), 5556, true));
+
+		// 1,000 net incoming requests: 800 INTERNAL_NETWORK blocked (80%), only 20 external blocked (2%)
+		slotSnapshotRepository.upsert(new SlotSnapshot(null, "edge-unprotected-01", "BASE", 10L,
+				dayStart.plus(1, ChronoUnit.HOURS), dayStart.plus(1, ChronoUnit.HOURS).plusSeconds(10), 1000L, 10, 2, 0, true, dayStart));
+		clientEventRepository.batchUpsert(List.of(
+				new ClientEvent(null, "edge-unprotected-01", "BASE", 10L, dayStart.plus(1, ChronoUnit.HOURS), "192.0.2.10", 4, 32,
+						3221225994L, 3221225994L, null, null, "192.0.2.0/24",
+						800, 800, true, ClientEvent.STATUS_BLOCKED, true, dayStart.plus(1, ChronoUnit.HOURS),
+						64513L, "Internal Campus Network", "DE", ClientType.INTERNAL_NETWORK,
+						org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null, 1, 0, null, null, null, null, null, null, null, null),
+				new ClientEvent(null, "edge-unprotected-01", "BASE", 10L, dayStart.plus(1, ChronoUnit.HOURS), "198.51.100.10", 4, 32,
+						3325256714L, 3325256714L, null, null, "198.51.100.0/24",
+						20, 20, true, ClientEvent.STATUS_BLOCKED, true, dayStart.plus(1, ChronoUnit.HOURS),
+						64512L, "Example Transit Network", "DE", ClientType.DATACENTER,
+						org.henbru.antidos.collector.model.EnrichmentStatus.ENRICHED, null, 1, 0, null, null, null, null, null, null, null, null)));
+
+		// Blacklisted ASN 64512 hitting unprotected server (1,200 requests)
+		jdbcTemplate.update(
+				"INSERT INTO client_subnet_rollups (bucket_start, bucket_end, bucket_minutes, server_id, valve_name, subnet_group, "
+						+ "total_requests, active_requests, blocked_requests, marked_requests, distinct_clients, "
+						+ "distinct_user_agents, min_requests_per_client, max_requests_per_client, slots_active_count, "
+						+ "asn, as_org, country_code, client_type) "
+						+ "VALUES (?, ?, 60, 'edge-unprotected-01', 'BASE', '198.51.100.0/24', 1200, 1180, 20, 0, 1, 1, 1, 1200, 1, 64512, 'Example Transit Network', 'DE', 'DATACENTER')",
+				Timestamp.from(dayStart.plus(1, ChronoUnit.HOURS)),
+				Timestamp.from(dayStart.plus(2, ChronoUnit.HOURS)));
+
+		// 1. Scattered 3x 5m high-thread buckets (hours apart) must NOT trigger CRITICAL; internal 80% must NOT escalate past ELEVATED
+		for (int h : new int[] { 2, 6, 10 }) {
+			jdbcTemplate.update(
+					"INSERT INTO server_resource_rollups (bucket_start, bucket_minutes, server_id, sample_count, "
+							+ "thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms, updated_at) "
+							+ "VALUES (?, 5, 'edge-unprotected-01', 10, 10, 920, 100, 0, 1000, ?)",
+					Timestamp.from(dayStart.plus(h, ChronoUnit.HOURS)), Timestamp.from(dayStart.plus(h, ChronoUnit.HOURS)));
+		}
+
+		DailyReport r1 = dailyReportService.generateDailyReport(reportDate);
+		String md1 = r1.reportMarkdown();
+		assertEquals("ELEVATED", r1.status(), "Only 2.0% external block rate; internal blocks & scattered spikes must not escalate");
+		assertTrue(md1.contains("**Blocked Requests (External)** | **20 (2.00%)**"));
+		assertTrue(md1.contains("**Blocked Requests (Internal / Private)** | **800 (80.00%)**"));
+		assertTrue(md1.contains("Internal blocked: 800 (excluded from status)"));
+		assertTrue(md1.contains("Blacklisted ASNs Reaching Unprotected Servers"));
+		assertTrue(md1.contains("`edge-unprotected-01` AS64512: 1,200"));
+
+		// 2. Three CONSECUTIVE 5m buckets (15m streak) at 92% busy threads MUST trigger CRITICAL
+		jdbcTemplate.update("DELETE FROM server_resource_rollups WHERE bucket_start >= ? AND bucket_start < ?", Timestamp.from(dayStart), Timestamp.from(dayEnd));
+		for (int m : new int[] { 0, 5, 10 }) {
+			jdbcTemplate.update(
+					"INSERT INTO server_resource_rollups (bucket_start, bucket_minutes, server_id, sample_count, "
+							+ "thread_samples, sum_busy_threads, last_max_threads, gc_time_delta_ms, gc_elapsed_ms, updated_at) "
+							+ "VALUES (?, 5, 'edge-unprotected-01', 10, 10, 920, 100, 0, 1000, ?)",
+					Timestamp.from(dayStart.plus(4, ChronoUnit.HOURS).plus(m, ChronoUnit.MINUTES)),
+					Timestamp.from(dayStart.plus(4, ChronoUnit.HOURS).plus(m, ChronoUnit.MINUTES)));
+		}
+
+		DailyReport r2 = dailyReportService.generateDailyReport(reportDate);
+		assertEquals("CRITICAL", r2.status(), "15m consecutive high-thread streak must trigger CRITICAL");
+		assertTrue(r2.reportMarkdown().contains("Sustained busy threads streak on edge-unprotected-01 (15m)"));
 	}
 }

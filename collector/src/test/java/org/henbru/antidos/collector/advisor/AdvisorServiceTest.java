@@ -296,4 +296,58 @@ class AdvisorServiceTest {
 		assertTrue(slotFinding.explanation().contains("fewer than 3 slots"));
 		assertTrue(slotFinding.suggestedConfigXml().contains("numberOfSlots=\"10\""));
 	}
+
+	@Test
+	void testServerWideSubnetTotalUsedForCollateralBlockPercentage() {
+		Instant now = Instant.now();
+		Instant hourAgo = now.minus(1, ChronoUnit.HOURS);
+		Instant twoHoursAgo = now.minus(2, ChronoUnit.HOURS);
+
+		MonitoredValve monitoringValve = new MonitoredValve(
+				"edge-node-01", "SUBNET-MONITORING", "Subnet Monitor", 1, "MONITORING", false, false,
+				429, 50000, 60, 20, 0f, 24, 64, 500, 500,
+				null, null, null, null, null, null, "auto",
+				false, null, false, null, null, null, 900, 50000,
+				now, 1, true
+		);
+		MonitoredValve externalValve = new MonitoredValve(
+				"edge-node-01", "EXTERNAL-LIMITER", "External Limiter", 2, "BLOCKING", false, false,
+				429, 50, 15, 20, 0f, 32, 128, 500, 500,
+				null, null, null, null, null, null, "auto",
+				false, null, false, null, null, null, 900, 50000,
+				now, 1, true
+		);
+		monitoredValveRepository.upsert(monitoringValve);
+		monitoredValveRepository.upsert(externalValve);
+
+		// Monitoring valve sees all 10,000 requests from the subnet
+		ClientSubnetRollup monitorRollup = new ClientSubnetRollup(
+				null, twoHoursAgo, hourAgo, 60, "edge-node-01", "SUBNET-MONITORING", "198.51.100.0/24",
+				10000, 0, 0, 0, 5, 1, 1, 10, 1, 64512L, "Example Search Crawler", "US", ClientType.SEARCH_ENGINE,
+				0, 0, 0, 0
+		);
+
+		// Downstream blocking valve only logs the 500 blocked requests (100% locally, 5.0% server-wide)
+		ClientSubnetRollup externalRollup = new ClientSubnetRollup(
+				null, twoHoursAgo, hourAgo, 60, "edge-node-01", "EXTERNAL-LIMITER", "198.51.100.0/24",
+				500, 0, 500, 0, 5, 1, 1, 10, 1, 64512L, "Example Search Crawler", "US", ClientType.SEARCH_ENGINE,
+				0, 0, 0, 0
+		);
+
+		subnetRollupRepository.batchUpsert(List.of(monitorRollup, externalRollup));
+
+		AdvisorReport report = advisorService.generateReport(24, List.of("edge-node-01"), List.of("EXTERNAL-LIMITER"));
+		assertNotNull(report);
+
+		AdvisorFinding seFinding = report.findings().stream()
+				.filter(f -> f.category() == AdvisorCategory.SEARCH_ENGINE_COLLATERAL)
+				.findFirst()
+				.orElseThrow();
+
+		assertEquals(10000L, seFinding.totalRequests());
+		assertEquals(500L, seFinding.blockedRequests());
+		assertEquals(5.0, seFinding.blockPercentage(), 0.01);
+		assertTrue(seFinding.explanation().contains("server-wide subnet requests"));
+		assertTrue(seFinding.explanation().contains("100.0% of 500 requests logged on valve 'EXTERNAL-LIMITER'"));
+	}
 }

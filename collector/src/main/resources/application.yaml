@@ -243,5 +243,6 @@ collector:
     critical-gc-overhead-pct: ${COLLECTOR_REPORT_CRITICAL_GC_OVERHEAD_PCT:15.0}
     sustained-resource-minutes: ${COLLECTOR_REPORT_SUSTAINED_RESOURCE_MINUTES:15}
     min-group-outage-minutes: ${COLLECTOR_REPORT_MIN_GROUP_OUTAGE_MINUTES:5}
+    unprotected-blacklist-min-requests: ${COLLECTOR_REPORT_UNPROTECTED_BLACKLIST_MIN_REQUESTS:500}
 
 
