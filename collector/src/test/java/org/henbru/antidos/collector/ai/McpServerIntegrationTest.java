@@ -28,9 +28,11 @@ import java.util.concurrent.TimeUnit;
 import org.henbru.antidos.collector.config.CollectorMode;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CollectorTokenRole;
+import org.henbru.antidos.collector.config.EndpointConfig;
 import org.henbru.antidos.collector.model.ClientEvent;
 import org.henbru.antidos.collector.model.ClientSubnetRollup;
 import org.henbru.antidos.collector.model.ClientType;
+import org.henbru.antidos.collector.model.EndpointHeartbeat;
 import org.henbru.antidos.collector.model.EndpointRollup;
 import org.henbru.antidos.collector.model.EnrichmentStatus;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
@@ -38,6 +40,7 @@ import org.henbru.antidos.collector.model.SlotSnapshot;
 import org.henbru.antidos.collector.security.CollectorSecurityService;
 import org.henbru.antidos.collector.storage.ClientEventRepository;
 import org.henbru.antidos.collector.storage.EndpointRollupRepository;
+import org.henbru.antidos.collector.storage.HeartbeatRepository;
 import org.henbru.antidos.collector.storage.ServerResourceRollupRepository;
 import org.henbru.antidos.collector.storage.SlotSnapshotRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
@@ -110,6 +113,9 @@ class McpServerIntegrationTest {
 
 	@Autowired
 	private ServerResourceRollupRepository serverResourceRollupRepository;
+
+	@Autowired
+	private HeartbeatRepository heartbeatRepository;
 
 	@Autowired
 	private CollectorKnowledgeProvider knowledgeProvider;
@@ -2650,5 +2656,113 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.result.structuredContent.detailMode").value("full"))
 				.andExpect(jsonPath("$.result.structuredContent.activeCidrRules.length()").value(1));
+	}
+
+	@Test
+	void supportsServerGroupsOverviewEnvironmentAndFilter() throws Exception {
+		List<EndpointConfig> previousEndpoints = new java.util.ArrayList<>(properties.getEndpoints());
+		try {
+			EndpointConfig ep1 = new EndpointConfig("edge-node-01", "https://edge-01.example.com/status", "t", false, true);
+			ep1.setGroup("Edge");
+			EndpointConfig ep2 = new EndpointConfig("edge-node-02", "https://edge-02.example.com/status", "t", false, true);
+			ep2.setGroup("Edge");
+			EndpointConfig ep3 = new EndpointConfig("blog-node-01", "https://blog-01.example.com/status", "t", false, true);
+			ep3.setGroup("Blog");
+			properties.setEndpoints(List.of(ep1, ep2, ep3));
+
+			Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+			Instant b = now.minus(1, ChronoUnit.HOURS);
+			heartbeatRepository.upsert(new EndpointHeartbeat(
+					"edge-node-01", "https://edge-01.example.com/status", true, now, now, null, 12L, 2,
+					0.1, 0.2, 0.5, 100L, 1000L, 10.0, 100L, 1, 200));
+			heartbeatRepository.upsert(new EndpointHeartbeat(
+					"edge-node-02", "https://edge-02.example.com/status", false, now, now.minus(1, ChronoUnit.HOURS), "timeout", 0L, 2,
+					0.0, 0.0, 0.0, 0L, 1000L, 0.0, 0L, 0, 200));
+			heartbeatRepository.upsert(new EndpointHeartbeat(
+					"blog-node-01", "https://blog-01.example.com/status", true, now, now, null, 10L, 2,
+					0.1, 0.1, 0.2, 100L, 1000L, 10.0, 100L, 2, 200));
+
+			subnetRollupRepository.batchUpsert(List.of(
+					new ClientSubnetRollup(
+							0L, b, b.plus(1, ChronoUnit.HOURS), 60,
+							"edge-node-01", "RATE-LIMITER", "198.51.100.0/24",
+							500L, 400L, 100L, 0L, 5, 1, 5, 50, 4,
+							64512L, "Example Transit", "DE", ClientType.DATACENTER,
+							b, 0L, 500L, 0L, 500L, 0L),
+					new ClientSubnetRollup(
+							0L, b, b.plus(1, ChronoUnit.HOURS), 60,
+							"blog-node-01", "RATE-LIMITER", "198.51.100.0/24",
+							200L, 200L, 0L, 0L, 3, 1, 2, 20, 2,
+							64512L, "Example Transit", "DE", ClientType.DATACENTER,
+							b, 0L, 200L, 0L, 200L, 0L)
+			));
+
+			serverResourceRollupRepository.batchUpsert(List.of(
+					new ServerResourceRollup(
+							null, b, 5, "edge-node-01",
+							60, 60, 10.0, 20.0 * 60, 30.0, 60, 10.0, 15.0 * 60, 20.0,
+							60, 0.5, 1.0 * 60, 2.0, 60, 10.0, 15.0 * 60, 25.0,
+							100_000_000L, 500_000_000L, 1_000_000_000L,
+							60, 5, 10L * 60, 200, 200, 2L, 1_000L, 300_000L,
+							60, 1L, 10L * 60, 50L, now)
+			));
+
+			// 1. get_collector_overview exposes serverGroups (with DEGRADED/HEALTHY), serverGroupsNote, and endpoint group
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":210,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.serverGroups.Edge.online").value(1))
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.serverGroups.Edge.total").value(2))
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.serverGroups.Edge.status").value("DEGRADED"))
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.serverGroups.Blog.status").value("HEALTHY"))
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.serverGroupsNote", containsString("VIEWER")))
+					.andExpect(jsonPath("$.result.structuredContent.fleetEndpoints.endpoints[?(@.serverId=='edge-node-01')].group", hasItem("Edge")));
+
+			// 2. antidos://runtime/environment exposes serverGroups and serverGroupsNote
+			MvcResult envRes = mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":211,"method":"resources/read","params":{"uri":"antidos://runtime/environment"}}
+									"""))
+					.andExpect(status().isOk())
+					.andReturn();
+			String envText = objectMapper.readTree(envRes.getResponse().getContentAsString())
+					.path("result").path("contents").get(0).path("text").asText();
+			assertTrue(envText.contains("\"serverGroups\""), "Expected serverGroups in runtime environment");
+			assertTrue(envText.contains("VIEWER snapshot mode"), "Expected VIEWER snapshot caveat in runtime environment");
+
+			// 3. summarize_traffic_timeline & query_server_resources resolve groups=['edge'] case-insensitively
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":212,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"hours":24,"groups":["edge"]}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.totals.totalRequests").value(500));
+
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":213,"method":"tools/call","params":{"name":"query_server_resources","arguments":{"hours":24,"groups":["Edge"]}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.correlation.perServerSummary[0].serverId").value("edge-node-01"))
+					.andExpect(jsonPath("$.result.structuredContent.correlation.perServerSummary[0].group").value("Edge"));
+
+			// 4. Unknown group fails clearly with configured groups hint
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":214,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"hours":24,"groups":["NonExistent"]}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.isError").value(true))
+					.andExpect(jsonPath("$.result.content[0].text", containsString("Configured groups: Edge, Blog")));
+		} finally {
+			properties.setEndpoints(previousEndpoints);
+		}
 	}
 }

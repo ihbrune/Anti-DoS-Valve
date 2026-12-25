@@ -12,16 +12,20 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
 import org.henbru.antidos.collector.annotation.NetworkAnnotationService;
 import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.config.EndpointConfig;
 import org.henbru.antidos.collector.docs.DocumentationService;
 import org.henbru.antidos.collector.docs.DocumentationService.DocumentationTocItem;
 import org.henbru.antidos.collector.model.DailyReport;
+import org.henbru.antidos.collector.model.EndpointHeartbeat;
 import org.henbru.antidos.collector.model.MonitoredValve;
 import org.henbru.antidos.collector.model.NetworkAnnotation;
 import org.henbru.antidos.collector.report.DailyReportSections;
@@ -270,6 +274,129 @@ public class CollectorKnowledgeProvider {
 		return "Browser baseline (not future versions): "
 				+ String.join(", ", parts)
 				+ "; Mac OS X 10_15_7 & .0.0.0=UA-Reduction; literal quotes '\"...\"'=script anomaly.";
+	}
+
+	/**
+	 * Returns the configured HA/reporting group name for {@code serverId}, or {@code null} when unset.
+	 */
+	public String resolveConfiguredServerGroup(String serverId) {
+		if (serverId == null || serverId.isBlank() || properties.getEndpoints() == null) {
+			return null;
+		}
+		String needle = serverId.trim();
+		for (EndpointConfig ep : properties.getEndpoints()) {
+			if (ep.getName() != null && ep.getName().trim().equalsIgnoreCase(needle)
+					&& ep.getGroup() != null && !ep.getGroup().isBlank()) {
+				return ep.getGroup().trim();
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Returns configured server groups mapped to their member server IDs, omitting endpoints without an explicit group.
+	 */
+	public Map<String, List<String>> getConfiguredServerGroups() {
+		Map<String, List<String>> groups = new LinkedHashMap<>();
+		if (properties.getEndpoints() == null) {
+			return groups;
+		}
+		Map<String, String> canonicalGroupNames = new LinkedHashMap<>();
+		for (EndpointConfig ep : properties.getEndpoints()) {
+			if (ep.getName() == null || ep.getName().isBlank() || ep.getGroup() == null || ep.getGroup().isBlank()) {
+				continue;
+			}
+			String rawGroup = ep.getGroup().trim();
+			String key = canonicalGroupNames.computeIfAbsent(rawGroup.toLowerCase(Locale.ROOT), k -> rawGroup);
+			groups.computeIfAbsent(key, k -> new ArrayList<>()).add(ep.getName().trim());
+		}
+		return groups;
+	}
+
+	/**
+	 * Resolves optional {@code servers} and {@code groups} filter lists into a deduplicated list of server IDs.
+	 */
+	public List<String> resolveServerAndGroupFilter(List<String> servers, List<String> groups) {
+		if (groups == null || groups.isEmpty()) {
+			return servers;
+		}
+		Map<String, List<String>> configured = getConfiguredServerGroups();
+		Set<String> resolved = new LinkedHashSet<>();
+		if (servers != null) {
+			for (String s : servers) {
+				if (s != null && !s.isBlank()) {
+					resolved.add(s.trim());
+				}
+			}
+		}
+		List<String> unknown = new ArrayList<>();
+		for (String g : groups) {
+			if (g == null || g.isBlank()) {
+				continue;
+			}
+			String needle = g.trim().toLowerCase(Locale.ROOT);
+			List<String> matchedMembers = null;
+			for (var entry : configured.entrySet()) {
+				if (entry.getKey().toLowerCase(Locale.ROOT).equals(needle)) {
+					matchedMembers = entry.getValue();
+					break;
+				}
+			}
+			if (matchedMembers == null || matchedMembers.isEmpty()) {
+				unknown.add(g.trim());
+			} else {
+				resolved.addAll(matchedMembers);
+			}
+		}
+		if (!unknown.isEmpty()) {
+			String hint = configured.isEmpty()
+					? "No server groups are configured in collector-config.yaml (in VIEWER snapshot mode, groups come from local collector-config.yaml, not the database)."
+					: "Configured groups: " + String.join(", ", configured.keySet()) + ".";
+			throw new IllegalArgumentException("Unknown server group(s): " + String.join(", ", unknown) + ". " + hint);
+		}
+		return resolved.isEmpty() ? null : new ArrayList<>(resolved);
+	}
+
+	/**
+	 * Builds a compact per-group health map for MCP overview/environment payloads, or {@code null} when no groups are configured.
+	 */
+	public Map<String, Object> buildServerGroupsOverview(List<EndpointHeartbeat> heartbeats) {
+		Map<String, List<String>> configured = getConfiguredServerGroups();
+		if (configured.isEmpty()) {
+			return null;
+		}
+		Map<String, EndpointHeartbeat> hbByServer = new LinkedHashMap<>();
+		if (heartbeats != null) {
+			for (EndpointHeartbeat hb : heartbeats) {
+				if (hb.serverId() != null) {
+					hbByServer.put(hb.serverId(), hb);
+				}
+			}
+		}
+		Map<String, Object> groupStats = new LinkedHashMap<>();
+		for (var entry : configured.entrySet()) {
+			List<String> members = entry.getValue();
+			int online = 0;
+			for (String id : members) {
+				EndpointHeartbeat hb = hbByServer.get(id);
+				if (hb != null && hb.online()) {
+					online++;
+				}
+			}
+			int total = members.size();
+			String status = online == total ? "HEALTHY" : (online > 0 ? "DEGRADED" : "OUTAGE");
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("servers", members);
+			item.put("online", online);
+			item.put("total", total);
+			item.put("status", status);
+			groupStats.put(entry.getKey(), item);
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("serverGroups", groupStats);
+		out.put("serverGroupsNote",
+				"Server groups are read from collector-config.yaml (not stored in the database). In VIEWER snapshot mode, groups only apply if the local collector-config.yaml matches the inspected snapshot.");
+		return out;
 	}
 
 	public DatasetHorizon resolveDatasetHorizon() {
@@ -870,6 +997,12 @@ public class CollectorKnowledgeProvider {
 		));
 		env.put("monitoredValvesCount", valvesSummary.size());
 		env.put("monitoredValves", valvesSummary);
+		Map<String, List<String>> configuredGroups = getConfiguredServerGroups();
+		if (!configuredGroups.isEmpty()) {
+			env.put("serverGroups", configuredGroups);
+			env.put("serverGroupsNote",
+					"Server groups are read from collector-config.yaml (not stored in the database). In VIEWER snapshot mode, groups only apply if the local collector-config.yaml matches the inspected snapshot.");
+		}
 		return toJson(env);
 	}
 

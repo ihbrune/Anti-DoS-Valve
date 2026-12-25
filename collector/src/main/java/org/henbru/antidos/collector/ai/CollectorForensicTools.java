@@ -209,6 +209,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp (e.g. 2026-11-22T15:00:00Z). Defaults to latest dataset timestamp on historical snapshots or current UTC time on live instances."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"detail", detailProp()
 				), List.of()),
@@ -227,6 +228,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"detail", detailProp()
 				), List.of()),
@@ -248,6 +250,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"assumeAuthenticated", boolProp("Simulate evaluation as an authenticated user session (default: false)."),
 						"assumeReturningVisitor", boolProp("Simulate evaluation with a valid returning visitor cookie (default: false)."),
@@ -268,6 +271,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
 						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
@@ -308,6 +312,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list (e.g. ['TOR_EXIT_NODE', 'DATACENTER']). Queries sampled client_events directly."),
 						"excludeInternal", boolProp("Exclude internal network traffic."),
@@ -330,6 +335,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"clientTypes", enumArrayProp(CLIENT_TYPES, "Optional client classification filter list (queries sampled client_events directly)."),
 						"suspiciousOnly", boolProp("Return only User-Agent items flagged as suspicious (default: false)."),
@@ -381,6 +387,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 end timestamp of the recent window (defaults to snapshot horizon on offline snapshots or current UTC time)."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"limit", boundedIntProp(1, 30, 10, "Maximum top surging items per category (default: 10, max: 30).")
 				), List.of()),
@@ -401,6 +408,7 @@ public class CollectorForensicTools {
 						"interval", enumProp(TIMELINE_INTERVALS, "auto", "Bucket size: 'hour', 'day' (UTC calendar days), or 'auto' (hour for windows up to 48h, day beyond)."),
 						"groupBy", enumProp(TIMELINE_GROUPINGS, "none", "Optional Top-N breakdown of the whole window: 'asn', 'subnet', 'clientType', or 'valve' ('none' returns only the timeline)."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"subnetQuery", strProp("Optional subnet prefix or ASN organization substring."),
 						"asn", boundedIntProp(0, Integer.MAX_VALUE, null, "Optional Autonomous System Number (e.g. 64512)."),
@@ -422,6 +430,7 @@ public class CollectorForensicTools {
 						"date", dateWindowProp(),
 						"referenceTime", strProp("Optional ISO-8601 window end timestamp."),
 						"servers", strArrayProp("Optional filter list of server IDs."),
+						"groups", strArrayProp("Optional HA/server group name(s) (see serverGroups in get_collector_overview); resolved to member server IDs."),
 						"valves", strArrayProp("Optional filter list of Valve monitor names."),
 						"detail", detailProp()
 				), List.of()),
@@ -567,7 +576,9 @@ public class CollectorForensicTools {
 		boolean full = "full".equals(detail);
 		DatasetHorizon horizon = knowledgeProvider.resolveDatasetHorizon();
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> explicitServers = asStringList(args.get("servers"));
+		List<String> groups = asStringList(args.get("groups"));
+		List<String> servers = knowledgeProvider.resolveServerAndGroupFilter(explicitServers, groups);
 		List<String> valves = asStringList(args.get("valves"));
 		Timestamp fromTs = Timestamp.from(win.from());
 		Timestamp toTs = Timestamp.from(win.to());
@@ -578,11 +589,12 @@ public class CollectorForensicTools {
 		long distinctBlockedClients = queryWindowDistinctClients("BLOCKED", fromTs, toTs, servers, valves);
 		long distinctMarkedClients = queryWindowDistinctClients("MARKED", fromTs, toTs, servers, valves);
 
-		List<EndpointHeartbeat> heartbeats = heartbeatRepository != null
+		List<EndpointHeartbeat> allHeartbeats = heartbeatRepository != null
 				? heartbeatRepository.findAll()
 				: List.of();
+		List<EndpointHeartbeat> heartbeats = allHeartbeats;
 		if (servers != null) {
-			heartbeats = heartbeats.stream()
+			heartbeats = allHeartbeats.stream()
 					.filter(h -> servers.contains(h.serverId()))
 					.toList();
 		}
@@ -611,6 +623,9 @@ public class CollectorForensicTools {
 		String dialect = sqlExecutor.getDialect();
 
 		Map<String, Object> appliedScope = new LinkedHashMap<>();
+		if (groups != null && !groups.isEmpty()) {
+			appliedScope.put("groups", groups);
+		}
 		if (servers != null) {
 			appliedScope.put("servers", servers);
 		}
@@ -620,6 +635,9 @@ public class CollectorForensicTools {
 		String scopeSuffix = "";
 		if (!appliedScope.isEmpty()) {
 			List<String> scopeParts = new ArrayList<>();
+			if (groups != null && !groups.isEmpty()) {
+				scopeParts.add("groups=" + groups);
+			}
 			if (servers != null) {
 				scopeParts.add("servers=" + servers);
 			}
@@ -653,7 +671,13 @@ public class CollectorForensicTools {
 		fleetMap.put("offlineEndpoints", heartbeats.size() - onlineEndpoints);
 		fleetMap.put("metricsNote",
 				"Latest poll instant: heapUsedPercent spikes pre-GC (use query_server_resources minHeapFloorPct for leaks); cumulativeGcSecondsSinceJvmStart is cumulative since JVM start.");
-		fleetMap.put("endpoints", displayedHeartbeats.stream().map(CollectorForensicTools::formatHeartbeatForMcp).toList());
+		Map<String, Object> groupsOverview = knowledgeProvider.buildServerGroupsOverview(allHeartbeats);
+		if (groupsOverview != null) {
+			fleetMap.putAll(groupsOverview);
+		}
+		fleetMap.put("endpoints", displayedHeartbeats.stream()
+				.map(h -> formatHeartbeatForMcp(h, knowledgeProvider.resolveConfiguredServerGroup(h.serverId())))
+				.toList());
 		if (!full && heartbeats.size() > 10) {
 			fleetMap.put("endpointsTruncated", true);
 		}
@@ -727,7 +751,7 @@ public class CollectorForensicTools {
 		String detail = resolveDetailMode(args);
 		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		AdvisorReport report = advisorService.generateReport(win.hours(), win.to(), servers, valves);
 
@@ -771,7 +795,7 @@ public class CollectorForensicTools {
 		String detail = resolveDetailMode(args);
 		int sampleCap = "full".equals(detail) ? MAX_DIAGNOSIS_EVENT_SAMPLES : SUMMARY_DIAGNOSIS_EVENT_SAMPLES;
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		boolean assumeAuth = asBoolean(args.get("assumeAuthenticated"), false);
 		boolean assumeReturning = asBoolean(args.get("assumeReturningVisitor"), false);
@@ -822,7 +846,7 @@ public class CollectorForensicTools {
 			throw new IllegalStateException("SubnetRollupRepository is not available.");
 		}
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		String subnetQuery = asString(args.get("subnetQuery"));
 		Long asn = asLong(args.get("asn"));
@@ -860,7 +884,7 @@ public class CollectorForensicTools {
 			throw new IllegalStateException("SubnetRollupRepository is not available.");
 		}
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		String subnetQuery = asString(args.get("subnetQuery"));
 		Long asn = asLong(args.get("asn"));
@@ -1092,7 +1116,7 @@ public class CollectorForensicTools {
 		String detail = resolveDetailMode(args);
 		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto =
 				serverResourceService.getCorrelation(win.hours(), win.from(), win.to(), servers, valves, null);
@@ -1177,7 +1201,7 @@ public class CollectorForensicTools {
 		}
 	}
 
-	private static void putCorrelationHeader(
+	private void putCorrelationHeader(
 			Map<String, Object> target,
 			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto) {
 		target.put("windowFrom", dto.windowFrom());
@@ -1210,11 +1234,46 @@ public class CollectorForensicTools {
 		target.put("hasResourceTelemetry", dto.hasResourceTelemetry());
 		target.put("hasTrafficTelemetry", dto.hasTrafficTelemetry());
 		if (dto.perServerSummary() != null && !dto.perServerSummary().isEmpty()) {
-			target.put("perServerSummary", dto.perServerSummary());
+			target.put("perServerSummary", formatPerServerSummary(dto.perServerSummary()));
 		}
 	}
 
-	private static Map<String, Object> fullCorrelationMap(
+	private Object formatPerServerSummary(List<ServerResourceNodeSummary> summary) {
+		if (knowledgeProvider.getConfiguredServerGroups().isEmpty()) {
+			return summary;
+		}
+		List<Map<String, Object>> out = new ArrayList<>(summary.size());
+		for (ServerResourceNodeSummary s : summary) {
+			Map<String, Object> m = new LinkedHashMap<>();
+			m.put("serverId", s.serverId());
+			String group = knowledgeProvider.resolveConfiguredServerGroup(s.serverId());
+			if (group != null) {
+				m.put("group", group);
+			}
+			m.put("sampleCount", s.sampleCount());
+			putIfNotNull(m, "avgProcessCpuPct", s.avgProcessCpuPct());
+			putIfNotNull(m, "maxProcessCpuPct", s.maxProcessCpuPct());
+			putIfNotNull(m, "minHeapFloorPct", s.minHeapFloorPct());
+			putIfNotNull(m, "maxHeapUsedPct", s.maxHeapUsedPct());
+			putIfNotNull(m, "maxBusyThreads", s.maxBusyThreads());
+			putIfNotNull(m, "maxThreads", s.maxThreads());
+			putIfNotNull(m, "maxBusyThreadsPct", s.maxBusyThreadsPct());
+			putIfNotNull(m, "peakGcOverheadPct", s.peakGcOverheadPct());
+			putIfNotNull(m, "maxResponseTimeMs", s.maxResponseTimeMs());
+			putIfNotNull(m, "maxSystemLoadAvg", s.maxSystemLoadAvg());
+			putIfNotNull(m, "peakBucketStart", s.peakBucketStart());
+			out.add(m);
+		}
+		return out;
+	}
+
+	private List<String> resolveServersArg(Map<String, Object> args) {
+		return knowledgeProvider.resolveServerAndGroupFilter(
+				asStringList(args.get("servers")),
+				asStringList(args.get("groups")));
+	}
+
+	private Map<String, Object> fullCorrelationMap(
 			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto,
 			List<ResourceCorrelationPoint> pts) {
 		Map<String, Object> m = new LinkedHashMap<>();
@@ -1266,7 +1325,7 @@ public class CollectorForensicTools {
 		}
 	}
 
-	private static Map<String, Object> compactResourceCorrelation(
+	private Map<String, Object> compactResourceCorrelation(
 			org.henbru.antidos.collector.model.ServerResourceCorrelationDto dto,
 			List<ResourceCorrelationPoint> pts,
 			String customNote) {
@@ -1429,7 +1488,7 @@ public class CollectorForensicTools {
 			throw new IllegalStateException("EndpointAnalyticsService is not available.");
 		}
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
 		String drilldownPath = asString(args.get("endpointDrilldown"));
@@ -1507,7 +1566,7 @@ public class CollectorForensicTools {
 		String detail = resolveDetailMode(args);
 		boolean full = "full".equals(detail);
 		ResolvedWindow win = resolveWindow(args, 24);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 		List<String> clientTypes = asEnumStringList(args.get("clientTypes"), CLIENT_TYPES, "clientTypes");
 		boolean hasClientTypeFilter = clientTypes != null && !clientTypes.isEmpty();
@@ -1659,9 +1718,12 @@ public class CollectorForensicTools {
 		return out;
 	}
 
-	private static Map<String, Object> formatHeartbeatForMcp(EndpointHeartbeat h) {
+	private static Map<String, Object> formatHeartbeatForMcp(EndpointHeartbeat h, String group) {
 		Map<String, Object> m = new LinkedHashMap<>();
 		m.put("serverId", h.serverId());
+		if (group != null) {
+			m.put("group", group);
+		}
 		m.put("url", h.url());
 		m.put("online", h.online());
 		m.put("lastPollAt", h.lastPollAt());
@@ -2015,7 +2077,7 @@ public class CollectorForensicTools {
 		int recentHours = boundedInt(args.get("recentHours"), dateRaw != null ? 24 : 1, 1, 168);
 		int baselineHours = boundedInt(args.get("baselineHours"), 24, 1, 720);
 		int limit = boundedInt(args.get("limit"), 10, 1, 30);
-		List<String> servers = asStringList(args.get("servers"));
+		List<String> servers = resolveServersArg(args);
 		List<String> valves = asStringList(args.get("valves"));
 
 		Map<String, Object> recentWinArgs = new LinkedHashMap<>();
