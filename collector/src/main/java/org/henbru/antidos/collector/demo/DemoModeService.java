@@ -102,61 +102,66 @@ public class DemoModeService {
 		int count = Math.max(1, Math.min(26, instanceCount));
 		List<EndpointConfig> demoEndpoints = new ArrayList<>();
 		if (count == 1) {
-			demoEndpoints.add(new EndpointConfig(
+			demoEndpoints.add(withGroup(new EndpointConfig(
 					"Demo-Edge-EU",
 					"http://localhost:" + port + "/mock-valve/edge-eu/antidos-status",
 					"demo-token",
 					false,
 					true,
 					List.of("Primary-Rate-Limiter", "Subnet-Guard", "IPv6-Rate-Limiter", "HONEYPOT-PROBE-VALVE", "Global-Surge-Cap")
-			));
-			demoEndpoints.add(new EndpointConfig(
+			), "edge-eu"));
+			demoEndpoints.add(withGroup(new EndpointConfig(
 					"Demo-API-Gateway",
 					"http://localhost:" + port + "/mock-valve/api-gateway/antidos-status",
 					"demo-token",
 					false,
 					true,
 					List.of("API-DoS-Shield")
-			));
+			), "api-gateway"));
 			// Scenario 4: Endpoint-specific override on Staging node (captures active tracking from count 3)
-			demoEndpoints.add(new EndpointConfig(
+			demoEndpoints.add(withGroup(new EndpointConfig(
 					"Demo-Staging-Node",
 					"http://localhost:" + port + "/mock-valve/staging-node/antidos-status",
 					"demo-token",
 					false,
 					true,
 					List.of(new org.henbru.antidos.collector.config.EndpointValveConfig("Staging-Limiter", true, 3, "500"))
-			));
+			), "staging"));
 		} else {
 			for (int i = 0; i < count; i++) {
 				char letter = (char) ('A' + i);
 				char letterLower = Character.toLowerCase(letter);
-				demoEndpoints.add(new EndpointConfig(
+				demoEndpoints.add(withGroup(new EndpointConfig(
 						"Demo-Edge-EU " + letter,
 						"http://localhost:" + port + "/mock-valve/edge-eu-" + letterLower + "/antidos-status",
 						"demo-token",
 						false,
 						true,
 						List.of("Primary-Rate-Limiter", "Subnet-Guard", "IPv6-Rate-Limiter", "HONEYPOT-PROBE-VALVE", "Global-Surge-Cap")
-				));
-				demoEndpoints.add(new EndpointConfig(
+				), "edge-eu"));
+				demoEndpoints.add(withGroup(new EndpointConfig(
 						"Demo-API-Gateway " + letter,
 						"http://localhost:" + port + "/mock-valve/api-gateway-" + letterLower + "/antidos-status",
 						"demo-token",
 						false,
 						true,
 						List.of("API-DoS-Shield")
-				));
-				demoEndpoints.add(new EndpointConfig(
+				), "api-gateway"));
+				demoEndpoints.add(withGroup(new EndpointConfig(
 						"Demo-Staging-Node " + letter,
 						"http://localhost:" + port + "/mock-valve/staging-node-" + letterLower + "/antidos-status",
 						"demo-token",
 						false,
 						true,
 						List.of(new org.henbru.antidos.collector.config.EndpointValveConfig("Staging-Limiter", true, 3, "500"))
-				));
+				), "staging"));
 			}
 		}
 		return demoEndpoints;
+	}
+
+	private static EndpointConfig withGroup(EndpointConfig config, String group) {
+		config.setGroup(group);
+		return config;
 	}
 }
