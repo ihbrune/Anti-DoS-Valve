@@ -161,6 +161,8 @@
                          mitigationMinPrefixV6="32"
                          mitigationMaxTtlSeconds="86400"
                          mitigationMaxActiveBlocks="5000"
+                         mitigationCidrEnabled="true"
+                         mitigationUaEnabled="true"
                          maxIPCacheSize="500"
                          maxBlockedIPCacheSize="1000"
                          numberOfSlots="6"

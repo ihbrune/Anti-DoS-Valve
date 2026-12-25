@@ -279,6 +279,8 @@ public class AntiDoSValve extends ValveBase {
 	private volatile int mitigationMinPrefixV6 = DEFAULT_MITIGATION_MIN_PREFIX_V6;
 	private volatile int mitigationMaxTtlSeconds = DEFAULT_MITIGATION_MAX_TTL_SECONDS;
 	private volatile int mitigationMaxActiveBlocks = DEFAULT_MITIGATION_MAX_ACTIVE_BLOCKS;
+	private volatile boolean mitigationCidrEnabled = true;
+	private volatile boolean mitigationUaEnabled = true;
 	private final AntiDoSDynamicBlockRegistry dynamicBlockRegistry = new AntiDoSDynamicBlockRegistry();
 	private final AntiDoSStatusRenderer statusRenderer = new AntiDoSStatusRenderer(this);
 
@@ -2240,6 +2242,32 @@ public class AntiDoSValve extends ValveBase {
 	}
 
 	/**
+	 * Returns whether dynamic CIDR block rules are enforced on incoming requests.
+	 * When {@code false}, CIDR rules are still accepted and stored during Collector sync,
+	 * but are not enforced in the request pipeline.
+	 */
+	public boolean isMitigationCidrEnabled() {
+		return mitigationCidrEnabled;
+	}
+
+	public void setMitigationCidrEnabled(boolean mitigationCidrEnabled) {
+		this.mitigationCidrEnabled = mitigationCidrEnabled;
+	}
+
+	/**
+	 * Returns whether dynamic User-Agent block rules are enforced on incoming requests.
+	 * When {@code false}, UA rules are still accepted and stored during Collector sync,
+	 * but are not enforced in the request pipeline.
+	 */
+	public boolean isMitigationUaEnabled() {
+		return mitigationUaEnabled;
+	}
+
+	public void setMitigationUaEnabled(boolean mitigationUaEnabled) {
+		this.mitigationUaEnabled = mitigationUaEnabled;
+	}
+
+	/**
 	 * @return <code>true</code> if {@link #getMitigationMaxActiveBlocks()} is positive
 	 */
 	public boolean isMitigationMaxActiveBlocksValid() {
@@ -2463,14 +2491,16 @@ public class AntiDoSValve extends ValveBase {
 		}
 		if ((counter == null || !counter.isLocked()) && isDynamicMitigationEnabled() && !isIPAddressInMitigationBypass(ip)) {
 			long nowMillis = getTimeInMillis();
-			AntiDoSDynamicBlockRegistry.DynamicBlockEntry dynEntry = dynamicBlockRegistry.match(ip, null, nowMillis);
-			if (dynEntry != null) {
-				AntiDoSCounter dynCounter = monitor.provideCurrentCounter(dynEntry.getCidr());
-				if (dynCounter != null && dynCounter.isLocked()) {
-					counter = dynCounter;
+			if (mitigationCidrEnabled) {
+				AntiDoSDynamicBlockRegistry.DynamicBlockEntry dynEntry = dynamicBlockRegistry.match(ip, null, nowMillis);
+				if (dynEntry != null) {
+					AntiDoSCounter dynCounter = monitor.provideCurrentCounter(dynEntry.getCidr());
+					if (dynCounter != null && dynCounter.isLocked()) {
+						counter = dynCounter;
+					}
 				}
 			}
-			if ((counter == null || !counter.isLocked()) && dynamicBlockRegistry.hasActiveUaBlocks()) {
+			if ((counter == null || !counter.isLocked()) && mitigationUaEnabled && dynamicBlockRegistry.hasActiveUaBlocks()) {
 				int uaHash32 = AntiDoSVisitorTokenService.computeUserAgentHash32(userAgent);
 				AntiDoSDynamicBlockRegistry.DynamicUaBlockEntry uaEntry = dynamicBlockRegistry.matchUserAgent(uaHash32, nowMillis);
 				if (uaEntry != null) {
@@ -3060,7 +3090,9 @@ public class AntiDoSValve extends ValveBase {
 				+ "  \"dynamicUaBlocksBypassedRequests\": " + uaTotalBypassed + ",\n"
 				+ "  \"ttlCappedCount\": " + ttlCappedCount + ",\n"
 				+ "  \"mitigationMaxTtlSeconds\": " + mitigationMaxTtlSeconds + ",\n"
-				+ "  \"mitigationMaxActiveBlocks\": " + mitigationMaxActiveBlocks + "\n"
+				+ "  \"mitigationMaxActiveBlocks\": " + mitigationMaxActiveBlocks + ",\n"
+				+ "  \"mitigationCidrEnabled\": " + mitigationCidrEnabled + ",\n"
+				+ "  \"mitigationUaEnabled\": " + mitigationUaEnabled + "\n"
 				+ "}";
 		response.getWriter().write(json);
 	}
@@ -3693,7 +3725,7 @@ public class AntiDoSValve extends ValveBase {
 
 	public int provideRetryAfterSeconds(String ip, String userAgent, long currentTimeMillis) {
 		if (isDynamicMitigationEnabled() && !isIPAddressInMitigationBypass(ip)) {
-			if (ip != null) {
+			if (mitigationCidrEnabled && ip != null) {
 				AntiDoSDynamicBlockRegistry.DynamicBlockEntry dynEntry = dynamicBlockRegistry.match(ip, null, currentTimeMillis);
 				if (dynEntry != null) {
 					long remainingMillis = dynEntry.getExpiresAtMillis() - currentTimeMillis;
@@ -3701,7 +3733,7 @@ public class AntiDoSValve extends ValveBase {
 					return Math.max(1, Math.min(3600, remainingSec));
 				}
 			}
-			if (dynamicBlockRegistry.hasActiveUaBlocks()) {
+			if (mitigationUaEnabled && dynamicBlockRegistry.hasActiveUaBlocks()) {
 				int uaHash32 = AntiDoSVisitorTokenService.computeUserAgentHash32(userAgent);
 				AntiDoSDynamicBlockRegistry.DynamicUaBlockEntry uaEntry = dynamicBlockRegistry.matchUserAgent(uaHash32, currentTimeMillis);
 				if (uaEntry != null) {
@@ -3796,22 +3828,24 @@ public class AntiDoSValve extends ValveBase {
 
 		if (isDynamicMitigationEnabled()) {
 			long nowMillis = getTimeInMillis();
-			AntiDoSDynamicBlockRegistry.DynamicBlockEntry matchedRule = dynamicBlockRegistry.match(ip, null, nowMillis);
-			if (matchedRule != null) {
-				if (isIPAddressInMitigationBypass(ip)) {
-					if (log.isDebugEnabled()) {
-						log.debug(name4logging + " Dynamic CIDR block bypassed (mitigationBypass) for " + ip);
+			if (mitigationCidrEnabled) {
+				AntiDoSDynamicBlockRegistry.DynamicBlockEntry matchedRule = dynamicBlockRegistry.match(ip, null, nowMillis);
+				if (matchedRule != null) {
+					if (isIPAddressInMitigationBypass(ip)) {
+						if (log.isDebugEnabled()) {
+							log.debug(name4logging + " Dynamic CIDR block bypassed (mitigationBypass) for " + ip);
+						}
+					} else {
+						dynamicBlockRegistry.recordBlockedHit(matchedRule, nowMillis);
+						registerDynamicBlockInMonitor(matchedRule, ip, null, returningVisitor, authenticated, uaMismatch, userAgent);
+						if (log.isDebugEnabled()) {
+							log.debug(name4logging + " Dynamically blocked by CIDR rule " + matchedRule.getCidr() + ": " + ip);
+						}
+						return false;
 					}
-				} else {
-					dynamicBlockRegistry.recordBlockedHit(matchedRule, nowMillis);
-					registerDynamicBlockInMonitor(matchedRule, ip, null, returningVisitor, authenticated, uaMismatch, userAgent);
-					if (log.isDebugEnabled()) {
-						log.debug(name4logging + " Dynamically blocked by CIDR rule " + matchedRule.getCidr() + ": " + ip);
-					}
-					return false;
 				}
 			}
-			if (dynamicBlockRegistry.hasActiveUaBlocks()) {
+			if (mitigationUaEnabled && dynamicBlockRegistry.hasActiveUaBlocks()) {
 				int uaHash32 = AntiDoSVisitorTokenService.computeUserAgentHash32(userAgent);
 				AntiDoSDynamicBlockRegistry.DynamicUaBlockEntry matchedUa = dynamicBlockRegistry.matchUserAgent(uaHash32, nowMillis);
 				if (matchedUa != null) {
@@ -4006,7 +4040,7 @@ public class AntiDoSValve extends ValveBase {
 		if (ip == null || ip.isEmpty()) {
 			throw new IllegalArgumentException("IP address must not be null or empty");
 		}
-		if (isDynamicMitigationEnabled() && !isIPAddressInMitigationBypass(ip)
+		if (isDynamicMitigationEnabled() && mitigationCidrEnabled && !isIPAddressInMitigationBypass(ip)
 				&& dynamicBlockRegistry.match(ip, null, getTimeInMillis()) != null) {
 			return true;
 		}

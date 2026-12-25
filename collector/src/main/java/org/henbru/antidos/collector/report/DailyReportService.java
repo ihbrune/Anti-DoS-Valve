@@ -1623,7 +1623,7 @@ public class DailyReportService {
 			}
 			Set<String> protectedServers = new java.util.HashSet<>();
 			for (MonitoredValve v : valveRepository.findAllActive()) {
-				if (v.dynamicMitigationEnabled()) {
+				if (v.dynamicMitigationEnabled() && v.mitigationCidrEnabled()) {
 					protectedServers.add(v.serverId());
 				}
 			}

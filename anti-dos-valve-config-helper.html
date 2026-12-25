@@ -2233,8 +2233,7 @@
               </div>
 
               <!-- 43. mitigationMaxActiveBlocks -->
-              <div class="field-group status-field-group"
-                style="border-bottom:none; margin-bottom:0; padding-bottom:0;">
+              <div class="field-group status-field-group">
                 <div class="field-header">
                   <label for="mitigationMaxActiveBlocks" class="field-label">mitigationMaxActiveBlocks</label>
                   <span class="badge badge-optional">Optional</span>
@@ -2244,6 +2243,37 @@
                 </div>
                 <input type="number" id="mitigationMaxActiveBlocks" name="mitigationMaxActiveBlocks" min="1" step="1"
                   placeholder="5000">
+              </div>
+
+              <!-- 44. mitigationCidrEnabled -->
+              <div class="field-group status-field-group">
+                <div class="field-header">
+                  <label for="mitigationCidrEnabled" class="field-label">mitigationCidrEnabled</label>
+                  <span class="badge badge-optional">Optional</span>
+                </div>
+                <div class="field-desc">Enforce synchronized dynamic CIDR block rules on incoming requests (default:
+                  <code>true</code>). When <code>false</code>, rules are still accepted during Collector sync but not enforced.
+                </div>
+                <select id="mitigationCidrEnabled" name="mitigationCidrEnabled">
+                  <option value="true" selected>true (default)</option>
+                  <option value="false">false (accept sync only, do not enforce CIDR)</option>
+                </select>
+              </div>
+
+              <!-- 45. mitigationUaEnabled -->
+              <div class="field-group status-field-group"
+                style="border-bottom:none; margin-bottom:0; padding-bottom:0;">
+                <div class="field-header">
+                  <label for="mitigationUaEnabled" class="field-label">mitigationUaEnabled</label>
+                  <span class="badge badge-optional">Optional</span>
+                </div>
+                <div class="field-desc">Enforce synchronized dynamic User-Agent block rules on incoming requests (default:
+                  <code>true</code>). Useful to set <code>false</code> on IdP/login servers so users can still sign in to obtain a bypass cookie.
+                </div>
+                <select id="mitigationUaEnabled" name="mitigationUaEnabled">
+                  <option value="true" selected>true (default)</option>
+                  <option value="false">false (accept sync only, do not enforce UA)</option>
+                </select>
               </div>
             </div>
           </form>
@@ -2914,7 +2944,9 @@
       { key: 'mitigationMinPrefixV4', isRequired: false, defaultVal: 16 },
       { key: 'mitigationMinPrefixV6', isRequired: false, defaultVal: 32 },
       { key: 'mitigationMaxTtlSeconds', isRequired: false, defaultVal: 86400 },
-      { key: 'mitigationMaxActiveBlocks', isRequired: false, defaultVal: 5000 }
+      { key: 'mitigationMaxActiveBlocks', isRequired: false, defaultVal: 5000 },
+      { key: 'mitigationCidrEnabled', isRequired: false, defaultVal: 'true' },
+      { key: 'mitigationUaEnabled', isRequired: false, defaultVal: 'true' }
     ];
 
     const form = document.getElementById('valveForm');
@@ -3081,6 +3113,7 @@
             if (param.key === 'mitigationMinPrefixV6' && (val === '32' || val === 32 || parseInt(val, 10) === 32)) return;
             if (param.key === 'mitigationMaxTtlSeconds' && (val === '86400' || val === 86400 || parseInt(val, 10) === 86400)) return;
             if (param.key === 'mitigationMaxActiveBlocks' && (val === '5000' || val === 5000 || parseInt(val, 10) === 5000)) return;
+            if ((param.key === 'mitigationCidrEnabled' || param.key === 'mitigationUaEnabled') && String(val) === 'true') return;
           }
         }
 

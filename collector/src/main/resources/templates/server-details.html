@@ -622,6 +622,15 @@
                                     <code th:text="'Max TTL: ' + (${rv.mitigationMaxTtlSeconds >= 3600 ? (rv.mitigationMaxTtlSeconds / 3600) + 'h' : (rv.mitigationMaxTtlSeconds / 60) + 'm'}) + ' (' + ${#numbers.formatInteger(rv.mitigationMaxTtlSeconds, 1, 'COMMA')} + 's)'">Max TTL: 24h (86,400s)</code>
                                     &bull;
                                     <code th:text="'Max Active Blocks: ' + ${#numbers.formatInteger(rv.mitigationMaxActiveBlocks, 1, 'COMMA')}">Max Active Blocks: 5,000</code>
+                                    &bull;
+                                    <span class="badge"
+                                        th:classappend="${rv.mitigationCidrEnabled ? 'badge-success' : 'badge-secondary'}"
+                                        style="font-size: 10px;"
+                                        th:text="${rv.mitigationCidrEnabled ? 'CIDR ENFORCED' : 'CIDR OFF (SYNC ONLY)'}">CIDR ENFORCED</span>
+                                    <span class="badge"
+                                        th:classappend="${rv.mitigationUaEnabled ? 'badge-success' : 'badge-info'}"
+                                        style="font-size: 10px;"
+                                        th:text="${rv.mitigationUaEnabled ? 'UA ENFORCED' : 'UA OFF (SYNC ONLY)'}">UA ENFORCED</span>
                                 </span>
                             </div>
                             <div th:if="${rv.alwaysForbiddenIPs != null and !rv.alwaysForbiddenIPs.isBlank()}"

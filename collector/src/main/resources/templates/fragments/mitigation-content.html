@@ -207,6 +207,12 @@
                                 <span th:if="${!mv.mitigationBypassPrivateIPs}" class="badge badge-warning"
                                     style="font-size: 9px; padding: 1px 4px;"
                                     title="mitigationBypassPrivateIPs is false: dynamic rules also apply to RFC 1918 / ULA private IPs">PRIV ENFORCED</span>
+                                <span th:if="${!mv.mitigationCidrEnabled}" class="badge badge-secondary"
+                                    style="font-size: 9px; padding: 1px 4px;"
+                                    title="mitigationCidrEnabled is false: CIDR rules are synced and stored, but not enforced by this Valve">CIDR OFF</span>
+                                <span th:if="${!mv.mitigationUaEnabled}" class="badge badge-info"
+                                    style="font-size: 9px; padding: 1px 4px;"
+                                    title="mitigationUaEnabled is false: User-Agent rules are synced and stored, but not enforced by this Valve (e.g. IdP/login server)">UA OFF</span>
                             </div>
                         </div>
                         <div>

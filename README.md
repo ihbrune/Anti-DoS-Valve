@@ -612,6 +612,8 @@ Available since version 1.9.0: Enables dynamic, TTL-based CIDR subnet blocking o
 * **`mitigationMinPrefixV6`** (default: `32`): Broadest allowed IPv6 prefix length accepted for remotely pushed dynamic blocks (1 to 128). Overly broad blocks (e.g. `/24`) are rejected with `HTTP 400 Bad Request`.
 * **`mitigationMaxTtlSeconds`** (default: `86400` = 24 hours): Upper limit in seconds for dynamic block expiration. Expiration timestamps exceeding `now + mitigationMaxTtlSeconds` are automatically capped to this duration.
 * **`mitigationMaxActiveBlocks`** (default: `5000`): Maximum number of simultaneously active dynamic blocks on this Valve. Commands that would exceed this capacity are atomically rejected with `HTTP 409 Conflict`, leaving the existing rule set untouched.
+* **`mitigationCidrEnabled`** (default: `true`): Controls whether synchronized dynamic CIDR block rules are enforced on incoming requests. When `false`, CIDR rules are still accepted and stored during Collector sync, but not enforced in the request pipeline.
+* **`mitigationUaEnabled`** (default: `true`): Controls whether synchronized dynamic User-Agent block rules are enforced on incoming requests. When `false`, UA rules are still accepted and stored during Collector sync, but not enforced—ideal for IdP/login servers so legitimate users can authenticate to obtain a bypass cookie without risking a chicken-and-egg lockout.
 
 ### Precedence & Deterrence Telemetry
 

@@ -88,6 +88,8 @@ public class MonitoredValveRepository {
 			getLongSafe(rs, "dynamic_ua_rules_revision", 0L),
 			getBooleanSafe(rs, "mitigation_bypass_private_ips", true),
 			getStringSafe(rs, "mitigation_bypass_ips"),
+			getBooleanSafe(rs, "mitigation_cidr_enabled", true),
+			getBooleanSafe(rs, "mitigation_ua_enabled", true),
 			toInstant(rs.getTimestamp("last_updated_at")),
 			rs.getInt("config_hash"),
 			rs.getBoolean("is_active")
@@ -158,9 +160,10 @@ public class MonitoredValveRepository {
 				    dynamic_ua_blocks_active_count, dynamic_ua_blocks_blocked_requests,
 				    dynamic_ua_blocks_bypassed_requests, dynamic_ua_rules_revision,
 				    mitigation_bypass_private_ips, mitigation_bypass_ips,
+				    mitigation_cidr_enabled, mitigation_ua_enabled,
 				    last_updated_at, config_hash, is_active
 				)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 				ON CONFLICT (server_id, valve_name) DO UPDATE SET
 				    description = EXCLUDED.description,
 				    pipeline_order = EXCLUDED.pipeline_order,
@@ -211,6 +214,8 @@ public class MonitoredValveRepository {
 				    dynamic_ua_rules_revision = EXCLUDED.dynamic_ua_rules_revision,
 				    mitigation_bypass_private_ips = EXCLUDED.mitigation_bypass_private_ips,
 				    mitigation_bypass_ips = EXCLUDED.mitigation_bypass_ips,
+				    mitigation_cidr_enabled = EXCLUDED.mitigation_cidr_enabled,
+				    mitigation_ua_enabled = EXCLUDED.mitigation_ua_enabled,
 				    last_updated_at = EXCLUDED.last_updated_at,
 				    config_hash = EXCLUDED.config_hash,
 				    is_active = EXCLUDED.is_active
@@ -268,6 +273,8 @@ public class MonitoredValveRepository {
 				v.dynamicUaRulesRevision(),
 				v.mitigationBypassPrivateIPs(),
 				v.mitigationBypassIPs(),
+				v.mitigationCidrEnabled(),
+				v.mitigationUaEnabled(),
 				v.lastUpdatedAt() != null ? Timestamp.from(v.lastUpdatedAt()) : Timestamp.from(Instant.now()),
 				v.configHash(),
 				v.isActive()

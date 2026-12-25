@@ -824,6 +824,8 @@ public class CollectorPollerService {
 				v.dynamicUaRulesRevisionOrDefault(),
 				v.mitigationBypassPrivateIPsOrDefault(),
 				v.mitigationBypassIPs(),
+				v.mitigationCidrEnabledOrDefault(),
+				v.mitigationUaEnabledOrDefault(),
 				now,
 				configHash,
 				true

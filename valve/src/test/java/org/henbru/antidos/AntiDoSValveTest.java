@@ -4206,5 +4206,88 @@ class AntiDoSValveTest {
 			valve.stop();
 		}
 	}
+
+	@Test
+	void testMitigationCidrAndUaEnforcementToggles() throws Exception {
+		AntiDoSValve valve = new AntiDoSValve();
+		setValidAntiDoSMonitorconfiguration(valve, "MITIGATION_TOGGLE_TEST");
+		valve.setStatusUri("/antidos-status");
+		valve.setMitigationUri("/antidos-mitigate");
+		valve.setMitigationPassword("guardrailMitigationToken123");
+		valve.setMitigationAllowedIPs("10\\.0\\.0\\.5");
+		valve.setNext(new org.apache.catalina.valves.ValveBase() {
+			@Override
+			public void invoke(Request request, Response response) {
+				// pass-through
+			}
+		});
+		valve.start();
+
+		try {
+			// Defaults: both enabled
+			assertTrue(valve.isMitigationCidrEnabled());
+			assertTrue(valve.isMitigationUaEnabled());
+
+			String blockedCidr = "198.51.100.0/24";
+			String blockedUa = "BlockedBot/1.0";
+			int uaHash32 = AntiDoSVisitorTokenService.computeUserAgentHash32(blockedUa);
+
+			// Sync accepts BOTH CIDR and UA rules even when UA enforcement is disabled
+			valve.setMitigationCidrEnabled(true);
+			valve.setMitigationUaEnabled(false);
+
+			TestResponse cidrSync = sendMitigationCommand(valve,
+					"action", "upsert",
+					"blocks", blockedCidr + "|600|test-cidr");
+			assertEquals(200, cidrSync.getStatus());
+			assertTrue(cidrSync.getOutput().contains("\"mitigationCidrEnabled\": true"));
+			assertTrue(cidrSync.getOutput().contains("\"mitigationUaEnabled\": false"));
+
+			TestResponse uaSync = sendMitigationCommand(valve,
+					"action", "upsertua",
+					"uaHash32", String.valueOf(uaHash32),
+					"ttlSeconds", "600",
+					"reason", "test-ua");
+			assertEquals(200, uaSync.getStatus());
+
+			// CIDR-only mode: CIDR is blocked (429), UA passes (-1)
+			TestRequest cidrReq = new TestRequest("/portal/catalog", "198.51.100.42");
+			TestResponse cidrResp = new TestResponse();
+			valve.invoke(cidrReq, cidrResp);
+			assertEquals(429, cidrResp.getErrorCode());
+
+			TestRequest uaReq = new TestRequest("/portal/catalog", "203.0.113.10");
+			uaReq.setHeader("User-Agent", blockedUa);
+			TestResponse uaResp = new TestResponse();
+			valve.invoke(uaReq, uaResp);
+			assertEquals(-1, uaResp.getErrorCode());
+
+			// UA-only mode: CIDR passes, UA is blocked (429)
+			valve.setMitigationCidrEnabled(false);
+			valve.setMitigationUaEnabled(true);
+
+			TestRequest cidrPassReq = new TestRequest("/portal/catalog", "198.51.100.43");
+			TestResponse cidrPassResp = new TestResponse();
+			valve.invoke(cidrPassReq, cidrPassResp);
+			assertEquals(-1, cidrPassResp.getErrorCode());
+
+			TestRequest uaBlockReq = new TestRequest("/portal/catalog", "203.0.113.11");
+			uaBlockReq.setHeader("User-Agent", blockedUa);
+			TestResponse uaBlockResp = new TestResponse();
+			valve.invoke(uaBlockReq, uaBlockResp);
+			assertEquals(429, uaBlockResp.getErrorCode());
+
+			// Status JSON & HTML expose both toggles
+			AntiDoSStatusRenderer renderer = new AntiDoSStatusRenderer(valve);
+			String json = renderer.buildStatusJson("MITIGATION_TOGGLE_TEST");
+			assertTrue(json.contains("\"mitigationCidrEnabled\": false"));
+			assertTrue(json.contains("\"mitigationUaEnabled\": true"));
+			String html = renderer.buildStatusHtml("MITIGATION_TOGGLE_TEST");
+			assertTrue(html.contains("CIDR=OFF"));
+			assertTrue(html.contains("UA=ON"));
+		} finally {
+			valve.stop();
+		}
+	}
 }
 

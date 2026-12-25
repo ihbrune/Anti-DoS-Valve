@@ -2268,6 +2268,8 @@ public class AntiDoSStatusRenderer {
 		if (v.getMitigationBypassIPs() != null) {
 			sb.append(" &bull; Bypass IPs: <code>").append(escapeHtml(v.getMitigationBypassIPs())).append("</code>");
 		}
+		sb.append(" &bull; Enforcement: <code>CIDR=").append(v.isMitigationCidrEnabled() ? "ON" : "OFF")
+				.append("</code>, <code>UA=").append(v.isMitigationUaEnabled() ? "ON" : "OFF").append("</code>");
 		sb.append(" &bull; Guardrails: min <code>/").append(v.getMitigationMinPrefixV4()).append("</code> (IPv4) / <code>/")
 				.append(v.getMitigationMinPrefixV6()).append("</code> (IPv6), max TTL <code>")
 				.append(formatDuration(v.getMitigationMaxTtlSeconds())).append("</code>");
@@ -2295,6 +2297,8 @@ public class AntiDoSStatusRenderer {
 				.append(indent).append("\"mitigationMinPrefixV6\": ").append(v.getMitigationMinPrefixV6()).append(",\n")
 				.append(indent).append("\"mitigationMaxTtlSeconds\": ").append(v.getMitigationMaxTtlSeconds()).append(",\n")
 				.append(indent).append("\"mitigationMaxActiveBlocks\": ").append(v.getMitigationMaxActiveBlocks()).append(",\n")
+				.append(indent).append("\"mitigationCidrEnabled\": ").append(v.isMitigationCidrEnabled()).append(",\n")
+				.append(indent).append("\"mitigationUaEnabled\": ").append(v.isMitigationUaEnabled()).append(",\n")
 				.append(indent).append("\"dynamicBlocksActiveCount\": ").append(dynEnabled ? v.getDynamicBlockRegistry().getActiveCount(nowMs) : 0).append(",\n")
 				.append(indent).append("\"dynamicBlocksBlockedRequests\": ").append(dynEnabled ? v.getDynamicBlockRegistry().getTotalBlockedRequests() : 0).append(",\n")
 				.append(indent).append("\"dynamicRulesRevision\": ").append(dynEnabled ? v.getDynamicBlockRegistry().getRevision(nowMs) : 0).append(",\n")
