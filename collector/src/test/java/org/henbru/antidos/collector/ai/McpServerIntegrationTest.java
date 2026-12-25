@@ -2765,4 +2765,119 @@ class McpServerIntegrationTest {
 			properties.setEndpoints(previousEndpoints);
 		}
 	}
+
+	@Test
+	void forensicReferenceExposesCrawlerFeedsCidrsAndBotIpRangesSchema() throws Exception {
+		jdbcTemplate.update("DELETE FROM bot_ip_ranges WHERE feed_key IN ('example-search', 'example-ai')");
+		jdbcTemplate.update("DELETE FROM crawler_feeds WHERE feed_key IN ('example-search', 'example-ai')");
+		try {
+			Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+			jdbcTemplate.update(
+					"INSERT INTO crawler_feeds (feed_key, name, category, url, last_synced_at, status, prefix_count, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					"example-search", "Example Search Crawler", "SEARCH_ENGINE", "https://example.com/searchbot.json",
+					Timestamp.from(now), "OK", 2, null);
+			jdbcTemplate.update(
+					"INSERT INTO crawler_feeds (feed_key, name, category, url, last_synced_at, status, prefix_count, last_error) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					"example-ai", "Example AI Bot", "AI_CRAWLER", "https://example.com/aibot.json",
+					Timestamp.from(now), "OK", 1, null);
+			jdbcTemplate.update(
+					"INSERT INTO bot_ip_ranges (feed_key, cidr, ip_version, ip_v4_start, ip_v4_end) VALUES (?, ?, 4, ?, ?)",
+					"example-search", "198.51.100.0/24", 3325256704L, 3325256959L);
+			jdbcTemplate.update(
+					"INSERT INTO bot_ip_ranges (feed_key, cidr, ip_version, ip_v4_start, ip_v4_end) VALUES (?, ?, 4, ?, ?)",
+					"example-search", "203.0.113.0/24", 3405803776L, 3405804031L);
+			jdbcTemplate.update(
+					"INSERT INTO bot_ip_ranges (feed_key, cidr, ip_version, ip_v4_start, ip_v4_end) VALUES (?, ?, 4, ?, ?)",
+					"example-ai", "192.0.2.0/24", 3221225984L, 3221226239L);
+
+			// 1. bot_ip_ranges schema reference
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":220,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"schema","table":"bot_ip_ranges"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.table").value("bot_ip_ranges"))
+					.andExpect(jsonPath("$.result.structuredContent.columns", containsString("feed_key")))
+					.andExpect(jsonPath("$.result.structuredContent.crawlerNote", containsString("crawlers")));
+
+			// 2. topic='crawlers' overview with category filter and sharedAsnNote
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":221,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"crawlers","category":"SEARCH_ENGINE"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.feedCount").value(1))
+					.andExpect(jsonPath("$.result.structuredContent.feeds[0].feedKey").value("example-search"))
+					.andExpect(jsonPath("$.result.structuredContent.feeds[0].sampleCidrs", hasItem("198.51.100.0/24")))
+					.andExpect(jsonPath("$.result.structuredContent.sharedAsnNote", containsString("Do not attribute an entire ASN")));
+
+			// 3. topic='crawlers' with feedKey returns full cidrs list
+			mockMvc.perform(post("/mcp")
+							.contentType(MediaType.APPLICATION_JSON)
+							.content("""
+									{"jsonrpc":"2.0","id":222,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"crawlers","feedKey":"example-search"}}}
+									"""))
+					.andExpect(status().isOk())
+					.andExpect(jsonPath("$.result.structuredContent.feedCount").value(1))
+					.andExpect(jsonPath("$.result.structuredContent.feeds[0].cidrs", hasItem("198.51.100.0/24")))
+					.andExpect(jsonPath("$.result.structuredContent.feeds[0].cidrs", hasItem("203.0.113.0/24")))
+					.andExpect(jsonPath("$.result.structuredContent.feeds[0].returnedCidrs").value(2));
+		} finally {
+			jdbcTemplate.update("DELETE FROM bot_ip_ranges WHERE feed_key IN ('example-search', 'example-ai')");
+			jdbcTemplate.update("DELETE FROM crawler_feeds WHERE feed_key IN ('example-search', 'example-ai')");
+		}
+	}
+
+	@Test
+	void mixedAsnUsesVolumeDominantAndMixedLabelInTimelineAndCompare() throws Exception {
+		Instant now = Instant.now().truncatedTo(ChronoUnit.HOURS);
+		Instant currentBucket = now.minus(30, ChronoUnit.MINUTES).truncatedTo(ChronoUnit.HOURS);
+		Instant baselineBucket = now.minus(6, ChronoUnit.HOURS).truncatedTo(ChronoUnit.HOURS);
+
+		subnetRollupRepository.batchUpsert(List.of(
+				// Dominant datacenter traffic in AS64512 (8000 reqs)
+				new ClientSubnetRollup(
+						0L, currentBucket, currentBucket.plus(1, ChronoUnit.HOURS), 60,
+						"edge-node-01", "PRIMARY-LIMITER", "198.51.100.0/24",
+						8000L, 6000L, 2000L, 0L, 10, 2, 100, 1000, 5,
+						64512L, "Example Cloud Corp", "DE", ClientType.DATACENTER,
+						currentBucket, 0L, 8000L, 0L, 8000L, 0L),
+				// Lower-volume verified crawler sharing AS64512 (500 reqs, alphabetically later 'Z' > 'E')
+				new ClientSubnetRollup(
+						0L, currentBucket, currentBucket.plus(1, ChronoUnit.HOURS), 60,
+						"edge-node-01", "PRIMARY-LIMITER", "203.0.113.0/24",
+						500L, 480L, 20L, 0L, 2, 1, 50, 250, 3,
+						64512L, "Zeta Crawler Bot", "US", ClientType.SEARCH_ENGINE,
+						currentBucket, 0L, 500L, 0L, 500L, 0L),
+				// Baseline bucket for compare_traffic_windows
+				new ClientSubnetRollup(
+						0L, baselineBucket, baselineBucket.plus(1, ChronoUnit.HOURS), 60,
+						"edge-node-01", "PRIMARY-LIMITER", "198.51.100.0/24",
+						100L, 100L, 0L, 0L, 1, 1, 100, 100, 1,
+						64512L, "Example Cloud Corp", "DE", ClientType.DATACENTER,
+						baselineBucket, 0L, 100L, 0L, 100L, 0L)
+		));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":223,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"hours":24,"groupBy":"asn"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].key").value("AS64512"))
+				.andExpect(jsonPath("$.result.structuredContent.topGroups[0].asOrg")
+						.value("Example Cloud Corp (mixed: Zeta Crawler Bot)"));
+
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":224,"method":"tools/call","params":{"name":"compare_traffic_windows","arguments":{"recentHours":2,"baselineHours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.topSurgingAsns[0].asn").value(64512))
+				.andExpect(jsonPath("$.result.structuredContent.topSurgingAsns[0].asOrg")
+						.value("Example Cloud Corp (mixed: Zeta Crawler Bot)"));
+	}
 }

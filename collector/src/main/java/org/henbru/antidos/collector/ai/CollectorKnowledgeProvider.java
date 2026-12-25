@@ -24,6 +24,7 @@ import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.EndpointConfig;
 import org.henbru.antidos.collector.docs.DocumentationService;
 import org.henbru.antidos.collector.docs.DocumentationService.DocumentationTocItem;
+import org.henbru.antidos.collector.model.CrawlerFeed;
 import org.henbru.antidos.collector.model.DailyReport;
 import org.henbru.antidos.collector.model.EndpointHeartbeat;
 import org.henbru.antidos.collector.model.MonitoredValve;
@@ -31,6 +32,7 @@ import org.henbru.antidos.collector.model.NetworkAnnotation;
 import org.henbru.antidos.collector.report.DailyReportSections;
 import org.henbru.antidos.collector.report.DailyReportService;
 import org.henbru.antidos.collector.storage.ClientEventRepository;
+import org.henbru.antidos.collector.storage.CrawlerFeedRepository;
 import org.henbru.antidos.collector.storage.MonitoredValveRepository;
 import org.henbru.antidos.collector.storage.SubnetRollupRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -113,6 +115,8 @@ public class CollectorKnowledgeProvider {
 		m.put("mitigation_rules", "`id`, `cidr`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`, `deterrence_state`");
 		m.put("mitigation_ua_rules", "`id`, `ua_hash_32`, `raw_user_agent`, `status`, `source`, `reason`, `expires_at`, `total_blocked_hits`");
 		m.put("mitigation_audit_log", "`id`, `created_at`, `action`, `target_type`, `cidr`, `actor`, `details`");
+		m.put("crawler_feeds", "`feed_key`, `name`, `category` (`SEARCH_ENGINE`|`AI_CRAWLER`|`PRIVACY_RELAY`|`TOR_EXIT_NODE`), `url`, `last_synced_at`, `status`, `prefix_count`, `last_error`");
+		m.put("bot_ip_ranges", "`id`, `feed_key` (FK -> `crawler_feeds.feed_key`), `cidr`, `ip_version` (`4`|`6`), `ip_v4_start`, `ip_v4_end`, `ip_v6_start`, `ip_v6_end`, `created_at`");
 		return Map.copyOf(m);
 	}
 
@@ -223,6 +227,7 @@ public class CollectorKnowledgeProvider {
 
 	private DailyReportService dailyReportService;
 	private org.henbru.antidos.collector.enrichment.BrowserVersionSyncService browserVersionSyncService;
+	private CrawlerFeedRepository crawlerFeedRepository;
 
 	@Autowired(required = false)
 	public void setDailyReportService(DailyReportService dailyReportService) {
@@ -233,6 +238,11 @@ public class CollectorKnowledgeProvider {
 	public void setBrowserVersionSyncService(
 			org.henbru.antidos.collector.enrichment.BrowserVersionSyncService browserVersionSyncService) {
 		this.browserVersionSyncService = browserVersionSyncService;
+	}
+
+	@Autowired(required = false)
+	public void setCrawlerFeedRepository(CrawlerFeedRepository crawlerFeedRepository) {
+		this.crawlerFeedRepository = crawlerFeedRepository;
 	}
 
 	public Map<String, Object> buildCompactBrowserReference() {
@@ -1065,7 +1075,123 @@ public class CollectorKnowledgeProvider {
 			info.put("storageNote",
 					"Persisted rows always use 5-minute buckets (bucket_minutes = 5). Do not filter for bucket_minutes = 60 or 120 in SQL; group or sum 5-minute rows instead, or call query_server_resources.");
 		}
+		if ("bot_ip_ranges".equals(matched) || "crawler_feeds".equals(matched)) {
+			info.put("crawlerNote",
+					"Verified search engine and AI crawler CIDRs live here. You can also inspect them directly via get_forensic_reference(topic='crawlers').");
+		}
 		return info;
+	}
+
+	/**
+	 * Summarizes synced verified crawler/bot IP feeds and optionally returns CIDR ranges
+	 * for a specific feed from {@code crawler_feeds} and {@code bot_ip_ranges}.
+	 */
+	public Map<String, Object> describeCrawlerDirectory(String categoryFilter, String feedKeyFilter) {
+		String normCategory = categoryFilter != null && !categoryFilter.isBlank()
+				? categoryFilter.trim().toUpperCase(Locale.ROOT)
+				: null;
+		String normFeedKey = feedKeyFilter != null && !feedKeyFilter.isBlank()
+				? feedKeyFilter.trim().toLowerCase(Locale.ROOT)
+				: null;
+
+		List<CrawlerFeed> allFeeds = loadCrawlerFeeds();
+		List<CrawlerFeed> filtered = allFeeds.stream()
+				.filter(f -> normCategory == null || normCategory.equalsIgnoreCase(f.category()))
+				.filter(f -> normFeedKey == null || normFeedKey.equalsIgnoreCase(f.feedKey()))
+				.toList();
+
+		if (normFeedKey != null && filtered.isEmpty()) {
+			List<String> availableKeys = allFeeds.stream().map(CrawlerFeed::feedKey).toList();
+			throw new IllegalArgumentException(
+					"Unknown crawler feedKey '" + feedKeyFilter + "'. Available feeds: " + String.join(", ", availableKeys));
+		}
+
+		boolean detailedFeedMode = normFeedKey != null;
+		int maxCidrsPerFeed = detailedFeedMode ? 100 : 5;
+		List<Map<String, Object>> feedsOut = new ArrayList<>();
+		for (CrawlerFeed feed : filtered) {
+			Map<String, Object> fm = new LinkedHashMap<>();
+			fm.put("feedKey", feed.feedKey());
+			fm.put("name", feed.name());
+			fm.put("category", feed.category());
+			fm.put("status", feed.status());
+			fm.put("prefixCount", feed.prefixCount());
+			fm.put("lastSyncedAt", feed.lastSyncedAt());
+			List<String> cidrs = loadFeedCidrs(feed.feedKey(), maxCidrsPerFeed);
+			int totalStored = countFeedCidrs(feed.feedKey());
+			fm.put("storedRangeCount", totalStored);
+			if (detailedFeedMode) {
+				fm.put("cidrs", cidrs);
+				fm.put("returnedCidrs", cidrs.size());
+				fm.put("truncated", totalStored > cidrs.size());
+			} else if (!cidrs.isEmpty()) {
+				fm.put("sampleCidrs", cidrs);
+			}
+			feedsOut.add(fm);
+		}
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("feedCount", feedsOut.size());
+		if (normCategory != null) {
+			out.put("categoryFilter", normCategory);
+		}
+		if (normFeedKey != null) {
+			out.put("feedKeyFilter", normFeedKey);
+		}
+		out.put("feeds", feedsOut);
+		out.put("sharedAsnNote",
+				"Major cloud/hosting ASNs share IP space across regular datacenter tenants, verified search engines, and AI crawlers. "
+				+ "During enrichment, verified crawler IPs get as_org set to the feed name (e.g. 'Bingbot', 'OpenAI SearchBot') while other IPs in the same ASN keep the hosting organization name. "
+				+ "Do not attribute an entire ASN to one crawler; check clientType or query bot_ip_ranges (or pass feedKey to topic='crawlers') to verify specific CIDRs.");
+		return out;
+	}
+
+	private List<CrawlerFeed> loadCrawlerFeeds() {
+		if (crawlerFeedRepository != null) {
+			try {
+				return crawlerFeedRepository.findAll();
+			} catch (Exception ignored) {
+			}
+		}
+		try {
+			return jdbcTemplate.query(
+					"SELECT feed_key, name, category, url, last_synced_at, status, prefix_count, last_error FROM crawler_feeds ORDER BY name ASC",
+					(rs, rowNum) -> new CrawlerFeed(
+							rs.getString("feed_key"),
+							rs.getString("name"),
+							rs.getString("category"),
+							rs.getString("url"),
+							rs.getTimestamp("last_synced_at") != null ? rs.getTimestamp("last_synced_at").toInstant() : null,
+							rs.getString("status"),
+							rs.getInt("prefix_count"),
+							rs.getString("last_error")));
+		} catch (Exception e) {
+			return List.of();
+		}
+	}
+
+	private List<String> loadFeedCidrs(String feedKey, int limit) {
+		try {
+			return jdbcTemplate.query(
+					"SELECT cidr FROM bot_ip_ranges WHERE feed_key = ? ORDER BY ip_version ASC, id ASC LIMIT ?",
+					(rs, rowNum) -> rs.getString("cidr"),
+					feedKey,
+					limit);
+		} catch (Exception e) {
+			return List.of();
+		}
+	}
+
+	private int countFeedCidrs(String feedKey) {
+		try {
+			Integer count = jdbcTemplate.queryForObject(
+					"SELECT COUNT(*) FROM bot_ip_ranges WHERE feed_key = ?",
+					Integer.class,
+					feedKey);
+			return count != null ? count : 0;
+		} catch (Exception e) {
+			return 0;
+		}
 	}
 
 	public Optional<TableTimeBounds> queryTableTimeBounds(String tableName) {

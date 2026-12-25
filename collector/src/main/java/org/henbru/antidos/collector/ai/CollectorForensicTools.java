@@ -98,7 +98,7 @@ public class CollectorForensicTools {
 			"LEGITIMATE", "INTERNAL", "SUSPICIOUS", "MALICIOUS", "INFO"
 	);
 	private static final List<String> REFERENCE_TOPICS = List.of(
-			"environment", "schema", "runbook_toc", "runbook_section", "annotations", "sql_predicates",
+			"environment", "schema", "crawlers", "runbook_toc", "runbook_section", "annotations", "sql_predicates",
 			"report_toc", "report_section"
 	);
 	private static final List<String> TIMELINE_INTERVALS = List.of("auto", "hour", "day");
@@ -442,11 +442,13 @@ public class CollectorForensicTools {
 				"get_forensic_reference",
 				"Schema, Runtime Horizon & Forensics Runbook",
 				compact
-						? "Reads runtime environment, DB schema (or single table), SQL CIDR/time WHERE predicates, runbook TOC/sections, annotations, or daily report section lists/sections (report_toc, report_section with date)."
-						: "Need DB table columns, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, forensics runbook queries, or a permanent daily report? Retrieves runtime environment, table schema (single table or full catalog), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, operator annotations, or a daily report: topic='report_toc' (date) lists a report's key figures and sections, topic='report_section' (date, section, optional offset) reads one section (max 6000 characters per read). Read only the report sections you need.",
+						? "Reads runtime environment, DB schema (or single table), verified crawler IP feeds (crawlers), SQL CIDR/time WHERE predicates, runbook TOC/sections, annotations, or daily report section lists/sections (report_toc, report_section with date)."
+						: "Need DB table columns, verified search-engine/AI-crawler IP feeds, exact integer/hex IP or timestamp SQL WHERE clauses, dialect guidance, forensics runbook queries, or a permanent daily report? Retrieves runtime environment, table schema (single table or full catalog), synced crawler feeds & CIDRs (topic='crawlers', optional category/feedKey), copyable SQL predicates for a CIDR/time window, runbook TOC/sections, operator annotations, or a daily report: topic='report_toc' (date) lists a report's key figures and sections, topic='report_section' (date, section, optional offset) reads one section (max 6000 characters per read). Read only the report sections you need.",
 				objectSchema(orderedProps(
 						"topic", enumProp(REFERENCE_TOPICS, null, "Reference topic to retrieve."),
 						"table", strProp("Optional table name when topic='schema' (e.g. client_subnet_rollups) for focused single-table column metadata."),
+						"category", strProp("Optional crawler category filter when topic='crawlers' (SEARCH_ENGINE, AI_CRAWLER, PRIVACY_RELAY, TOR_EXIT_NODE)."),
+						"feedKey", strProp("Optional crawler feedKey when topic='crawlers' (e.g. bingbot, googlebot, openai-searchbot) to list up to 100 stored CIDRs for that feed."),
 						"section", strProp("Required section anchor when topic='runbook_section' (discover anchors via topic='runbook_toc') or topic='report_section' (discover anchors via topic='report_toc')."),
 						"date", strProp("Date YYYY-MM-DD (required for topic='report_toc' and topic='report_section', and also supported for topic='sql_predicates')."),
 						"offset", boundedIntProp(0, 10_000_000, 0, "Optional character offset to continue a long report section (use nextOffset from the previous read)."),
@@ -2001,6 +2003,9 @@ public class CollectorForensicTools {
 				var content = knowledgeProvider.readResource(CollectorKnowledgeProvider.URI_SCHEMA_CATALOG);
 				yield Map.of("uri", content.uri(), "mimeType", content.mimeType(), "markdown", content.text());
 			}
+			case "crawlers" -> knowledgeProvider.describeCrawlerDirectory(
+					asString(args.get("category")),
+					asString(args.get("feedKey")));
 			case "runbook_toc" -> parseJsonResource(CollectorKnowledgeProvider.URI_FORENSICS_TOC);
 			case "runbook_section" -> {
 				String section = asString(args.get("section"));
@@ -2320,9 +2325,12 @@ public class CollectorForensicTools {
 		sql.append(" GROUP BY asn");
 		Map<Long, AsnBucket> map = new LinkedHashMap<>();
 		try {
+			Map<Long, String> resolvedLabels = subnetRollupRepository.resolveAsnOrgLabels(
+					null, servers, valves, from.toInstant(), to.toInstant(), inclusiveEnd, null, null);
 			jdbcTemplate.query(sql.toString(), rs -> {
 				long asn = rs.getLong(1);
-				map.put(asn, new AsnBucket(rs.getString(2), rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6)));
+				String label = resolvedLabels.getOrDefault(asn, rs.getString(2));
+				map.put(asn, new AsnBucket(label, rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6)));
 			}, params.toArray());
 		} catch (Exception ignored) {
 		}

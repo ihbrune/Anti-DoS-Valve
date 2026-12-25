@@ -14,8 +14,10 @@ import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TimeZone;
@@ -536,7 +538,7 @@ public class SubnetRollupRepository {
 		sql.append(" GROUP BY ").append(groupExpr).append(" ORDER BY SUM(total_requests) DESC LIMIT ?");
 		params.add(Math.max(1, limit));
 
-		return jdbcTemplate.query(Objects.requireNonNull(sql.toString()), (rs, rowNum) -> {
+		List<RollupGroupAggregate> rows = jdbcTemplate.query(Objects.requireNonNull(sql.toString()), (rs, rowNum) -> {
 			String key = rs.getString("grp");
 			return new RollupGroupAggregate(
 					key != null ? key : "unknown",
@@ -547,6 +549,123 @@ public class SubnetRollupRepository {
 					rs.getInt("subnets_cnt")
 			);
 		}, params.toArray());
+
+		if (!"ASN".equalsIgnoreCase(dimension) || rows.isEmpty()) {
+			return rows;
+		}
+		List<Long> topAsns = new ArrayList<>();
+		for (RollupGroupAggregate r : rows) {
+			if (r.key() != null && r.key().chars().allMatch(Character::isDigit) && !r.key().isEmpty()) {
+				try {
+					topAsns.add(Long.parseLong(r.key()));
+				} catch (NumberFormatException ignored) {
+				}
+			}
+		}
+		if (topAsns.isEmpty()) {
+			return rows;
+		}
+		Map<Long, String> resolvedLabels = resolveAsnOrgLabels(
+				topAsns, servers, valves, from, to, false, subnetQuery, clientTypes);
+		List<RollupGroupAggregate> enriched = new ArrayList<>(rows.size());
+		for (RollupGroupAggregate r : rows) {
+			String resolved = r.label();
+			if (r.key() != null && r.key().chars().allMatch(Character::isDigit) && !r.key().isEmpty()) {
+				try {
+					resolved = resolvedLabels.getOrDefault(Long.parseLong(r.key()), r.label());
+				} catch (NumberFormatException ignored) {
+				}
+			}
+			enriched.add(new RollupGroupAggregate(
+					r.key(), resolved, r.totalRequests(), r.blockedRequests(), r.markedRequests(), r.distinctSubnets()));
+		}
+		return enriched;
+	}
+
+	/**
+	 * Resolves volume-dominant (and mixed-role) {@code as_org} labels per ASN so that
+	 * shared cloud/hosting ASNs containing verified crawlers are not mislabeled alphabetically.
+	 */
+	public Map<Long, String> resolveAsnOrgLabels(
+			List<Long> asns,
+			List<String> servers,
+			List<String> valves,
+			Instant from,
+			Instant to,
+			boolean inclusiveEnd,
+			String subnetQuery,
+			List<String> clientTypes
+	) {
+		StringBuilder sql = new StringBuilder(
+				"SELECT asn, as_org, COALESCE(SUM(total_requests), 0) AS reqs "
+				+ "FROM client_subnet_rollups WHERE asn IS NOT NULL AND as_org IS NOT NULL AND TRIM(as_org) <> '' ");
+		List<Object> params = new ArrayList<>();
+		if (asns != null && !asns.isEmpty()) {
+			sql.append(" AND asn IN (");
+			for (int i = 0; i < asns.size(); i++) {
+				if (i > 0) sql.append(',');
+				sql.append('?');
+				params.add(asns.get(i));
+			}
+			sql.append(')');
+		}
+		if (from != null) {
+			sql.append(" AND bucket_start >= ?");
+			params.add(Timestamp.from(from));
+		}
+		if (to != null) {
+			sql.append(inclusiveEnd ? " AND bucket_start <= ?" : " AND bucket_start < ?");
+			params.add(Timestamp.from(to));
+		}
+		appendFilterConditions(sql, params, servers, valves, null, null, subnetQuery, null, null, clientTypes);
+		sql.append(" GROUP BY asn, as_org ORDER BY asn ASC, reqs DESC");
+
+		Map<Long, Map<String, Long>> perAsn = new LinkedHashMap<>();
+		jdbcTemplate.query(Objects.requireNonNull(sql.toString()), rs -> {
+			long asnVal = rs.getLong("asn");
+			String org = rs.getString("as_org");
+			long reqs = rs.getLong("reqs");
+			if (org != null && !org.isBlank()) {
+				perAsn.computeIfAbsent(asnVal, k -> new LinkedHashMap<>()).merge(org.trim(), reqs, Long::sum);
+			}
+		}, params.toArray());
+
+		Map<Long, String> result = new LinkedHashMap<>();
+		for (Map.Entry<Long, Map<String, Long>> entry : perAsn.entrySet()) {
+			String formatted = formatMixedAsnLabel(entry.getValue());
+			if (formatted != null) {
+				result.put(entry.getKey(), formatted);
+			}
+		}
+		return result;
+	}
+
+	/**
+	 * Formats an ASN's organization label using the highest-volume {@code as_org} as primary name
+	 * and appending up to 3 secondary names when multiple roles (e.g. datacenter + crawlers) share the ASN.
+	 */
+	public static String formatMixedAsnLabel(Map<String, Long> orgRequestCounts) {
+		if (orgRequestCounts == null || orgRequestCounts.isEmpty()) {
+			return null;
+		}
+		List<Map.Entry<String, Long>> sorted = new ArrayList<>(orgRequestCounts.entrySet());
+		sorted.sort((a, b) -> Long.compare(b.getValue(), a.getValue()));
+		String primary = sorted.get(0).getKey();
+		if (sorted.size() == 1) {
+			return primary;
+		}
+		int maxOthers = 3;
+		List<String> others = new ArrayList<>();
+		for (int i = 1; i < sorted.size() && others.size() < maxOthers; i++) {
+			others.add(sorted.get(i).getKey());
+		}
+		int remaining = sorted.size() - 1 - others.size();
+		StringBuilder sb = new StringBuilder(primary).append(" (mixed: ").append(String.join(", ", others));
+		if (remaining > 0) {
+			sb.append(", +").append(remaining).append(" more");
+		}
+		sb.append(')');
+		return sb.toString();
 	}
 
 	public record RawCompositionRow(
