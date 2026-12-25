@@ -52,6 +52,24 @@ public class GlobalModelAdvice {
 				: new ValveScopeRegistry(java.util.Map.of());
 	}
 
+	/**
+	 * Maps configured endpoint names to their explicit HA/reporting group name.
+	 * Only endpoints with a non-blank {@code group} configured appear in this map.
+	 */
+	@ModelAttribute("serverGroups")
+	public java.util.Map<String, String> serverGroups() {
+		if (properties == null || properties.getEndpoints() == null) {
+			return java.util.Map.of();
+		}
+		java.util.Map<String, String> map = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+		for (org.henbru.antidos.collector.config.EndpointConfig ep : properties.getEndpoints()) {
+			if (ep.getName() != null && !ep.getName().isBlank() && ep.getGroup() != null && !ep.getGroup().isBlank()) {
+				map.put(ep.getName().trim(), ep.getGroup().trim());
+			}
+		}
+		return map;
+	}
+
 	@ModelAttribute("viewerMode")
 	public boolean viewerMode() {
 		return properties != null && properties.isViewerMode();

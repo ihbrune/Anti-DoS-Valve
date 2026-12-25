@@ -10,9 +10,15 @@
         </td>
 
         <td>
-            <a th:href="@{'/server/' + ${e.serverId}}"
-               style="font-weight: 700; color: var(--text-primary); text-decoration: none;"
-               th:text="${e.serverId}">Node-A</a>
+            <div style="display:flex; align-items:center; flex-wrap:wrap; gap:6px;">
+                <a th:href="@{'/server/' + ${e.serverId}}"
+                   style="font-weight: 700; color: var(--text-primary); text-decoration: none;"
+                   th:text="${e.serverId}">Node-A</a>
+                <span th:if="${serverGroups != null and serverGroups[e.serverId] != null}"
+                      class="badge badge-info" style="font-size: 9.5px; padding: 1px 6px;"
+                      title="HA / Reporting Server Group"
+                      th:text="${serverGroups[e.serverId]}">public-web</span>
+            </div>
             <div style="font-size: 11px; color: var(--text-muted); font-family: ui-monospace, monospace;"
                  th:text="${e.url}">http://localhost:8080/antidos-status</div>
         </td>

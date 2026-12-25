@@ -295,6 +295,7 @@
                     <thead>
                         <tr>
                             <th style="min-width: 160px;">Server Node</th>
+                            <th style="width: 130px;">HA Group</th>
                             <th style="width: 100px;">Status</th>
                             <th>Status URL</th>
                             <th style="width: 120px;">Auth Token</th>
@@ -310,6 +311,13 @@
                                     <span>&#x1F5A5;&#xFE0F;</span>
                                     <span th:text="${ep.name}">Local-Tomcat</span>
                                 </a>
+                            </td>
+                            <td>
+                                <span th:if="${serverGroups != null and serverGroups[ep.name] != null}"
+                                    class="badge badge-info" style="font-size: 10.5px; padding: 2px 7px;"
+                                    th:text="${serverGroups[ep.name]}">public-web</span>
+                                <span th:unless="${serverGroups != null and serverGroups[ep.name] != null}"
+                                    style="color: var(--text-muted); font-size: 11px;">&mdash;</span>
                             </td>
                             <td>
                                 <span th:if="${ep.enabled}" class="badge badge-success"

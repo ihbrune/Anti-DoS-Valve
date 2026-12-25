@@ -203,6 +203,7 @@ public class DashboardController {
 	public String statsOverviewFragment(Model model) {
 		List<EndpointHeartbeat> heartbeats = heartbeatRepository.findAll();
 		model.addAttribute("fleetSummary", buildFleetSummary(heartbeats));
+		model.addAttribute("groupHealth", buildGroupHealth(heartbeats));
 		return "fragments/stats-overview :: statsOverview";
 	}
 
@@ -494,9 +495,10 @@ public class DashboardController {
 
 	@GetMapping("/fragments/fleet")
 	public String fleetFragment(Model model) {
-		List<EndpointHeartbeat> heartbeats = heartbeatRepository.findAll();
+		List<EndpointHeartbeat> heartbeats = sortHeartbeatsByGroup(heartbeatRepository.findAll());
 		model.addAttribute("heartbeats", heartbeats);
 		model.addAttribute("fleetSummary", buildFleetSummary(heartbeats));
+		model.addAttribute("groupHealth", buildGroupHealth(heartbeats));
 		return "fragments/fleet :: fleetList";
 	}
 
@@ -1079,6 +1081,17 @@ public class DashboardController {
 		long inactiveValvesCount = runtimeValves.size() - activeValvesCount;
 
 		model.addAttribute("server", hb);
+		String serverGroup = resolveExplicitGroup(serverId);
+		model.addAttribute("serverGroup", serverGroup);
+		List<EndpointHeartbeat> groupPeers = List.of();
+		if (serverGroup != null) {
+			groupPeers = heartbeatRepository.findAll().stream()
+					.filter(peer -> !peer.serverId().equalsIgnoreCase(serverId))
+					.filter(peer -> serverGroup.equalsIgnoreCase(resolveExplicitGroup(peer.serverId())))
+					.sorted(java.util.Comparator.comparing(EndpointHeartbeat::serverId, String.CASE_INSENSITIVE_ORDER))
+					.toList();
+		}
+		model.addAttribute("groupPeers", groupPeers);
 		model.addAttribute("serverId", serverId);
 		model.addAttribute("endpointConfig", endpoint);
 		model.addAttribute("configuredValves", configuredValves);
@@ -1219,7 +1232,7 @@ public class DashboardController {
 	}
 
 	private void populateDashboardModel(Model model) {
-		List<EndpointHeartbeat> heartbeats = heartbeatRepository.findAll();
+		List<EndpointHeartbeat> heartbeats = sortHeartbeatsByGroup(heartbeatRepository.findAll());
 		Instant since24h = Instant.now().minus(24, ChronoUnit.HOURS);
 
 		List<TopOffenderSummary> topOffenders = clientEventRepository.findTopOffenders(since24h, 25);
@@ -1228,6 +1241,7 @@ public class DashboardController {
 
 		model.addAttribute("heartbeats", heartbeats);
 		model.addAttribute("fleetSummary", buildFleetSummary(heartbeats));
+		model.addAttribute("groupHealth", buildGroupHealth(heartbeats));
 		model.addAttribute("topOffenders", topOffenders);
 		model.addAttribute("recentEvents", recentEvents);
 		model.addAttribute("recentSlots", recentSlots);
@@ -1600,6 +1614,75 @@ public class DashboardController {
 			return "";
 		}
 		return LOCAL_DT_FORMATTER.format(instant.atZone(ZoneId.systemDefault()));
+	}
+
+	public record GroupHealthSummary(
+			int totalGroups,
+			int healthyGroups,
+			int degradedGroups,
+			int outageGroups,
+			boolean hasExplicitGroups
+	) {}
+
+	private String resolveExplicitGroup(String serverId) {
+		if (serverId == null || serverId.isBlank() || properties == null || properties.getEndpoints() == null) {
+			return null;
+		}
+		for (org.henbru.antidos.collector.config.EndpointConfig ep : properties.getEndpoints()) {
+			if (ep.getName() != null && ep.getName().equalsIgnoreCase(serverId.trim())
+					&& ep.getGroup() != null && !ep.getGroup().isBlank()) {
+				return ep.getGroup().trim();
+			}
+		}
+		return null;
+	}
+
+	private String resolveEffectiveGroup(String serverId) {
+		String explicit = resolveExplicitGroup(serverId);
+		return explicit != null ? explicit : (serverId != null ? serverId.trim() : "");
+	}
+
+	private List<EndpointHeartbeat> sortHeartbeatsByGroup(List<EndpointHeartbeat> heartbeats) {
+		if (heartbeats == null || heartbeats.size() <= 1) {
+			return heartbeats != null ? heartbeats : List.of();
+		}
+		return heartbeats.stream()
+				.sorted(java.util.Comparator
+						.comparing((EndpointHeartbeat hb) -> resolveEffectiveGroup(hb.serverId()), String.CASE_INSENSITIVE_ORDER)
+						.thenComparing(EndpointHeartbeat::serverId, String.CASE_INSENSITIVE_ORDER))
+				.toList();
+	}
+
+	private GroupHealthSummary buildGroupHealth(List<EndpointHeartbeat> heartbeats) {
+		if (heartbeats == null || heartbeats.isEmpty()) {
+			return new GroupHealthSummary(0, 0, 0, 0, false);
+		}
+		boolean hasExplicit = false;
+		java.util.Map<String, int[]> counts = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+		for (EndpointHeartbeat hb : heartbeats) {
+			if (resolveExplicitGroup(hb.serverId()) != null) {
+				hasExplicit = true;
+			}
+			String group = resolveEffectiveGroup(hb.serverId());
+			int[] arr = counts.computeIfAbsent(group, k -> new int[2]); // [up, total]
+			arr[1]++;
+			if (hb.online()) {
+				arr[0]++;
+			}
+		}
+		int healthy = 0;
+		int degraded = 0;
+		int outage = 0;
+		for (int[] arr : counts.values()) {
+			if (arr[0] == arr[1]) {
+				healthy++;
+			} else if (arr[0] > 0) {
+				degraded++;
+			} else {
+				outage++;
+			}
+		}
+		return new GroupHealthSummary(counts.size(), healthy, degraded, outage, hasExplicit);
 	}
 
 	private FleetSummary buildFleetSummary(List<EndpointHeartbeat> heartbeats) {

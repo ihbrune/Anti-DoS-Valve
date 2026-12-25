@@ -380,6 +380,12 @@
                             <input class="field-input" type="text" name="servers"
                                 th:value="${editingRule != null ? editingRule.serversCsv() : ''}"
                                 th:placeholder="${#lists.isEmpty(knownServers) ? 'server-a,server-b' : #strings.listJoin(knownServers, ',')}">
+                            <div th:if="${!#lists.isEmpty(knownServers)}" style="font-size:0.72rem; color:var(--text-secondary); margin-top:3px;">
+                                Known:
+                                <span th:each="srv, iter : ${knownServers}">
+                                    <code th:text="${srv}">web-01</code><span th:if="${serverGroups != null and serverGroups[srv] != null}" th:text="${' (' + serverGroups[srv] + ')'}"> (public-web)</span><span th:if="${!iter.last}">, </span>
+                                </span>
+                            </div>
                         </div>
                         <div>
                             <label class="field-label">Delivery Mode</label>
