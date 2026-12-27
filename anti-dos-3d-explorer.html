@@ -266,6 +266,134 @@
       background: var(--accent-soft);
     }
 
+    .icon-btn.active {
+      background: var(--accent);
+      color: var(--accent-text);
+      border-color: transparent;
+      box-shadow: 0 2px 10px var(--accent-soft);
+    }
+
+    /* Floating Flight Status Pill */
+    .flight-pill {
+      position: fixed;
+      bottom: 16px;
+      right: 332px;
+      z-index: 19;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      box-shadow: var(--shadow);
+      font-size: 0.74rem;
+      font-weight: 600;
+      transition: right 0.22s ease, opacity 0.2s ease, transform 0.2s ease;
+    }
+
+    .flight-pill.drawer-closed {
+      right: 16px;
+    }
+
+    .flight-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+      flex-shrink: 0;
+    }
+
+    .flight-status {
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .flight-hint {
+      color: var(--text-muted);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .flight-mini {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .flight-mini:hover {
+      background: var(--accent-soft);
+      border-color: var(--border-strong);
+    }
+
+    /* Zen / Presentation Mode */
+    body.zen-mode .topbar,
+    body.zen-mode .subbar,
+    body.zen-mode .drawer,
+    body.zen-mode .flight-pill {
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-10px);
+    }
+
+    body.zen-mode .inspector {
+      transition: opacity 0.25s ease;
+    }
+
+    body.zen-mode:not(.tour-active) .inspector {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .zen-exit {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 30;
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      backdrop-filter: var(--blur);
+      -webkit-backdrop-filter: var(--blur);
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+
+    body.zen-mode .zen-exit {
+      opacity: 0.78;
+      pointer-events: auto;
+    }
+
+    body.zen-mode .zen-exit:hover {
+      opacity: 1;
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    @media (max-width: 1180px) {
+      .flight-hint { display: none; }
+    }
+
     /* Sub-bar: Camera Focus / Infrastructure Presets */
     .subbar {
       position: fixed;
@@ -677,10 +805,24 @@
         <button class="seg-btn theme-btn" data-theme-val="cyber">Cyber</button>
         <button class="seg-btn theme-btn" data-theme-val="blueprint">Blueprint</button>
       </div>
+      <button class="icon-btn" id="btnFly" title="Toggle smooth 3D camera flythrough (F)">Flythrough</button>
+      <button class="icon-btn" id="btnTour" title="Start guided architecture story tour (T)">Story Tour</button>
+      <button class="icon-btn" id="btnZen" title="Presentation / Zen mode (H)">Zen</button>
       <button class="icon-btn" id="btnPause" title="Pause or resume simulation">Pause</button>
       <button class="icon-btn" id="btnDrawer" title="Toggle controls drawer">Controls</button>
     </div>
   </header>
+
+  <!-- Floating Flight Status HUD -->
+  <div class="flight-pill hidden" id="flightPill" role="status" aria-live="polite">
+    <span class="flight-dot"></span>
+    <span class="flight-status" id="flightStatus">Flythrough</span>
+    <span class="flight-hint" id="flightHint">Click object to orbit &bull; Flick to steer &bull; Click space to nudge</span>
+    <button class="flight-mini" id="btnFlightSpeed" title="Toggle cruise speed">Slow</button>
+    <button class="flight-mini" id="btnFlightNudge" title="Nudge trajectory or advance tour">Nudge</button>
+    <button class="flight-mini" id="btnFlightStop" title="Stop camera flight">Stop</button>
+  </div>
+  <button class="zen-exit" id="btnExitZen" title="Exit Presentation / Zen Mode (H or Esc)">Exit Zen (H)</button>
 
   <!-- Context Sub-Bar (Camera Stops & Infrastructure Presets) -->
   <div class="subbar">
@@ -1068,9 +1210,58 @@
         mouseY: 0,
         pivotFlash: 0,
 
+        // Camera Flight / Guided Story Tour / Zen Mode
+        flight: {
+          mode: 'off', // 'off' | 'orbit' | 'tour'
+          speed: 'slow', // 'slow' | 'normal'
+          yawVel: 0.16,
+          basePitch: 0.48,
+          baseZoom: 1.0,
+          phase: 0,
+          tourIdx: 0,
+          tourTimer: 0,
+          tourAnchorYaw: -0.44,
+          nudgeCount: 0,
+          zen: false
+        },
+
         // Live metrics
         allowedWindow: [],
         blockedWindow: []
+      };
+
+      // 3D Orbit Anchors when clicking components during Flythrough
+      var COMPONENT_ANCHORS = {
+        'valve-box':          { tx: -0.75, ty: 0.78, tz:  0.15, zoom: 1.85 },
+        'webapp-portal':      { tx:  2.65, ty: 0.65, tz: -1.25, zoom: 1.75 },
+        'webapp-catalog':     { tx:  2.65, ty: 0.65, tz:  0.00, zoom: 1.75 },
+        'webapp-api':         { tx:  2.65, ty: 0.65, tz:  1.25, zoom: 1.75 },
+        'fleet-node':         { tx: -3.30, ty: 0.90, tz:  0.00, zoom: 1.38 },
+        'fleet-mitigation':   { tx: -3.30, ty: 1.44, tz: -2.10, zoom: 1.82 },
+        'fleet-subnet':       { tx: -3.30, ty: 0.94, tz: -2.10, zoom: 1.82 },
+        'fleet-blocking':     { tx: -3.30, ty: 0.44, tz: -2.10, zoom: 1.82 },
+        'collector-full':     { tx:  1.20, ty: 0.78, tz: -0.20, zoom: 1.65 },
+        'collector-headless': { tx:  0.75, ty: 0.75, tz: -1.35, zoom: 1.65 },
+        'collector-operator': { tx:  1.25, ty: 0.75, tz:  2.05, zoom: 1.65 },
+        'collector-viewer':   { tx:  3.15, ty: 0.75, tz: -0.85, zoom: 1.65 },
+        'db-sqlite':          { tx:  3.50, ty: 0.74, tz: -0.45, zoom: 1.65 },
+        'db-pg':              { tx:  2.85, ty: 0.78, tz:  0.00, zoom: 1.68 },
+        'mcp-node':           { tx:  4.20, ty: 0.60, tz:  1.45, zoom: 1.72 }
+      };
+
+      var STORY_TOURS = {
+        single: [
+          { label: 'Overview',          cam: { yaw: -0.44, pitch: 0.48, zoom: 1.00, tx:  0.20, ty: 0.45, tz:  0.00 }, inspect: 'single-overview', duration: 7.0 },
+          { label: 'Valve Gate',        cam: { yaw: -0.32, pitch: 0.38, zoom: 1.52, tx: -0.85, ty: 0.65, tz:  0.10 }, inspect: 'single-gate',     duration: 7.0 },
+          { label: 'Active Slot',       cam: { yaw: -0.22, pitch: 0.44, zoom: 2.30, tx: -0.75, ty: 0.72, tz:  0.25 }, inspect: 'single-slots',    duration: 8.5 },
+          { label: 'Protected WebApps', cam: { yaw: -0.62, pitch: 0.42, zoom: 1.55, tx:  2.55, ty: 0.65, tz:  0.00 }, inspect: 'webapp-catalog',  duration: 6.5 }
+        ],
+        fleet: [
+          { label: 'Fleet Overview',    cam: { yaw: -0.44, pitch: 0.50, zoom: 0.94, tx:  0.30, ty: 0.50, tz:  0.00 }, inspect: 'fleet-node',      duration: 7.0 },
+          { label: '3-Valve Pipeline',  cam: { yaw: -0.34, pitch: 0.36, zoom: 1.72, tx: -3.20, ty: 1.00, tz: -1.60 }, inspect: 'fleet-mitigation',duration: 7.5 },
+          { label: 'Collector & DB',    cam: { yaw: -0.52, pitch: 0.46, zoom: 1.48, tx:  2.30, ty: 0.55, tz:  0.20 }, inspect: 'collector-auto',  duration: 7.5 },
+          { label: 'Dynamic Rule Sync', cam: { yaw: -0.26, pitch: 0.46, zoom: 1.15, tx: -0.60, ty: 0.95, tz:  0.20 }, inspect: 'fleet-mitigation',duration: 7.0, triggerRule: true }
+        ]
       };
 
       /* =========================================================================
@@ -1487,8 +1678,9 @@
         var persp = camDist / Math.max(4, camDist - rz2 * 0.48);
         var baseScale = Math.min(W, H) * 0.088 * c.zoom * persp;
 
-        // Offset slightly left so right drawer doesn't obscure center
-        var drawerOffset = document.getElementById('drawer').classList.contains('collapsed') ? 0 : -110;
+        // Offset slightly left so right drawer doesn't obscure center (centered in Zen Mode)
+        var drawerHidden = document.body.classList.contains('zen-mode') || document.getElementById('drawer').classList.contains('collapsed');
+        var drawerOffset = drawerHidden ? 0 : -110;
         var sx = W * 0.5 + drawerOffset + rx * baseScale;
         var sy = H * 0.53 - ry * baseScale;
 
@@ -2529,13 +2721,172 @@
         }).join('');
       }
 
+      function getFlightCruiseSpeed() {
+        return state.flight.speed === 'normal' ? 0.32 : 0.16;
+      }
+
+      function syncFlightUI() {
+        var fl = state.flight;
+        var isOrbit = fl.mode === 'orbit';
+        var isTour = fl.mode === 'tour';
+        var active = isOrbit || isTour;
+
+        document.getElementById('btnFly').classList.toggle('active', isOrbit);
+        document.getElementById('btnTour').classList.toggle('active', isTour);
+        document.getElementById('btnZen').classList.toggle('active', fl.zen);
+        document.body.classList.toggle('zen-mode', fl.zen);
+        document.body.classList.toggle('tour-active', isTour);
+
+        var pill = document.getElementById('flightPill');
+        pill.classList.toggle('hidden', !active);
+        pill.classList.toggle('drawer-closed', document.getElementById('drawer').classList.contains('collapsed'));
+
+        document.getElementById('btnFlightSpeed').textContent = fl.speed === 'normal' ? 'Normal' : 'Slow';
+        document.getElementById('btnFlightNudge').textContent = isTour ? 'Next Stop' : 'Nudge';
+
+        if (isTour) {
+          var stops = STORY_TOURS[state.mode];
+          var stop = stops[fl.tourIdx % stops.length];
+          document.getElementById('flightStatus').textContent = 'Story Tour ' + ((fl.tourIdx % stops.length) + 1) + '/' + stops.length + ' · ' + stop.label;
+          document.getElementById('flightHint').textContent = 'Click space for next stop · Drag to steer freely';
+        } else if (isOrbit) {
+          document.getElementById('flightStatus').textContent = 'Flythrough';
+          document.getElementById('flightHint').textContent = 'Click object to orbit · Flick to steer · Click space to nudge';
+        }
+      }
+
+      function enterTourStop(idx) {
+        var stops = STORY_TOURS[state.mode];
+        var fl = state.flight;
+        fl.tourIdx = ((idx % stops.length) + stops.length) % stops.length;
+        fl.tourTimer = 0;
+        var stop = stops[fl.tourIdx];
+
+        // Snapshot current camera and align yaw to shortest angular path for silky ease-in-out glide
+        var from = Object.assign({}, state.cam);
+        var to = Object.assign({}, stop.cam);
+        while (from.yaw - to.yaw > Math.PI) from.yaw -= Math.PI * 2;
+        while (from.yaw - to.yaw < -Math.PI) from.yaw += Math.PI * 2;
+        fl.tourFrom = from;
+        fl.tourTo = to;
+        fl.tourTransSec = 2.6;
+        fl.tourAnchorYaw = to.yaw;
+        fl.basePitch = to.pitch;
+        fl.baseZoom = to.zoom;
+        state.pivotFlash = 0.75;
+
+        if (stop.inspect === 'collector-auto') {
+          var key = state.preset === 'single-sqlite' ? 'collector-full'
+            : state.preset === 'prod-pg' ? 'collector-operator'
+            : 'collector-viewer';
+          updateInspector(key);
+        } else {
+          updateInspector(stop.inspect);
+        }
+
+        if (stop.triggerRule && state.preset !== 'forensics-mcp') {
+          state.flows.rules = true;
+          document.getElementById('chkFlowRules').checked = true;
+          state.rulePulseTimer = 3.2;
+        }
+        syncFlightUI();
+      }
+
+      function setFlightMode(mode) {
+        var fl = state.flight;
+        if (fl.mode === mode) mode = 'off';
+        fl.mode = mode;
+        if (mode === 'orbit') {
+          fl.basePitch = state.camTarget.pitch;
+          fl.baseZoom = state.camTarget.zoom;
+          var dir = fl.yawVel < 0 ? -1 : 1;
+          fl.yawVel = dir * getFlightCruiseSpeed();
+          fl.phase = 0;
+          state.pivotFlash = 0.9;
+        } else if (mode === 'tour') {
+          enterTourStop(0);
+        }
+        syncFlightUI();
+      }
+
+      function nudgeTrajectory() {
+        var fl = state.flight;
+        if (fl.mode === 'tour') {
+          enterTourStop(fl.tourIdx + 1);
+          return;
+        }
+        if (fl.mode === 'off') {
+          setFlightMode('orbit');
+          return;
+        }
+        fl.nudgeCount += 1;
+        // Cycle pleasing architectural vantage angles + give a lively directional kick
+        var pitchSteps = [0.34, 0.56, 0.42, 0.68];
+        var zoomSteps  = [1.15, 0.92, 1.38, 1.02];
+        var idx = fl.nudgeCount % pitchSteps.length;
+        var dir = (fl.nudgeCount % 2 === 0) ? 1 : -1;
+        fl.basePitch = pitchSteps[idx];
+        fl.baseZoom = zoomSteps[idx];
+        fl.yawVel = dir * (getFlightCruiseSpeed() * 3.1);
+        state.pivotFlash = 1.0;
+        document.getElementById('flightStatus').textContent = 'Trajectory nudged';
+        clearTimeout(fl._nudgeLabelTimer);
+        fl._nudgeLabelTimer = setTimeout(syncFlightUI, 1100);
+      }
+
+      function updateFlight(dt) {
+        var fl = state.flight;
+        if (fl.mode === 'off' || dragging) return;
+        var speedMult = fl.speed === 'normal' ? 1.55 : 1.0;
+
+        if (fl.mode === 'orbit') {
+          fl.phase += dt * 0.45 * speedMult;
+          var cruise = getFlightCruiseSpeed();
+          var targetVel = (fl.yawVel < 0 ? -1 : 1) * cruise;
+          // Smoothly damp flick velocity back toward comfortable cruise speed
+          fl.yawVel += (targetVel - fl.yawVel) * Math.min(1, dt * 1.8);
+          state.camTarget.yaw += fl.yawVel * dt;
+          state.camTarget.pitch = Math.max(0.20, Math.min(1.08, fl.basePitch + Math.sin(fl.phase) * 0.055));
+          state.camTarget.zoom = Math.max(0.65, Math.min(2.6, fl.baseZoom + Math.cos(fl.phase * 0.7) * 0.035));
+        } else if (fl.mode === 'tour') {
+          var stops = STORY_TOURS[state.mode];
+          var stop = stops[fl.tourIdx % stops.length];
+          fl.tourTimer += dt * (fl.speed === 'normal' ? 1.25 : 1.0);
+
+          // Silky quintic ease-in-out transition + logarithmic zoom interpolation (never abrupt!)
+          var from = fl.tourFrom || state.cam;
+          var to = fl.tourTo || stop.cam;
+          var trans = fl.tourTransSec || 2.6;
+          var u = Math.max(0, Math.min(1, fl.tourTimer / trans));
+          var ease = u * u * u * (u * (u * 6 - 15) + 10);
+
+          state.camTarget.tx = from.tx + (to.tx - from.tx) * ease;
+          state.camTarget.ty = from.ty + (to.ty - from.ty) * ease;
+          state.camTarget.tz = from.tz + (to.tz - from.tz) * ease;
+          state.camTarget.zoom = Math.exp(Math.log(Math.max(0.3, from.zoom)) * (1 - ease) + Math.log(Math.max(0.3, to.zoom)) * ease);
+
+          // Gently blend in subtle cinematic drift after arriving
+          var driftT = Math.max(0, fl.tourTimer - trans * 0.72);
+          var driftBlend = Math.min(1, driftT / 1.6);
+          state.camTarget.yaw = from.yaw + (to.yaw - from.yaw) * ease + Math.sin(driftT * 0.42) * 0.14 * driftBlend;
+          state.camTarget.pitch = Math.max(0.22, Math.min(1.05, from.pitch + (to.pitch - from.pitch) * ease + Math.sin(driftT * 0.34) * 0.025 * driftBlend));
+
+          if (fl.tourTimer >= stop.duration + 0.8) {
+            enterTourStop(fl.tourIdx + 1);
+          }
+        }
+      }
+
       function tick(ts) {
         var dt = Math.min(0.05, (ts - lastTs) / 1000);
         lastTs = ts;
         var simDt = (state.paused || state.reducedMotion) ? 0 : dt;
 
+        // Update autonomous camera flight / story tour
+        updateFlight(dt);
+
         // Smooth camera spring interpolation
-        var lerp = Math.min(1, dt * 7.5);
+        var lerp = Math.min(1, dt * 6.8);
         ['yaw', 'pitch', 'zoom', 'tx', 'ty', 'tz'].forEach(function (k) {
           state.cam[k] += (state.camTarget[k] - state.cam[k]) * lerp;
         });
@@ -2598,6 +2949,7 @@
       var dragMode = 'orbit'; // 'orbit' | 'pan'
       var dragMoved = false;
       var lastX = 0, lastY = 0;
+      var dragVelX = 0, dragVelY = 0;
 
       function drawOrbitPivot(alpha) {
         var th = THEMES[state.theme];
@@ -2653,6 +3005,8 @@
         dragMoved = false;
         lastX = e.clientX;
         lastY = e.clientY;
+        dragVelX = 0;
+        dragVelY = 0;
         state.pivotFlash = 1.0;
         canvas.setPointerCapture(e.pointerId);
       });
@@ -2666,6 +3020,8 @@
           if (Math.abs(dx) + Math.abs(dy) > 3) dragMoved = true;
           lastX = e.clientX;
           lastY = e.clientY;
+          dragVelX = dragVelX * 0.55 + dx * 0.45;
+          dragVelY = dragVelY * 0.55 + dy * 0.45;
           if (dragMode === 'pan') {
             var panScale = 0.012 / Math.max(0.5, state.cam.zoom);
             var cy = Math.cos(state.cam.yaw), sy = Math.sin(state.cam.yaw);
@@ -2684,14 +3040,42 @@
       });
 
       canvas.addEventListener('pointerup', function (e) {
+        var fl = state.flight;
         if (!dragMoved) {
           var hid = hitTest(e.clientX, e.clientY);
           state.selectedId = hid;
           if (hid && INSPECT_INFO[hid]) {
             updateInspector(hid);
+            // During active flight, clicking any 3D block smoothly focuses & orbits around it!
+            if (fl.mode !== 'off' && COMPONENT_ANCHORS[hid]) {
+              var anc = COMPONENT_ANCHORS[hid];
+              state.camTarget.tx = anc.tx;
+              state.camTarget.ty = anc.ty;
+              state.camTarget.tz = anc.tz;
+              state.camTarget.zoom = anc.zoom;
+              fl.baseZoom = anc.zoom;
+              fl.mode = 'orbit';
+              state.pivotFlash = 1.0;
+              syncFlightUI();
+            }
           } else {
-            updateInspector(state.mode === 'single' ? state.activeCam : 'fleet-node');
+            // Clicking empty space during flight nudges the trajectory (or advances Story Tour)
+            if (fl.mode !== 'off') {
+              nudgeTrajectory();
+            } else {
+              updateInspector(state.mode === 'single' ? state.activeCam : 'fleet-node');
+            }
           }
+        } else if (fl.mode !== 'off' && dragMode === 'orbit') {
+          // Flick-to-steer: transfer drag momentum into the orbit flight path!
+          fl.mode = 'orbit';
+          fl.basePitch = state.camTarget.pitch;
+          fl.baseZoom = state.camTarget.zoom;
+          if (Math.abs(dragVelX) > 1.2) {
+            var flick = -dragVelX * 0.055;
+            fl.yawVel = Math.max(-1.6, Math.min(1.6, flick));
+          }
+          syncFlightUI();
         }
         dragging = false;
       });
@@ -2700,6 +3084,9 @@
         e.preventDefault();
         var factor = e.deltaY < 0 ? 1.09 : 0.92;
         state.camTarget.zoom = Math.max(0.55, Math.min(3.0, state.camTarget.zoom * factor));
+        if (state.flight.mode !== 'off') {
+          state.flight.baseZoom = state.camTarget.zoom;
+        }
       }, { passive: false });
 
       /* =========================================================================
@@ -2743,8 +3130,15 @@
         document.getElementById('drawerTitle').textContent = isSingle ? 'Live Valve Simulation' : 'Fleet & Collector Controls';
 
         applyCamera(isSingle ? 'single-overview' : 'fleet-overview');
+        if (state.flight.mode === 'tour') {
+          enterTourStop(0);
+        } else if (state.flight.mode === 'orbit') {
+          state.flight.basePitch = state.camTarget.pitch;
+          state.flight.baseZoom = state.camTarget.zoom;
+        }
         if (!isSingle) updateFleetPresetKpis();
         updateLegend();
+        syncFlightUI();
       }
 
       function updateFleetPresetKpis() {
@@ -2769,7 +3163,15 @@
 
       // Camera focus buttons
       document.querySelectorAll('[data-cam]').forEach(function (btn) {
-        btn.addEventListener('click', function () { applyCamera(btn.getAttribute('data-cam')); });
+        btn.addEventListener('click', function () {
+          applyCamera(btn.getAttribute('data-cam'));
+          if (state.flight.mode === 'tour') state.flight.mode = 'orbit';
+          if (state.flight.mode === 'orbit') {
+            state.flight.basePitch = state.camTarget.pitch;
+            state.flight.baseZoom = state.camTarget.zoom;
+          }
+          syncFlightUI();
+        });
       });
 
       // Fleet Topology Presets
@@ -2783,6 +3185,44 @@
         });
       });
 
+      // Flythrough, Story Tour, Zen Mode & Flight HUD controls
+      document.getElementById('btnFly').addEventListener('click', function () { setFlightMode('orbit'); });
+      document.getElementById('btnTour').addEventListener('click', function () { setFlightMode('tour'); });
+      document.getElementById('btnZen').addEventListener('click', function () {
+        state.flight.zen = !state.flight.zen;
+        syncFlightUI();
+      });
+      document.getElementById('btnExitZen').addEventListener('click', function () {
+        state.flight.zen = false;
+        syncFlightUI();
+      });
+      document.getElementById('btnFlightSpeed').addEventListener('click', function () {
+        state.flight.speed = state.flight.speed === 'slow' ? 'normal' : 'slow';
+        syncFlightUI();
+      });
+      document.getElementById('btnFlightNudge').addEventListener('click', function () {
+        nudgeTrajectory();
+      });
+      document.getElementById('btnFlightStop').addEventListener('click', function () {
+        setFlightMode('off');
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+        var k = e.key.toLowerCase();
+        if (k === 'h') {
+          state.flight.zen = !state.flight.zen;
+          syncFlightUI();
+        } else if (k === 'f') {
+          setFlightMode('orbit');
+        } else if (k === 't') {
+          setFlightMode('tour');
+        } else if (k === 'escape') {
+          if (state.flight.zen) { state.flight.zen = false; syncFlightUI(); }
+          else if (state.flight.mode !== 'off') { setFlightMode('off'); }
+        }
+      });
+
       // Pause & Drawer Toggle & Reset View
       document.getElementById('btnPause').addEventListener('click', function () {
         state.paused = !state.paused;
@@ -2790,8 +3230,10 @@
       });
       document.getElementById('btnDrawer').addEventListener('click', function () {
         document.getElementById('drawer').classList.toggle('collapsed');
+        syncFlightUI();
       });
       document.getElementById('btnResetCam').addEventListener('click', function () {
+        setFlightMode('off');
         applyCamera(state.mode === 'single' ? 'single-overview' : 'fleet-overview');
       });
 
