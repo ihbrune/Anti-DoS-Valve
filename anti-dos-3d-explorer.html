@@ -956,8 +956,8 @@
           <div class="kpi-val info" id="kpiNodes">3</div>
         </div>
         <div class="kpi">
-          <div class="kpi-label">Valves / Node</div>
-          <div class="kpi-val good" id="kpiValves">3</div>
+          <div class="kpi-label">Mitigation</div>
+          <div class="kpi-val warn" id="kpiMitigation">STANDBY</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Storage Engine</div>
@@ -2434,8 +2434,190 @@
       }
 
       /* =========================================================================
-       * 7. SCENE 2: MULTI-SERVER FLEET & COLLECTOR TOPOLOGY
+       * 7. SCENE 2: MULTI-SERVER FLEET & COLLECTOR TOPOLOGY + LIVE MITIGATION
        * =======================================================================*/
+      var FLEET_NODES = [
+        { name: 'tomcat-node-01', z: -2.1 },
+        { name: 'tomcat-node-02', z:  0.0 },
+        { name: 'tomcat-node-03', z:  2.1 }
+      ];
+
+      var fleetSim = {
+        mitigationActive: false,
+        syncDelay: 0, // brief propagation delay while rule packets race to Layer 1
+        particles: [],
+        badges: [],
+        spawnAccLegit: 0,
+        spawnAccHostile: 0,
+        nodeStrain: [0, 0, 0],
+        nodeShieldFlash: [0, 0, 0]
+      };
+
+      function setFleetMitigation(active) {
+        if (active && state.preset === 'forensics-mcp') {
+          fleetSim.mitigationActive = false;
+          fleetSim.syncDelay = 0;
+          syncFleetMitigationUI();
+          updateInspector('collector-viewer');
+          return;
+        }
+        fleetSim.mitigationActive = active;
+        if (active) {
+          state.flows.rules = true;
+          document.getElementById('chkFlowRules').checked = true;
+          state.rulePulseTimer = 3.2;
+          fleetSim.syncDelay = 0.65;
+          fleetSim.badges.push({ text: 'RULE PUSHED TO 3 NODES', x: -1.1, y: 2.35, z: 0.0, life: 1.7, colorKey: 'rule' });
+        } else {
+          fleetSim.syncDelay = 0;
+          state.rulePulseTimer = 0;
+          fleetSim.badges.push({ text: 'MITIGATION CLEARED', x: -3.3, y: 2.25, z: 0.0, life: 1.3, colorKey: 'hostile' });
+        }
+        syncFleetMitigationUI();
+      }
+
+      function syncFleetMitigationUI() {
+        var btn = document.getElementById('btnPushRule');
+        var kpi = document.getElementById('kpiMitigation');
+        if (state.preset === 'forensics-mcp') {
+          btn.textContent = 'Read-Only Mode (No Rule Push)';
+          kpi.textContent = 'READ-ONLY';
+          kpi.className = 'kpi-val info';
+        } else if (fleetSim.mitigationActive) {
+          btn.textContent = 'Clear Mitigation Rule';
+          kpi.textContent = fleetSim.syncDelay > 0 ? 'SYNCING...' : 'ACTIVE (3/3)';
+          kpi.className = 'kpi-val good';
+        } else {
+          btn.textContent = 'Push Dynamic Mitigation Rule';
+          kpi.textContent = 'STANDBY';
+          kpi.className = 'kpi-val warn';
+        }
+      }
+
+      function updateFleetSim(dt) {
+        if (dt <= 0) return;
+        var isForensics = (state.preset === 'forensics-mcp');
+        if (isForensics) {
+          fleetSim.particles = [];
+          fleetSim.badges = [];
+          return;
+        }
+
+        if (fleetSim.syncDelay > 0) {
+          fleetSim.syncDelay = Math.max(0, fleetSim.syncDelay - dt);
+          if (fleetSim.syncDelay === 0) {
+            fleetSim.nodeShieldFlash = [1, 1, 1];
+            syncFleetMitigationUI();
+          }
+        }
+
+        for (var n = 0; n < 3; n++) {
+          fleetSim.nodeStrain[n] = Math.max(0, fleetSim.nodeStrain[n] - dt * 2.2);
+          fleetSim.nodeShieldFlash[n] = Math.max(0, fleetSim.nodeShieldFlash[n] - dt * 2.2);
+        }
+
+        // Spawn differentiated traffic across all 3 Tomcat nodes
+        fleetSim.spawnAccLegit += dt * 3.8;
+        while (fleetSim.spawnAccLegit >= 1) {
+          fleetSim.spawnAccLegit -= 1;
+          var li = Math.floor(Math.random() * 3);
+          if (fleetSim.particles.length < 90) {
+            fleetSim.particles.push({
+              kind: 'legit',
+              nodeIdx: li,
+              x: -6.1,
+              y: 1.38 + (Math.random() - 0.5) * 0.14,
+              z: FLEET_NODES[li].z - 0.24 + (Math.random() - 0.5) * 0.12,
+              vx: 2.35 + Math.random() * 0.35,
+              vy: 0,
+              vz: 0,
+              checked: false,
+              blocked: false,
+              life: 1.0
+            });
+          }
+        }
+
+        fleetSim.spawnAccHostile += dt * 5.2;
+        while (fleetSim.spawnAccHostile >= 1) {
+          fleetSim.spawnAccHostile -= 1;
+          var hi = Math.floor(Math.random() * 3);
+          if (fleetSim.particles.length < 90) {
+            fleetSim.particles.push({
+              kind: 'hostile',
+              nodeIdx: hi,
+              x: -6.1,
+              y: 1.44 + (Math.random() - 0.5) * 0.14,
+              z: FLEET_NODES[hi].z + 0.24 + (Math.random() - 0.5) * 0.12,
+              vx: 2.55 + Math.random() * 0.4,
+              vy: 0,
+              vz: 0,
+              checked: false,
+              blocked: false,
+              life: 1.0
+            });
+          }
+        }
+
+        var shieldEngaged = fleetSim.mitigationActive && fleetSim.syncDelay <= 0;
+
+        for (var i = fleetSim.particles.length - 1; i >= 0; i--) {
+          var p = fleetSim.particles[i];
+          if (p.blocked) {
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.z += p.vz * dt;
+            p.vy -= 5.2 * dt;
+            p.life -= dt * 1.15;
+            if (p.life <= 0) fleetSim.particles.splice(i, 1);
+            continue;
+          }
+
+          p.x += p.vx * dt;
+
+          // Arrival at Layer 1 (Mitigation & Status Valve front edge: x ~ -4.12)
+          if (!p.checked && p.x >= -4.12) {
+            p.checked = true;
+            if (p.kind === 'hostile' && shieldEngaged) {
+              // Immediately deflected at Layer 1 by the synced Dynamic Mitigation Rule!
+              p.blocked = true;
+              p.vx = -1.55 - Math.random() * 0.65;
+              p.vy = 2.55 + Math.random() * 0.85;
+              p.vz = (Math.random() - 0.5) * 0.7;
+              fleetSim.nodeShieldFlash[p.nodeIdx] = 1.0;
+              if (fleetSim.badges.length < 10) {
+                fleetSim.badges.push({
+                  text: '429',
+                  x: -4.05,
+                  y: 1.65,
+                  z: FLEET_NODES[p.nodeIdx].z + 0.24,
+                  life: 0.95,
+                  colorKey: 'hostile'
+                });
+              }
+              continue;
+            }
+          }
+
+          // Inside the Tomcat 3-Valve Pipeline: descend smoothly through Layers 1 -> 2 -> 3
+          if (p.checked && !p.blocked) {
+            p.y -= dt * 1.45;
+            if (p.kind === 'hostile' && p.y < 1.05 && p.y > 0.35) {
+              fleetSim.nodeStrain[p.nodeIdx] = Math.min(1, fleetSim.nodeStrain[p.nodeIdx] + dt * 2.8);
+            }
+            if (p.x >= -2.55 || p.y <= 0.28) {
+              fleetSim.particles.splice(i, 1);
+            }
+          }
+        }
+
+        for (var b = fleetSim.badges.length - 1; b >= 0; b--) {
+          fleetSim.badges[b].y += dt * 0.75;
+          fleetSim.badges[b].life -= dt * 0.95;
+          if (fleetSim.badges[b].life <= 0) fleetSim.badges.splice(b, 1);
+        }
+      }
+
       function buildFleetScene(timeSec) {
         var th = THEMES[state.theme];
         drawFloorGrid(8, 1);
@@ -2445,16 +2627,21 @@
         var isSingle = (state.preset === 'single-sqlite');
         var isProd = (state.preset === 'prod-pg');
         var ruleBoost = state.rulePulseTimer > 0;
+        var shieldEngaged = fleetSim.mitigationActive && fleetSim.syncDelay <= 0 && !isForensics;
 
         // 3 Neutral Tomcat Server Nodes on the left
-        var nodes = [
-          { name: 'tomcat-node-01', z: -2.1 },
-          { name: 'tomcat-node-02', z:  0.0 },
-          { name: 'tomcat-node-03', z:  2.1 }
-        ];
+        var nodes = FLEET_NODES;
+
+        if (!isForensics && state.cam.zoom < 1.8) {
+          queueLabel('Legitimate Traffic', 'Allowed through pipeline', -5.75, 0.55, -2.55, th.friendly, 1);
+          queueLabel('Distributed Botnet', shieldEngaged ? 'Blocked at Layer 1 (429)' : 'Hits Layers 2 & 3', -5.75, 0.55, 2.55, th.hostile, 1);
+        }
 
         nodes.forEach(function (nd, idx) {
           var nx = -3.3;
+          var strain = fleetSim.nodeStrain[idx];
+          var shieldFlash = fleetSim.nodeShieldFlash[idx];
+
           // Server Tower Base
           queueBox({
             x: nx, y: 0.08, z: nd.z, w: 1.9, h: 0.16, d: 1.45,
@@ -2468,46 +2655,65 @@
             x: nx, y: 0.44, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
             colors: isForensics ? th.chassisFill : [th.hostile + '44', th.hostile + '66', th.hostile + '33'],
             edge: isForensics ? th.chassisEdge : th.hostile,
+            lineWidth: strain > 0.25 ? 2.0 : 1.15,
             glass: true,
+            glow: strain > 0.25 ? 12 : 0,
             hitId: 'fleet-blocking'
           });
           // Layer 2 (Middle): Subnet Counter Valve
           queueBox({
             x: nx, y: 0.94, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
             colors: isForensics ? th.chassisFill : [th.poll + '44', th.poll + '66', th.poll + '33'],
-            edge: isForensics ? th.chassisEdge : th.poll,
+            edge: isForensics ? th.chassisEdge : (strain > 0.35 ? th.hostile : th.poll),
+            lineWidth: strain > 0.35 ? 1.8 : 1.15,
             glass: true,
+            glow: strain > 0.35 ? 10 : 0,
             hitId: 'fleet-subnet'
           });
           // Layer 1 (Top): Mitigation & Status Valve
           queueBox({
             x: nx, y: 1.44, z: nd.z, w: 1.55, h: 0.40, d: 1.15,
-            colors: isForensics ? th.chassisFill : [th.rule + '44', th.rule + '66', th.rule + '33'],
-            edge: isForensics ? th.chassisEdge : th.rule,
+            colors: isForensics ? th.chassisFill : (shieldEngaged ? [th.rule + '77', th.rule + '99', th.rule + '55'] : [th.rule + '44', th.rule + '66', th.rule + '33']),
+            edge: isForensics ? th.chassisEdge : (shieldFlash > 0.25 ? '#ffffff' : th.rule),
+            lineWidth: shieldEngaged ? 2.1 : 1.25,
             glass: true,
-            glow: ruleBoost ? 16 : 0,
+            glow: (ruleBoost || shieldEngaged || shieldFlash > 0.2) ? 16 : 0,
             hitId: 'fleet-mitigation'
           });
 
-          // Incoming traffic stream into each Tomcat (unless offline forensics)
+          // Subtle incoming lane guides on floor for Legit (top) & Hostile (bottom)
           if (!isForensics) {
-            queueBeam({
-              from: { x: -5.4, y: 0.9, z: nd.z },
-              to: { x: nx - 0.85, y: 0.9, z: nd.z },
-              arcY: 0.1,
-              color: th.friendly,
-              alpha: 0.45,
-              width: 1.6,
-              pulses: 1,
-              speed: 0.65 + idx * 0.08
-            }, timeSec);
+            [
+              { zOff: -0.24, color: th.friendly },
+              { zOff:  0.24, color: th.hostile }
+            ].forEach(function (ln) {
+              var p1 = project(-6.1, 0.04, nd.z + ln.zOff);
+              var p2 = project(nx - 0.85, 0.04, nd.z + ln.zOff);
+              pushDraw(12, function () {
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+                ctx.strokeStyle = ln.color;
+                ctx.globalAlpha = 0.28;
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                ctx.restore();
+              });
+            });
           }
 
-          queueLabel(nd.name, isForensics ? 'Decoupled (Offline)' : '3-Valve Pipeline', nx, 1.98, nd.z, isForensics ? null : th.nodeEdge, 2);
+          queueLabel(
+            nd.name,
+            isForensics ? 'Decoupled (Offline)' : (shieldEngaged ? 'MITIGATION ACTIVE' : '3-Valve Pipeline'),
+            nx, 1.98, nd.z,
+            isForensics ? null : (shieldEngaged ? th.rule : th.nodeEdge),
+            2
+          );
 
           // Detailed layer callouts when zoomed into Pipeline
           if (idx === 0 && state.cam.zoom >= 1.35) {
-            queueLabel('1. Mitigation & Status Valve', 'Dynamic Rules + /antidos-status', nx + 1.55, 1.48, nd.z, th.rule, 3);
+            queueLabel('1. Mitigation & Status Valve', shieldEngaged ? 'Blocking Botnet (HTTP 429)' : 'Dynamic Rules + /antidos-status', nx + 1.55, 1.48, nd.z, th.rule, 3);
             queueLabel('2. Subnet Counter Valve', '/24 & /64 Proxy Detection', nx + 1.55, 0.96, nd.z, th.poll, 3);
             queueLabel('3. App-Blocking Valve', 'Per-IP HTTP 429 Protection', nx + 1.55, 0.44, nd.z, th.hostile, 3);
           }
@@ -2683,6 +2889,46 @@
             }, timeSec);
           }
         }
+
+        // Render Live Differentiated Fleet Request Particles & 429 Deflection Badges
+        fleetSim.particles.forEach(function (p) {
+          var color = p.kind === 'legit' ? th.friendly : th.hostile;
+          var sp = project(p.x, p.y, p.z);
+          var r = Math.max(3.0, 4.8 * state.cam.zoom * 0.82);
+          pushDraw(sp.depth - 0.4, function () {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0.15, p.life);
+            if (th.glow > 0 || p.blocked) {
+              ctx.shadowColor = color;
+              ctx.shadowBlur = p.blocked ? 12 : th.glow;
+            }
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.roundRect(sp.x - r, sp.y - r, r * 2, r * 2, 2.2);
+            ctx.fill();
+            ctx.restore();
+          });
+        });
+
+        fleetSim.badges.forEach(function (b) {
+          var sp = project(b.x, b.y, b.z);
+          var c = th[b.colorKey] || th.hostile;
+          pushDraw(-60, function () {
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, b.life);
+            ctx.font = '700 10px ui-monospace, SFMono-Regular, monospace';
+            var w = ctx.measureText(b.text).width + 10;
+            ctx.fillStyle = c;
+            ctx.beginPath();
+            ctx.roundRect(sp.x - w * 0.5, sp.y - 9, w, 17, 4);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(b.text, sp.x, sp.y);
+            ctx.restore();
+          });
+        });
       }
 
       /* =========================================================================
@@ -2711,10 +2957,12 @@
               { c: th.marked,   t: 'Retained Carryover' }
             ]
           : [
-              { c: th.poll,    t: 'Status Polling' },
-              { c: th.persist, t: 'DB Persistence' },
-              { c: th.rule,    t: 'Dynamic Rule Sync' },
-              { c: th.mcp,     t: 'AI /mcp Forensics' }
+              { c: th.friendly, t: 'Legitimate Traffic' },
+              { c: th.hostile,  t: 'Botnet / Blocked 429' },
+              { c: th.poll,     t: 'Status Polling' },
+              { c: th.persist,  t: 'DB Persistence' },
+              { c: th.rule,     t: 'Dynamic Rule Sync' },
+              { c: th.mcp,      t: 'AI /mcp Forensics' }
             ];
         el.innerHTML = items.map(function (it) {
           return '<span class="legend-item"><span class="dot" style="background:' + it.c + '"></span>' + it.t + '</span>';
@@ -2785,9 +3033,9 @@
         }
 
         if (stop.triggerRule && state.preset !== 'forensics-mcp') {
-          state.flows.rules = true;
-          document.getElementById('chkFlowRules').checked = true;
-          state.rulePulseTimer = 3.2;
+          setFleetMitigation(true);
+        } else if (state.mode === 'fleet' && fl.tourIdx === 0 && fleetSim.mitigationActive) {
+          setFleetMitigation(false);
         }
         syncFlightUI();
       }
@@ -2896,6 +3144,8 @@
 
         if (state.mode === 'single') {
           updateSingleSim(simDt, ts);
+        } else {
+          updateFleetSim(simDt);
         }
 
         // Update KPI DOM at ~10Hz for smooth real-time countdown
@@ -3148,7 +3398,11 @@
         document.getElementById('kpiNodes').textContent = p === 'forensics-mcp' ? '0 (Offline)' : '3';
         if (p === 'single-sqlite') updateInspector('collector-full');
         else if (p === 'prod-pg') updateInspector('collector-operator');
-        else updateInspector('collector-viewer');
+        else {
+          fleetSim.mitigationActive = false;
+          updateInspector('collector-viewer');
+        }
+        syncFleetMitigationUI();
       }
 
       // Theme buttons
@@ -3314,9 +3568,7 @@
           updateInspector('collector-viewer');
           return;
         }
-        state.flows.rules = true;
-        document.getElementById('chkFlowRules').checked = true;
-        state.rulePulseTimer = 3.2;
+        setFleetMitigation(!fleetSim.mitigationActive);
         updateInspector('fleet-mitigation');
       });
 
