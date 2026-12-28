@@ -2880,4 +2880,45 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.topSurgingAsns[0].asOrg")
 						.value("Example Cloud Corp (mixed: Zeta Crawler Bot)"));
 	}
+
+	@Test
+	void globalCounterScopeValveExposedAndExplainsEmptyTimeline() throws Exception {
+		jdbcTemplate.update(
+				"INSERT INTO monitored_valves (server_id, valve_name, pipeline_order, monitor_mode, allowed_requests_per_slot, slot_length, number_of_slots, counter_scope, relevant_auth_scope, active_sample_threshold, is_active, last_updated_at) "
+						+ "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				"edge-node-01", "LAST-DEFENSE", 8, "BLOCKING", 300, 5, 20, "GLOBAL", "UNAUTHENTICATED_ONLY", 0, 1,
+				Timestamp.from(Instant.now()));
+
+		// 1. get_collector_overview exposes counterScope='GLOBAL'
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":225,"method":"tools/call","params":{"name":"get_collector_overview","arguments":{"hours":24}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.monitoredValves[?(@.valveName=='LAST-DEFENSE')].counterScope",
+						hasItem("GLOBAL")));
+
+		// 2. monitored_valves schema includes counter_scope
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":226,"method":"tools/call","params":{"name":"get_forensic_reference","arguments":{"topic":"schema","table":"monitored_valves"}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.columns", containsString("counter_scope")));
+
+		// 3. summarize_traffic_timeline returns slot_snapshots note when GLOBAL valve has no rollups
+		mockMvc.perform(post("/mcp")
+						.contentType(MediaType.APPLICATION_JSON)
+						.content("""
+								{"jsonrpc":"2.0","id":227,"method":"tools/call","params":{"name":"summarize_traffic_timeline","arguments":{"hours":24,"servers":["edge-node-01"],"valves":["LAST-DEFENSE"]}}}
+								"""))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.result.structuredContent.totals.totalRequests").value(0))
+				.andExpect(jsonPath("$.result.structuredContent.notes",
+						hasItem(containsString("counterScope=GLOBAL"))))
+				.andExpect(jsonPath("$.result.structuredContent.notes",
+						hasItem(containsString("slot_snapshots"))));
+	}
 }

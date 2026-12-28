@@ -104,7 +104,7 @@ public class CollectorKnowledgeProvider {
 		m.put("client_subnet_rollups", "`id`, `bucket_start`, `bucket_end`, `bucket_minutes`, `server_id`, `valve_name`, `subnet_group`, `total_requests`, `active_requests`, `blocked_requests`, `marked_requests`, `distinct_clients`, `distinct_user_agents`, `min_requests_per_client`, `max_requests_per_client`, `slots_active_count`, `asn`, `as_org`, `country_code`, `client_type`, `returning_requests`, `returning_tracked_requests`, `authenticated_requests`, `authenticated_tracked_requests`, `ua_mismatch_requests`");
 		m.put("subnet_profiles", "`subnet_group`, `first_seen_at`, `last_seen_at`, `days_observed`, `days_dormant`, `baseline_daily_avg`, `peak_daily_requests`, `total_requests`, `last_24h_requests`, `total_blocked_requests`, `last_24h_blocked_requests`, `total_marked_requests`, `last_24h_marked_requests`, `last_24h_surge`, `asn`, `as_org`, `country_code`, `client_type`");
 		m.put("slot_snapshots", "`id`, `server_id`, `valve_name`, `slot_key`, `start_time`, `end_time`, `total_requests`, `active_counters`, `blocked_counters`, `marked_counters`, `is_completed`");
-		m.put("monitored_valves", "`server_id`, `valve_name`, `pipeline_order`, `monitor_mode`, `simulation_mode`, `allowed_requests_per_slot`, `slot_length`, `number_of_slots`, `ipv4_subnet_mask`, `ipv6_subnet_mask`, `always_allowed_ips`, `always_forbidden_ips`, `relevant_paths`, `non_relevant_paths`, `relevant_auth_scope`, `active_sample_threshold`, `visitor_cookie_enabled`, `auth_tracking_mode`, `dynamic_mitigation_enabled`, `is_active`");
+		m.put("monitored_valves", "`server_id`, `valve_name`, `pipeline_order`, `monitor_mode`, `simulation_mode`, `allowed_requests_per_slot`, `slot_length`, `number_of_slots`, `counter_scope` (`CLIENT`|`GLOBAL`), `ipv4_subnet_mask`, `ipv6_subnet_mask`, `always_allowed_ips`, `always_forbidden_ips`, `relevant_paths`, `non_relevant_paths`, `relevant_auth_scope`, `active_sample_threshold`, `visitor_cookie_enabled`, `auth_tracking_mode`, `dynamic_mitigation_enabled`, `is_active`");
 		m.put("endpoint_heartbeats", "`server_id`, `url`, `online`, `last_poll_at`, `last_success_at`, `last_error`, `valves_count`");
 		m.put("network_annotations", "`id`, `target_type` (`ASN`|`SUBNET`), `target_key`, `asn`, `subnet_group`, `verdict` (`LEGITIMATE`|`INTERNAL`|`SUSPICIOUS`|`MALICIOUS`|`INFO`), `note_markdown`, `updated_at`");
 		m.put("daily_reports", "`id`, `report_date` (`YYYY-MM-DD`), `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `server_count`, `incident_count`, `report_markdown`");
@@ -966,6 +966,7 @@ public class CollectorKnowledgeProvider {
 					vm.put("allowedRequestsPerSlot", v.allowedRequestsPerSlot());
 					vm.put("slotLengthSeconds", v.slotLength());
 					vm.put("numberOfSlots", v.numberOfSlots());
+					vm.put("counterScope", v.counterScope());
 					vm.put("ipv4SubnetMask", v.ipv4SubnetMask());
 					vm.put("ipv6SubnetMask", v.ipv6SubnetMask());
 					vm.put("activeSampleThreshold", v.activeSampleThreshold());

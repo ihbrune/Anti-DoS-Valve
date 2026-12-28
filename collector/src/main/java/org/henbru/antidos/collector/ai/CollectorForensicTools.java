@@ -971,6 +971,31 @@ public class CollectorForensicTools {
 		}
 		if (buckets.isEmpty()) {
 			notes.add("No rollup data matched the filters in this window. Check analysisWindow and the applied filters.");
+			if (valves != null && !valves.isEmpty() && monitoredValveRepository != null) {
+				try {
+					boolean hasGlobal = false;
+					boolean hasZeroThreshold = false;
+					for (MonitoredValve v : monitoredValveRepository.findAll()) {
+						boolean serverMatch = servers == null || servers.isEmpty()
+								|| servers.stream().anyMatch(s -> s.equalsIgnoreCase(v.serverId()));
+						boolean valveMatch = valves.stream().anyMatch(vn -> vn.equalsIgnoreCase(v.valveName()));
+						if (serverMatch && valveMatch) {
+							if ("GLOBAL".equalsIgnoreCase(v.counterScope())) {
+								hasGlobal = true;
+							}
+							if (v.activeSampleThreshold() <= 0) {
+								hasZeroThreshold = true;
+							}
+						}
+					}
+					if (hasGlobal) {
+						notes.add("Matched valve(s) use counterScope=GLOBAL (single aggregate counter across all clients) and do not emit per-subnet client_subnet_rollups unless requests are blocked or marked; query slot_snapshots via execute_forensic_sql to inspect total valve load.");
+					} else if (hasZeroThreshold) {
+						notes.add("Matched valve(s) have activeSampleThreshold=0 and only write client_subnet_rollups when requests are blocked or marked; query slot_snapshots via execute_forensic_sql to inspect active traffic load.");
+					}
+				} catch (Exception ignored) {
+				}
+			}
 		}
 
 		Map<String, Object> filters = new LinkedHashMap<>();
@@ -2629,6 +2654,9 @@ public class CollectorForensicTools {
 		m.put("simulationMode", v.simulationMode());
 		m.put("allowedRequestsPerSlot", v.allowedRequestsPerSlot());
 		m.put("slotLength", v.slotLength());
+		if (v.counterScope() != null && !"CLIENT".equalsIgnoreCase(v.counterScope())) {
+			m.put("counterScope", v.counterScope());
+		}
 		m.put("relevantAuthScope", v.relevantAuthScope());
 		m.put("activeSampleThreshold", v.activeSampleThreshold());
 		m.put("dynamicMitigationEnabled", v.dynamicMitigationEnabled());
