@@ -4,9 +4,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.security.CollectorAuthContext;
@@ -85,6 +87,7 @@ public class MitigationController {
 			@RequestParam(value = "ttlMinutes", required = false) Integer prefillTtlMinutes,
 			@RequestParam(value = "source", required = false) String prefillSource,
 			@RequestParam(value = "prefillUa", required = false) String prefillUa,
+			@RequestParam(value = "filterAsn", required = false) String filterAsn,
 			Model model) {
 
 		String effectiveRequestTab = tab;
@@ -99,6 +102,7 @@ public class MitigationController {
 		populateMitigationModel(model, effectiveRequestTab, historySearch, historyStatus, historyPage, historyLimit,
 				uaHistorySearch, uaHistoryStatus, uaHistoryPage, uaHistoryLimit,
 				auditSearch, auditAction, auditActor, auditTargetType, auditPage, auditLimit, null, null);
+		model.addAttribute("initialFilterAsn", filterAsn != null ? filterAsn.trim() : "");
 		int defaultTtl = (prefillTtlMinutes != null && prefillTtlMinutes > 0)
 				? prefillTtlMinutes
 				: properties.getDefaultMitigationTtlMinutes();
@@ -140,10 +144,12 @@ public class MitigationController {
 			@RequestParam(value = "auditTargetType", defaultValue = "ALL") String auditTargetType,
 			@RequestParam(value = "auditPage", defaultValue = "1") int auditPage,
 			@RequestParam(value = "auditLimit", defaultValue = "50") int auditLimit,
+			@RequestParam(value = "filterAsn", required = false) String filterAsn,
 			Model model) {
 		populateMitigationModel(model, tab, historySearch, historyStatus, historyPage, historyLimit,
 				uaHistorySearch, uaHistoryStatus, uaHistoryPage, uaHistoryLimit,
 				auditSearch, auditAction, auditActor, auditTargetType, auditPage, auditLimit, null, null);
+		model.addAttribute("initialFilterAsn", filterAsn != null ? filterAsn.trim() : "");
 		return "fragments/mitigation-content :: mitigationDashboard";
 	}
 
@@ -330,6 +336,35 @@ public class MitigationController {
 		populateMitigationModel(model,
 				"Revoked " + count + " rule(s) in batch '" + batchId + "' and synchronized to fleet.",
 				null);
+		return "fragments/mitigation-content :: mitigationDashboard";
+	}
+
+	@PostMapping("/mitigation/asn/revoke")
+	public String revokeByAsn(
+			@RequestParam("asn") long asn,
+			@RequestParam(value = "reason", required = false) String reason,
+			@RequestParam(value = "tab", defaultValue = "active") String tab,
+			HttpServletResponse response,
+			Model model) {
+		String targetTab = "overview".equalsIgnoreCase(tab) ? "overview" : "active";
+		if (rejectViewerMutation(response, model, "Revoking ASN mitigation rules", targetTab)) {
+			return "fragments/mitigation-content :: mitigationDashboard";
+		}
+		if (asn <= 0) {
+			populateTabModel(model, targetTab, null, "Invalid ASN specified for revocation.");
+			return "fragments/mitigation-content :: mitigationDashboard";
+		}
+		String actor = CollectorAuthContext.getEffectiveActor(properties.getMode().isOperator() ? "OPERATOR" : "ADMIN");
+		int count = mitigationService.revokeByAsn(asn, reason, actor);
+		if (count > 0) {
+			populateTabModel(model, targetTab,
+					"Revoked all " + count + " active CIDR rule(s) for ASN " + asn + " and synchronized to fleet.",
+					null);
+		} else {
+			populateTabModel(model, targetTab,
+					"No active CIDR rules found for ASN " + asn + ".",
+					null);
+		}
 		return "fragments/mitigation-content :: mitigationDashboard";
 	}
 
@@ -957,6 +992,7 @@ public class MitigationController {
 		long totalDynamicHits = activeRules.stream()
 				.mapToLong(MitigationRule::totalBlockedHits)
 				.sum();
+		ActiveCidrStats activeCidrStats = computeActiveCidrStats(activeRules);
 
 		// Collect distinct active batch metadata for quick batch overview & revocation
 		Map<String, ActiveBatchSummary> activeBatches = new LinkedHashMap<>();
@@ -1116,6 +1152,7 @@ public class MitigationController {
 		model.addAttribute("persistentCount", persistentCount);
 		model.addAttribute("deterredCount", deterredCount);
 		model.addAttribute("totalDynamicHits", totalDynamicHits);
+		model.addAttribute("activeCidrStats", activeCidrStats);
 		model.addAttribute("activeBatches", activeBatches.values());
 		model.addAttribute("defaultTtlMinutes", properties.getDefaultMitigationTtlMinutes());
 		AutoMitigationService.EffectiveAutoSettings autoConfig = autoMitigationService.getEffectiveSettings();
@@ -1173,6 +1210,266 @@ public class MitigationController {
 			long remM = min % 60;
 			return remM > 0 ? h + "h " + remM + "m" : h + "h";
 		}
+	}
+
+	/**
+	 * Aggregated prefix-length bucket (e.g. IPv4 {@code /16}, IPv4 {@code /24}, IPv6 {@code /64})
+	 * across active dynamic CIDR rules.
+	 */
+	public record PrefixBreakdownEntry(
+			int ipVersion,
+			int prefixLength,
+			int ruleCount
+	) {
+		public int getIpVersion() { return ipVersion; }
+		public int getPrefixLength() { return prefixLength; }
+		public int getRuleCount() { return ruleCount; }
+
+		public String filterKey() {
+			return "v" + ipVersion + "/" + prefixLength;
+		}
+
+		public String getFilterKey() { return filterKey(); }
+
+		public String displayLabel(boolean hasMixedVersions) {
+			if (ipVersion == 6) {
+				return "/" + prefixLength + " (v6)";
+			}
+			if (hasMixedVersions && prefixLength == 32) {
+				return "/32 (v4)";
+			}
+			return "/" + prefixLength;
+		}
+
+		public String getShortLabel() {
+			return ipVersion == 6 ? "/" + prefixLength + " (v6)" : "/" + prefixLength;
+		}
+	}
+
+	/**
+	 * Per-ASN summary aggregated across all currently active CIDR mitigation rules.
+	 */
+	public record ActiveAsnSummary(
+			Long asn,
+			String asnOrganization,
+			int ruleCount,
+			int ipv4Count,
+			int ipv6Count,
+			int persistentCount,
+			int deterredCount,
+			int observingCount,
+			int autoCount,
+			int manualCount,
+			long totalBlockedHits,
+			List<PrefixBreakdownEntry> prefixBreakdown,
+			Instant latestExpiresAt
+	) {
+		public Long getAsn() { return asn; }
+		public String getAsnOrganization() { return asnOrganization; }
+		public int getRuleCount() { return ruleCount; }
+		public int getIpv4Count() { return ipv4Count; }
+		public int getIpv6Count() { return ipv6Count; }
+		public int getPersistentCount() { return persistentCount; }
+		public int getDeterredCount() { return deterredCount; }
+		public int getObservingCount() { return observingCount; }
+		public int getAutoCount() { return autoCount; }
+		public int getManualCount() { return manualCount; }
+		public long getTotalBlockedHits() { return totalBlockedHits; }
+		public List<PrefixBreakdownEntry> getPrefixBreakdown() { return prefixBreakdown; }
+		public Instant getLatestExpiresAt() { return latestExpiresAt; }
+
+		public boolean isKnownAsn() {
+			return asn != null && asn > 0;
+		}
+
+		public String filterKey() {
+			return isKnownAsn() ? String.valueOf(asn) : "UNASSIGNED";
+		}
+
+		public String getFilterKey() { return filterKey(); }
+
+		public String displayOrg() {
+			if (asnOrganization != null && !asnOrganization.isBlank()) {
+				return asnOrganization;
+			}
+			return isKnownAsn() ? "Unknown Organization" : "No ASN metadata";
+		}
+
+		public String getDisplayOrg() { return displayOrg(); }
+
+		public boolean hasMixedVersions() {
+			return ipv4Count > 0 && ipv6Count > 0;
+		}
+	}
+
+	/**
+	 * Aggregated statistics across all currently active dynamic CIDR rules:
+	 * total counts, IPv4/IPv6 split, prefix-length breakdown, and per-ASN summary.
+	 */
+	public record ActiveCidrStats(
+			int totalRules,
+			int distinctAsnCount,
+			int unassignedAsnRuleCount,
+			int ipv4Count,
+			int ipv6Count,
+			int autoCount,
+			int manualCount,
+			int observingCount,
+			List<PrefixBreakdownEntry> prefixBreakdown,
+			List<ActiveAsnSummary> asnSummaries
+	) {
+		public int getTotalRules() { return totalRules; }
+		public int getDistinctAsnCount() { return distinctAsnCount; }
+		public int getUnassignedAsnRuleCount() { return unassignedAsnRuleCount; }
+		public int getIpv4Count() { return ipv4Count; }
+		public int getIpv6Count() { return ipv6Count; }
+		public int getAutoCount() { return autoCount; }
+		public int getManualCount() { return manualCount; }
+		public int getObservingCount() { return observingCount; }
+		public List<PrefixBreakdownEntry> getPrefixBreakdown() { return prefixBreakdown; }
+		public List<ActiveAsnSummary> getAsnSummaries() { return asnSummaries; }
+
+		public boolean hasMixedVersions() {
+			return ipv4Count > 0 && ipv6Count > 0;
+		}
+
+		public List<ActiveAsnSummary> topAsnSummaries(int limit) {
+			if (asnSummaries == null || asnSummaries.size() <= limit) {
+				return asnSummaries != null ? asnSummaries : List.of();
+			}
+			return asnSummaries.subList(0, limit);
+		}
+	}
+
+	static ActiveCidrStats computeActiveCidrStats(List<MitigationRule> activeRules) {
+		if (activeRules == null || activeRules.isEmpty()) {
+			return new ActiveCidrStats(0, 0, 0, 0, 0, 0, 0, 0, List.of(), List.of());
+		}
+
+		// Keyed by (ipVersion * 1000 + prefixLength) so IPv4 comes before IPv6 and broader prefixes come first
+		TreeMap<Integer, Integer> globalPrefixes = new TreeMap<>();
+		int ipv4Count = 0;
+		int ipv6Count = 0;
+		int autoCount = 0;
+		int manualCount = 0;
+		int observingCount = 0;
+		int unassignedAsnRules = 0;
+
+		final class AsnBucket {
+			final Long asn;
+			String org;
+			int ruleCount;
+			int ipv4;
+			int ipv6;
+			int persistent;
+			int deterred;
+			int observing;
+			int autoCnt;
+			int manualCnt;
+			long hits;
+			Instant latestExpires;
+			final TreeMap<Integer, Integer> prefixes = new TreeMap<>();
+
+			AsnBucket(Long asn) {
+				this.asn = asn;
+			}
+		}
+
+		Map<Long, AsnBucket> buckets = new LinkedHashMap<>();
+		for (MitigationRule r : activeRules) {
+			int ver = r.ipVersion() == 6 ? 6 : 4;
+			int pLen = r.prefixLength();
+			int prefixSortKey = ver * 1000 + pLen;
+			globalPrefixes.merge(prefixSortKey, 1, Integer::sum);
+
+			if (ver == 6) {
+				ipv6Count++;
+			} else {
+				ipv4Count++;
+			}
+			boolean isAuto = r.source() != null && r.source().toUpperCase(java.util.Locale.ROOT).startsWith("AUTO");
+			if (isAuto) {
+				autoCount++;
+			} else {
+				manualCount++;
+			}
+
+			boolean isPersistent = MitigationRule.DETERRENCE_PERSISTENT.equals(r.deterrenceState());
+			boolean isDeterred = MitigationRule.DETERRENCE_DETERRED.equals(r.deterrenceState());
+			if (!isPersistent && !isDeterred) {
+				observingCount++;
+			}
+
+			Long effAsn = r.effectiveAsn();
+			if (effAsn == null) {
+				unassignedAsnRules++;
+			}
+			AsnBucket b = buckets.computeIfAbsent(effAsn, AsnBucket::new);
+			b.ruleCount++;
+			if (ver == 6) b.ipv6++; else b.ipv4++;
+			if (isPersistent) b.persistent++;
+			else if (isDeterred) b.deterred++;
+			else b.observing++;
+			if (isAuto) b.autoCnt++; else b.manualCnt++;
+			b.hits += Math.max(0L, r.totalBlockedHits());
+			b.prefixes.merge(prefixSortKey, 1, Integer::sum);
+			if (r.expiresAt() != null && (b.latestExpires == null || r.expiresAt().isAfter(b.latestExpires))) {
+				b.latestExpires = r.expiresAt();
+			}
+			if ((b.org == null || b.org.isBlank()) && r.asnOrganization() != null && !r.asnOrganization().isBlank()) {
+				b.org = r.asnOrganization().trim();
+			}
+		}
+
+		List<PrefixBreakdownEntry> globalPrefixList = toPrefixBreakdown(globalPrefixes);
+
+		List<ActiveAsnSummary> asnSummaries = buckets.values().stream()
+				.map(b -> new ActiveAsnSummary(
+						b.asn,
+						b.org,
+						b.ruleCount,
+						b.ipv4,
+						b.ipv6,
+						b.persistent,
+						b.deterred,
+						b.observing,
+						b.autoCnt,
+						b.manualCnt,
+						b.hits,
+						toPrefixBreakdown(b.prefixes),
+						b.latestExpires
+				))
+				.sorted(Comparator
+						.comparing((ActiveAsnSummary s) -> !s.isKnownAsn()) // known ASNs first, unassigned last
+						.thenComparing(Comparator.comparingInt(ActiveAsnSummary::ruleCount).reversed())
+						.thenComparing(Comparator.comparingLong(ActiveAsnSummary::totalBlockedHits).reversed())
+						.thenComparing(s -> s.asn() != null ? s.asn() : Long.MAX_VALUE))
+				.toList();
+
+		int distinctKnownAsns = (int) asnSummaries.stream().filter(ActiveAsnSummary::isKnownAsn).count();
+
+		return new ActiveCidrStats(
+				activeRules.size(),
+				distinctKnownAsns,
+				unassignedAsnRules,
+				ipv4Count,
+				ipv6Count,
+				autoCount,
+				manualCount,
+				observingCount,
+				globalPrefixList,
+				asnSummaries
+		);
+	}
+
+	private static List<PrefixBreakdownEntry> toPrefixBreakdown(TreeMap<Integer, Integer> prefixCounts) {
+		List<PrefixBreakdownEntry> list = new ArrayList<>(prefixCounts.size());
+		for (Map.Entry<Integer, Integer> e : prefixCounts.entrySet()) {
+			int ver = e.getKey() / 1000;
+			int pLen = e.getKey() % 1000;
+			list.add(new PrefixBreakdownEntry(ver, pLen, e.getValue()));
+		}
+		return List.copyOf(list);
 	}
 
 	private static List<String> parseInputCidrs(String input) {

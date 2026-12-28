@@ -1735,7 +1735,8 @@ html[data-theme="light"] .theme-icon-moon {
     font-weight: 700;
 }
 
-.active-filter-pill {
+.active-filter-pill,
+.active-prefix-pill {
     padding: 3px 10px;
     font-size: 11px;
     font-weight: 600;
@@ -1747,12 +1748,14 @@ html[data-theme="light"] .theme-icon-moon {
     transition: all 0.15s ease;
 }
 
-.active-filter-pill:hover {
+.active-filter-pill:hover,
+.active-prefix-pill:hover {
     border-color: var(--color-primary);
     color: var(--text-primary);
 }
 
-.active-filter-pill.active {
+.active-filter-pill.active,
+.active-prefix-pill.active {
     background: rgba(56, 189, 248, 0.18);
     border-color: var(--color-primary);
     color: var(--color-primary);

@@ -619,7 +619,9 @@ public class AutoMitigationService {
 							reason,
 							MitigationRule.SOURCE_AUTO_CARPET,
 							batchId,
-							"AUTO_ENGINE"
+							"AUTO_ENGINE",
+							c.asn(),
+							c.asOrg()
 					);
 					recordRepeatOffenderBlocks(groupSubnets, now);
 					if (notificationService != null) {

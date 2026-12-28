@@ -75,8 +75,30 @@
                 <div class="stat-card">
                     <div class="stat-label">Active Dynamic CIDR Blocks</div>
                     <div class="stat-value danger" th:text="${activeRules != null ? activeRules.size() : 0}">0</div>
-                    <div style="font-size: 12px; color: var(--text-secondary); margin-top: 6px;">
+                    <div th:if="${activeCidrStats == null or activeCidrStats.totalRules == 0}"
+                        style="font-size: 12px; color: var(--text-secondary); margin-top: 6px;">
                         Server-wide CIDR rules currently enforced
+                    </div>
+                    <div th:if="${activeCidrStats != null and activeCidrStats.totalRules > 0}"
+                        style="font-size: 11.5px; color: var(--text-secondary); margin-top: 6px;">
+                        <div style="margin-bottom: 4px;">
+                            <strong th:text="${activeCidrStats.distinctAsnCount}">0</strong>
+                            <span th:text="${activeCidrStats.distinctAsnCount == 1 ? 'ASN' : 'ASNs'}">ASNs</span>
+                            <span th:if="${activeCidrStats.unassignedAsnRuleCount > 0}"
+                                style="color: var(--text-muted);"
+                                th:text="' (+' + ${activeCidrStats.unassignedAsnRuleCount} + ' unassigned)'"></span>
+                            <span th:if="${activeCidrStats.hasMixedVersions()}">
+                                &bull; <span th:text="${activeCidrStats.ipv4Count} + ' IPv4 / ' + ${activeCidrStats.ipv6Count} + ' IPv6'"></span>
+                            </span>
+                        </div>
+                        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                            <span th:each="p : ${activeCidrStats.prefixBreakdown}"
+                                class="badge badge-secondary"
+                                style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 6px;"
+                                th:text="${p.ruleCount} + '× ' + ${p.displayLabel(activeCidrStats.hasMixedVersions())}">
+                                24× /24
+                            </span>
+                        </div>
                     </div>
                 </div>
                 <div class="stat-card">
@@ -234,6 +256,128 @@
                 </div>
             </div>
 
+            <!-- Active CIDR Blocks Breakdown by ASN & Prefix (Fleet Overview Summary) -->
+            <div th:if="${activeCidrStats != null and activeCidrStats.totalRules > 0}" class="sys-card"
+                style="padding: 16px 18px; margin-bottom: 20px;">
+                <div
+                    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+                    <div>
+                        <div
+                            style="font-size: 14px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <span>&#x1F310;</span> Currently Blocked Autonomous Systems &amp; Prefix Breakdown
+                            <span class="badge badge-danger"
+                                th:text="${activeCidrStats.totalRules} + ' rules'">0 rules</span>
+                            <span class="badge badge-info"
+                                th:text="${activeCidrStats.distinctAsnCount} + (${activeCidrStats.distinctAsnCount == 1 ? ' ASN' : ' ASNs'})">0 ASNs</span>
+                        </div>
+                        <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                            <span>Prefix distribution:</span>
+                            <span th:each="p : ${activeCidrStats.prefixBreakdown}"
+                                class="badge badge-secondary"
+                                style="font-family: ui-monospace, monospace; font-size: 11px; padding: 1px 6px;"
+                                th:text="${p.displayLabel(activeCidrStats.hasMixedVersions())} + ': ' + ${p.ruleCount}">
+                                /24: 10
+                            </span>
+                            <span style="color: var(--text-muted);">&bull;</span>
+                            <span th:text="${activeCidrStats.autoCount} + ' Auto / ' + ${activeCidrStats.manualCount} + ' Manual'">0 Auto / 0 Manual</span>
+                        </div>
+                    </div>
+                    <button type="button" class="btn btn-sm" style="font-size: 11.5px; padding: 4px 12px;"
+                        hx-get="/fragments/mitigation-content?tab=active"
+                        hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:window:top"
+                        hx-push-url="/mitigation?tab=active">
+                        Manage All Rules (<span th:text="${activeCidrStats.totalRules}">0</span>) &rarr;
+                    </button>
+                </div>
+
+                <div style="overflow-x: auto;">
+                    <table class="data-table" style="width: 100%; font-size: 12px;">
+                        <thead>
+                            <tr>
+                                <th>Autonomous System (ASN)</th>
+                                <th style="text-align: right;">Active Rules</th>
+                                <th>Prefix Sizes</th>
+                                <th>Deterrence</th>
+                                <th style="text-align: right;">Blocked Hits</th>
+                                <th style="text-align: right;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="asnItem : ${activeCidrStats.topAsnSummaries(10)}">
+                                <td>
+                                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <a th:if="${asnItem.isKnownAsn()}"
+                                            th:href="@{/offenders(asn=${asnItem.asn},groupBy='ASN')}"
+                                            class="badge badge-info"
+                                            style="text-decoration: none; font-family: ui-monospace, monospace; font-weight: 700;"
+                                            title="Inspect ASN traffic in Top Offenders"
+                                            th:text="'AS' + ${asnItem.asn}">AS64496</a>
+                                        <button th:if="${asnItem.isKnownAsn()}" type="button" class="btn"
+                                            style="padding: 1px 5px; font-size: 10px; cursor: pointer;"
+                                            th:hx-get="@{/analytics/asn-drilldown(asn=${asnItem.asn})}"
+                                            hx-target="#asn-drilldown-modal-container"
+                                            title="Hourly ASN Timeline &amp; Forensics">&#x1F4CA;</button>
+                                        <span th:unless="${asnItem.isKnownAsn()}"
+                                            class="badge badge-secondary" style="font-size: 10.5px;">UNASSIGNED</span>
+                                        <span style="font-weight: 600; color: var(--text-primary);"
+                                            th:text="${asnItem.displayOrg()}">Example Hosting Corp.</span>
+                                    </div>
+                                </td>
+                                <td style="text-align: right; font-weight: 700; font-family: ui-monospace, monospace;"
+                                    th:text="${#numbers.formatInteger(asnItem.ruleCount, 1, 'COMMA')}">0</td>
+                                <td>
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                                        <span th:each="p : ${asnItem.prefixBreakdown}"
+                                            class="badge badge-secondary"
+                                            style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="${p.ruleCount} + '× ' + ${p.displayLabel(asnItem.hasMixedVersions())}">
+                                            10× /24
+                                        </span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center;">
+                                        <span th:if="${asnItem.persistentCount > 0}" class="badge badge-danger"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x1F525; ' + ${asnItem.persistentCount} + ' persistent'">0 persistent</span>
+                                        <span th:if="${asnItem.deterredCount > 0}" class="badge badge-success"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x2705; ' + ${asnItem.deterredCount} + ' deterred'">0 deterred</span>
+                                        <span th:if="${asnItem.observingCount > 0}" class="badge badge-info"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x1F441; ' + ${asnItem.observingCount} + ' observing'">0 observing</span>
+                                    </div>
+                                </td>
+                                <td style="text-align: right; font-weight: 700; color: var(--color-danger); font-family: ui-monospace, monospace;"
+                                    th:text="${#numbers.formatInteger(asnItem.totalBlockedHits, 1, 'COMMA')}">0</td>
+                                <td style="text-align: right; white-space: nowrap;">
+                                    <button type="button" class="btn" style="padding: 2px 8px; font-size: 11px;"
+                                        th:attr="hx-get=@{/fragments/mitigation-content(tab='active',filterAsn=${asnItem.filterKey()})}"
+                                        hx-target="#mitigation-dashboard-container"
+                                        hx-swap="outerHTML show:window:top"
+                                        title="Open CIDR &amp; ASN Defense filtered to this ASN">
+                                        Inspect Rules
+                                    </button>
+                                    <button th:if="${asnItem.isKnownAsn()}" type="button" class="btn btn-danger"
+                                        style="padding: 2px 8px; font-size: 11px;"
+                                        th:attr="hx-post=@{/mitigation/asn/revoke(asn=${asnItem.asn},tab='overview')},
+                                                 hx-confirm='Revoke all ' + ${asnItem.ruleCount} + ' active CIDR rule(s) for AS' + ${asnItem.asn} + ' across the entire fleet?'"
+                                        hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:top"
+                                        th:disabled="${viewerMode}"
+                                        title="Immediately revoke all active CIDR blocks belonging to this ASN">
+                                        Revoke ASN
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+                <div th:if="${activeCidrStats.asnSummaries.size() > 10}"
+                    style="font-size: 11.5px; color: var(--text-muted); margin-top: 8px; text-align: right;">
+                    Showing top 10 of <strong th:text="${activeCidrStats.asnSummaries.size()}">0</strong> ASN groups &mdash; open <strong>CIDR &amp; ASN Defense</strong> for the complete list.
+                </div>
+            </div>
+
             <!-- Overview Teaser Grid: Historical Rules + Audit Log -->
             <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 20px;">
 
@@ -340,7 +484,7 @@
                                             th:if="${a.action == 'EXTEND' or a.action == 'AUTO_EXTEND' or a.action == 'UA_EXTEND' or a.action == 'UA_AUTO_EXTEND'}"
                                             class="badge badge-warning" th:text="${a.action}">EXTEND</span>
                                         <span
-                                            th:if="${a.action == 'REVOKE' or a.action == 'BATCH_REVOKE' or a.action == 'PRUNE_TO_CAP' or a.action == 'UA_REVOKE'}"
+                                            th:if="${a.action == 'REVOKE' or a.action == 'BATCH_REVOKE' or a.action == 'ASN_REVOKE' or a.action == 'PRUNE_TO_CAP' or a.action == 'UA_REVOKE'}"
                                             class="badge badge-info" th:text="${a.action}">REVOKE</span>
                                         <span
                                             th:if="${a.action == 'AUTO_WOULD_BLOCK' or a.action == 'AUTO_WOULD_EXTEND' or a.action == 'UA_AUTO_WOULD_BLOCK'}"
@@ -351,7 +495,7 @@
                                         <span th:if="${a.action == 'FLEET_SYNC' or a.action == 'SYNC_RECOVERED'}"
                                             class="badge badge-success" th:text="${a.action}">FLEET SYNC</span>
                                         <span
-                                            th:if="${a.action != 'CREATE' and a.action != 'AUTO_BLOCK' and a.action != 'UA_BLOCK' and a.action != 'UA_AUTO_BLOCK' and a.action != 'EXTEND' and a.action != 'AUTO_EXTEND' and a.action != 'UA_EXTEND' and a.action != 'UA_AUTO_EXTEND' and a.action != 'REVOKE' and a.action != 'BATCH_REVOKE' and a.action != 'PRUNE_TO_CAP' and a.action != 'UA_REVOKE' and a.action != 'AUTO_WOULD_BLOCK' and a.action != 'AUTO_WOULD_EXTEND' and a.action != 'UA_AUTO_WOULD_BLOCK' and a.action != 'SYNC_CIRCUIT_BREAKER' and a.action != 'AUTO_CIRCUIT_BREAKER' and a.action != 'EMERGENCY_FLUSH' and a.action != 'UA_FLUSH' and a.action != 'FLEET_SYNC' and a.action != 'SYNC_RECOVERED'}"
+                                            th:if="${a.action != 'CREATE' and a.action != 'AUTO_BLOCK' and a.action != 'UA_BLOCK' and a.action != 'UA_AUTO_BLOCK' and a.action != 'EXTEND' and a.action != 'AUTO_EXTEND' and a.action != 'UA_EXTEND' and a.action != 'UA_AUTO_EXTEND' and a.action != 'REVOKE' and a.action != 'BATCH_REVOKE' and a.action != 'ASN_REVOKE' and a.action != 'PRUNE_TO_CAP' and a.action != 'UA_REVOKE' and a.action != 'AUTO_WOULD_BLOCK' and a.action != 'AUTO_WOULD_EXTEND' and a.action != 'UA_AUTO_WOULD_BLOCK' and a.action != 'SYNC_CIRCUIT_BREAKER' and a.action != 'AUTO_CIRCUIT_BREAKER' and a.action != 'EMERGENCY_FLUSH' and a.action != 'UA_FLUSH' and a.action != 'FLEET_SYNC' and a.action != 'SYNC_RECOVERED'}"
                                             class="badge badge-secondary" th:text="${a.action}">ACTION</span>
                                     </td>
                                     <td style="font-family: ui-monospace, monospace; font-weight: 600;">
@@ -939,39 +1083,214 @@
                 </div>
             </div>
 
-            <!-- Active Batches Quick-Revoke Bar -->
-            <div th:if="${activeBatches != null and !activeBatches.isEmpty()}" class="sys-card"
-                style="padding: 14px 18px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+            <!-- Active CIDR Summary: Blocked ASNs & Prefix Length Breakdown -->
+            <div th:if="${activeCidrStats != null and activeCidrStats.totalRules > 0}" class="sys-card"
+                id="active-asn-summary-card" style="padding: 16px 18px; margin-bottom: 20px;">
                 <div
-                    style="font-size: 13px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                    <span>&#x1F4E6;</span> Active Rule Batches:
-                </div>
-                <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
-                    <div th:each="b : ${activeBatches}"
-                        style="display: inline-flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); padding: 5px 12px; border-radius: var(--radius-sm); font-size: 12px;">
-                        <code th:text="${b.batchId}" style="font-weight: 700;">ASN-64496</code>
-                        <span class="badge badge-secondary" th:text="${b.ruleCount} + ' subnets'">12 subnets</span>
+                    style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px;">
+                    <div>
+                        <div
+                            style="font-size: 14.5px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <span>&#x1F310;</span> Active Blocks Summary by ASN &amp; Prefix Size
+                            <span class="badge badge-danger"
+                                th:text="${activeCidrStats.totalRules} + ' active rules'">0 active rules</span>
+                            <span class="badge badge-info"
+                                th:text="${activeCidrStats.distinctAsnCount} + (${activeCidrStats.distinctAsnCount == 1 ? ' ASN' : ' ASNs'})">0 ASNs</span>
+                            <span th:if="${activeCidrStats.unassignedAsnRuleCount > 0}" class="badge badge-secondary"
+                                th:text="${activeCidrStats.unassignedAsnRuleCount} + ' unassigned'">0 unassigned</span>
+                        </div>
+                        <div style="font-size: 12px; color: var(--text-secondary); margin-top: 3px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                            <span th:text="'IPv4: ' + ${activeCidrStats.ipv4Count}">IPv4: 0</span>
+                            <span th:if="${activeCidrStats.ipv6Count > 0}"
+                                th:text="'· IPv6: ' + ${activeCidrStats.ipv6Count}">· IPv6: 0</span>
+                            <span style="color: var(--text-muted);">&bull;</span>
+                            <span th:text="${activeCidrStats.autoCount} + ' Auto · ' + ${activeCidrStats.manualCount} + ' Manual'">0 Auto · 0 Manual</span>
+                            <span style="color: var(--text-muted);">&bull;</span>
+                            <span th:text="${persistentCount} + ' Persistent · ' + ${deterredCount} + ' Deterred · ' + ${activeCidrStats.observingCount} + ' Observing'">0 Persistent</span>
+                        </div>
+                    </div>
+
+                    <!-- Clickable Prefix Length Distribution Pills -->
+                    <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                         <span
-                            style="font-size: 11px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 4px;">
-                            <span>&#x1F552;</span>
-                            <span th:text="${b.formattedCreatedAt()} + ' &ndash; ' + ${b.formattedExpiresAt()}">12:00
-                                &ndash; 13:00</span>
-                            <span class="badge badge-warning"
-                                style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 5px;"
-                                th:text="${b.remainingFormatted(now)}">45m</span>
-                        </span>
-                        <button type="button" class="btn btn-danger" style="padding: 2px 8px; font-size: 11px;"
-                            th:attr="hx-post=@{/mitigation/batch/revoke(batchId=${b.batchId})}"
-                            hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:top"
-                            th:disabled="${viewerMode}" title="Immediately revoke all active rules in this batch">
-                            Revoke Batch
+                            style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; margin-right: 2px;">Prefixes:</span>
+                        <button type="button" class="btn btn-sm active-prefix-pill active" data-prefix="all"
+                            onclick="setActivePrefixFilter('all', this)"
+                            title="Show all CIDR prefix lengths">
+                            All (<span th:text="${activeCidrStats.totalRules}">0</span>)
+                        </button>
+                        <button th:each="p : ${activeCidrStats.prefixBreakdown}" type="button"
+                            class="btn btn-sm active-prefix-pill"
+                            style="font-family: ui-monospace, monospace;"
+                            th:attr="data-prefix=${p.filterKey()}"
+                            onclick="setActivePrefixFilter(this.getAttribute('data-prefix'), this)"
+                            th:title="'Filter active rules table to ' + ${p.displayLabel(activeCidrStats.hasMixedVersions())} + ' networks'">
+                            <span th:text="${p.displayLabel(activeCidrStats.hasMixedVersions())}">/24</span>
+                            (<span th:text="${p.ruleCount}">0</span>)
                         </button>
                     </div>
                 </div>
+
+                <!-- Per-ASN Summary Table -->
+                <div class="table-responsive"
+                    style="border: 1px solid var(--border-color); border-radius: var(--radius-sm); max-height: 340px; overflow-y: auto;">
+                    <table id="active-asn-summary-table" class="data-table"
+                        style="width: 100%; font-size: 12px; margin: 0;">
+                        <thead style="position: sticky; top: 0; background: var(--bg-card); z-index: 2;">
+                            <tr>
+                                <th>Autonomous System (ASN)</th>
+                                <th style="text-align: right;">Active Rules</th>
+                                <th>Prefix Breakdown</th>
+                                <th>Deterrence</th>
+                                <th style="text-align: right;">Blocked Hits</th>
+                                <th style="text-align: right;">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr th:each="asnItem : ${activeCidrStats.asnSummaries}" class="active-asn-summary-row"
+                                th:attr="data-asn-filter=${asnItem.filterKey()}">
+                                <td>
+                                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                        <a th:if="${asnItem.isKnownAsn()}"
+                                            th:href="@{/offenders(asn=${asnItem.asn},groupBy='ASN')}"
+                                            class="badge badge-info"
+                                            style="text-decoration: none; font-family: ui-monospace, monospace; font-weight: 700;"
+                                            title="Inspect ASN traffic in Top Offenders"
+                                            th:text="'AS' + ${asnItem.asn}">AS64496</a>
+                                        <button th:if="${asnItem.isKnownAsn()}" type="button" class="btn"
+                                            style="padding: 1px 5px; font-size: 10px; cursor: pointer;"
+                                            th:hx-get="@{/analytics/asn-drilldown(asn=${asnItem.asn})}"
+                                            hx-target="#asn-drilldown-modal-container"
+                                            title="Hourly ASN Timeline &amp; Forensics">&#x1F4CA;</button>
+                                        <span th:unless="${asnItem.isKnownAsn()}"
+                                            class="badge badge-secondary" style="font-size: 10.5px;">UNASSIGNED</span>
+                                        <span style="font-weight: 600; color: var(--text-primary);"
+                                            th:text="${asnItem.displayOrg()}">Example Hosting Corp.</span>
+                                    </div>
+                                </td>
+                                <td style="text-align: right; font-weight: 700; font-family: ui-monospace, monospace;"
+                                    th:text="${#numbers.formatInteger(asnItem.ruleCount, 1, 'COMMA')}">0</td>
+                                <td>
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+                                        <span th:each="p : ${asnItem.prefixBreakdown}"
+                                            class="badge badge-secondary"
+                                            style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="${p.ruleCount} + '× ' + ${p.displayLabel(asnItem.hasMixedVersions())}">
+                                            10× /24
+                                        </span>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center;">
+                                        <span th:if="${asnItem.persistentCount > 0}" class="badge badge-danger"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x1F525; ' + ${asnItem.persistentCount} + ' persistent'">0 persistent</span>
+                                        <span th:if="${asnItem.deterredCount > 0}" class="badge badge-success"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x2705; ' + ${asnItem.deterredCount} + ' deterred'">0 deterred</span>
+                                        <span th:if="${asnItem.observingCount > 0}" class="badge badge-info"
+                                            style="font-size: 10.5px; padding: 1px 6px;"
+                                            th:text="'&#x1F441; ' + ${asnItem.observingCount} + ' observing'">0 observing</span>
+                                    </div>
+                                </td>
+                                <td style="text-align: right; font-weight: 700; color: var(--color-danger); font-family: ui-monospace, monospace;"
+                                    th:text="${#numbers.formatInteger(asnItem.totalBlockedHits, 1, 'COMMA')}">0</td>
+                                <td style="text-align: right; white-space: nowrap;">
+                                    <button type="button" class="btn active-asn-filter-btn"
+                                        style="padding: 2px 8px; font-size: 11px;"
+                                        th:attr="data-asn-filter=${asnItem.filterKey()},
+                                                 data-asn-label=${asnItem.isKnownAsn() ? ('AS' + asnItem.asn) : 'Unassigned ASN'}"
+                                        onclick="toggleActiveAsnFilter(this.getAttribute('data-asn-filter'), this.getAttribute('data-asn-label'), true)"
+                                        title="Filter the active CIDR rules table below to this ASN">
+                                        Filter Rules
+                                    </button>
+                                    <button th:if="${asnItem.isKnownAsn()}" type="button" class="btn btn-danger"
+                                        style="padding: 2px 8px; font-size: 11px;"
+                                        th:attr="hx-post=@{/mitigation/asn/revoke(asn=${asnItem.asn},tab='active')},
+                                                 hx-confirm='Revoke all ' + ${asnItem.ruleCount} + ' active CIDR rule(s) for AS' + ${asnItem.asn} + ' across the entire fleet?'"
+                                        hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:top"
+                                        th:disabled="${viewerMode}"
+                                        title="Immediately revoke all active CIDR blocks belonging to this ASN">
+                                        Revoke ASN
+                                    </button>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Active Batches Quick-Revoke Bar (auto-collapsed when > 8 batches) -->
+            <div th:if="${activeBatches != null and !activeBatches.isEmpty()}" class="sys-card"
+                style="padding: 14px 18px; margin-bottom: 20px;">
+                <div th:if="${activeBatches.size() <= 8}"
+                    style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    <div
+                        style="font-size: 13px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                        <span>&#x1F4E6;</span> Active Rule Batches
+                        <span class="badge badge-secondary" th:text="${activeBatches.size()}">0</span>
+                    </div>
+                    <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
+                        <div th:each="b : ${activeBatches}"
+                            style="display: inline-flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); padding: 5px 12px; border-radius: var(--radius-sm); font-size: 12px;">
+                            <code th:text="${b.batchId}" style="font-weight: 700;">ASN-64496</code>
+                            <span class="badge badge-secondary" th:text="${b.ruleCount} + ' subnets'">12 subnets</span>
+                            <span
+                                style="font-size: 11px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 4px;">
+                                <span>&#x1F552;</span>
+                                <span th:text="${b.formattedCreatedAt()} + ' &ndash; ' + ${b.formattedExpiresAt()}">12:00
+                                    &ndash; 13:00</span>
+                                <span class="badge badge-warning"
+                                    style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 5px;"
+                                    th:text="${b.remainingFormatted(now)}">45m</span>
+                            </span>
+                            <button type="button" class="btn btn-danger" style="padding: 2px 8px; font-size: 11px;"
+                                th:attr="hx-post=@{/mitigation/batch/revoke(batchId=${b.batchId})}"
+                                hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:top"
+                                th:disabled="${viewerMode}" title="Immediately revoke all active rules in this batch">
+                                Revoke Batch
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                <details th:if="${activeBatches.size() > 8}">
+                    <summary
+                        style="cursor: pointer; font-size: 13px; font-weight: 700; color: var(--text-primary); user-select: none; display: flex; align-items: center; gap: 8px;">
+                        <span>&#x1F4E6; Active Rule Batches</span>
+                        <span class="badge badge-secondary" th:text="${activeBatches.size()} + ' batches'">0 batches</span>
+                        <span style="font-size: 11.5px; font-weight: 400; color: var(--text-muted);">
+                            (Collapsed for readability &mdash; use the ASN Summary above to inspect or revoke by ASN, or click to expand individual batches)
+                        </span>
+                    </summary>
+                    <div
+                        style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 12px; max-height: 260px; overflow-y: auto; padding-top: 8px; border-top: 1px solid var(--border-color);">
+                        <div th:each="b : ${activeBatches}"
+                            style="display: inline-flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.25); border: 1px solid var(--border-color); padding: 5px 12px; border-radius: var(--radius-sm); font-size: 12px;">
+                            <code th:text="${b.batchId}" style="font-weight: 700;">ASN-64496</code>
+                            <span class="badge badge-secondary" th:text="${b.ruleCount} + ' subnets'">12 subnets</span>
+                            <span
+                                style="font-size: 11px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 4px;">
+                                <span>&#x1F552;</span>
+                                <span th:text="${b.formattedCreatedAt()} + ' &ndash; ' + ${b.formattedExpiresAt()}">12:00
+                                    &ndash; 13:00</span>
+                                <span class="badge badge-warning"
+                                    style="font-family: ui-monospace, monospace; font-size: 10.5px; padding: 1px 5px;"
+                                    th:text="${b.remainingFormatted(now)}">45m</span>
+                            </span>
+                            <button type="button" class="btn btn-danger" style="padding: 2px 8px; font-size: 11px;"
+                                th:attr="hx-post=@{/mitigation/batch/revoke(batchId=${b.batchId})}"
+                                hx-target="#mitigation-dashboard-container" hx-swap="outerHTML show:top"
+                                th:disabled="${viewerMode}" title="Immediately revoke all active rules in this batch">
+                                Revoke Batch
+                            </button>
+                        </div>
+                    </div>
+                </details>
             </div>
 
             <!-- Active Dynamic Mitigation Rules Table -->
-            <div class="sys-card" style="padding: 18px; margin-bottom: 24px;">
+            <div class="sys-card" id="active-rules-card" style="padding: 18px; margin-bottom: 24px;"
+                th:attr="data-initial-asn=${initialFilterAsn != null ? initialFilterAsn : ''}">
                 <div
                     style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
                     <div>
@@ -1056,6 +1375,27 @@
                             &#x1F441; Observing
                         </button>
                     </div>
+                    <!-- Active ASN / Prefix Filter Chip Indicator -->
+                    <div id="active-rules-extra-filters"
+                        style="display: none; width: 100%; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--border-color); font-size: 11.5px;">
+                        <span style="color: var(--text-muted); font-weight: 600;">Active slice:</span>
+                        <span id="active-asn-chip" class="badge badge-info" style="display: none; gap: 6px; align-items: center;">
+                            <span id="active-asn-chip-label">AS64496</span>
+                            <button type="button" onclick="clearActiveAsnFilter()"
+                                style="background: none; border: none; color: inherit; cursor: pointer; font-weight: 700; padding: 0 2px;"
+                                title="Clear ASN filter">&times;</button>
+                        </span>
+                        <span id="active-prefix-chip" class="badge badge-secondary" style="display: none; gap: 6px; align-items: center; font-family: ui-monospace, monospace;">
+                            <span id="active-prefix-chip-label">/24</span>
+                            <button type="button" onclick="clearActivePrefixFilter()"
+                                style="background: none; border: none; color: inherit; cursor: pointer; font-weight: 700; padding: 0 2px;"
+                                title="Clear prefix filter">&times;</button>
+                        </span>
+                        <button type="button" class="btn btn-sm" style="padding: 1px 8px; font-size: 11px;"
+                            onclick="resetAllActiveRuleFilters()">
+                            Clear All Filters
+                        </button>
+                    </div>
                 </div>
 
                 <div th:if="${activeRules == null or activeRules.isEmpty()}"
@@ -1091,7 +1431,9 @@
                         </thead>
                         <tbody>
                             <tr th:each="r : ${activeRules}" class="active-rule-row" th:attr="data-cidr=${r.cidr},
-                                 data-asn=${r.asn != null ? r.asn : ''},
+                                 data-asn=${r.effectiveAsn != null ? r.effectiveAsn : ''},
+                                 data-effective-asn=${r.effectiveAsn != null ? r.effectiveAsn : 'UNASSIGNED'},
+                                 data-prefix-key=${'v' + (r.ipVersion == 6 ? 6 : 4) + '/' + r.prefixLength},
                                  data-org=${r.asnOrganization != null ? r.asnOrganization : ''},
                                  data-reason=${r.reason != null ? r.reason : ''},
                                  data-batch=${r.batchId != null ? r.batchId : ''},
@@ -1105,13 +1447,13 @@
                                         th:text="${r.cidr}">198.51.100.0/24</a>
                                 </td>
                                 <td>
-                                    <a th:if="${r.asn != null and r.asn > 0}"
-                                        th:href="@{/offenders(asn=${r.asn},groupBy='ASN')}"
+                                    <a th:if="${r.effectiveAsn != null and r.effectiveAsn > 0}"
+                                        th:href="@{/offenders(asn=${r.effectiveAsn},groupBy='ASN')}"
                                         style="color: var(--color-primary); text-decoration: none;"
                                         title="Inspect Autonomous System in Top Offenders"
-                                        th:text="'ASN ' + ${r.asn} + ' (' + (${r.asnOrganization != null} ? ${r.asnOrganization} : 'Unknown') + ')'">ASN
+                                        th:text="'ASN ' + ${r.effectiveAsn} + (${r.asnOrganization != null and !r.asnOrganization.isBlank()} ? ' (' + ${r.asnOrganization} + ')' : (${r.asn == null} ? ' (via batch)' : ' (Unknown)'))">ASN
                                         64496</a>
-                                    <span th:if="${r.asn == null or r.asn <= 0}"
+                                    <span th:if="${r.effectiveAsn == null or r.effectiveAsn <= 0}"
                                         style="color: var(--text-muted);">&mdash;</span>
                                 </td>
                                 <td>
@@ -2100,6 +2442,8 @@
                             <option value="REVOKE" th:selected="${auditAction == 'REVOKE'}">REVOKE</option>
                             <option value="BATCH_REVOKE" th:selected="${auditAction == 'BATCH_REVOKE'}">BATCH_REVOKE
                             </option>
+                            <option value="ASN_REVOKE" th:selected="${auditAction == 'ASN_REVOKE'}">ASN_REVOKE
+                            </option>
                             <option value="PRUNE_TO_CAP" th:selected="${auditAction == 'PRUNE_TO_CAP'}">PRUNE_TO_CAP
                             </option>
                             <option value="EMERGENCY_FLUSH" th:selected="${auditAction == 'EMERGENCY_FLUSH'}">
@@ -2187,7 +2531,7 @@
                                         th:if="${a.action == 'EXTEND' or a.action == 'AUTO_EXTEND' or a.action == 'UA_EXTEND' or a.action == 'UA_AUTO_EXTEND'}"
                                         class="badge badge-warning" th:text="${a.action}">EXTEND</span>
                                     <span
-                                        th:if="${a.action == 'REVOKE' or a.action == 'BATCH_REVOKE' or a.action == 'PRUNE_TO_CAP' or a.action == 'UA_REVOKE'}"
+                                        th:if="${a.action == 'REVOKE' or a.action == 'BATCH_REVOKE' or a.action == 'ASN_REVOKE' or a.action == 'PRUNE_TO_CAP' or a.action == 'UA_REVOKE'}"
                                         class="badge badge-info" th:text="${a.action}">REVOKE</span>
                                     <span
                                         th:if="${a.action == 'AUTO_WOULD_BLOCK' or a.action == 'AUTO_WOULD_EXTEND' or a.action == 'UA_AUTO_WOULD_BLOCK'}"
@@ -2200,7 +2544,7 @@
                                     <span th:if="${a.action == 'EMERGENCY_FLUSH' or a.action == 'UA_FLUSH'}"
                                         class="badge badge-danger" th:text="${a.action}">EMERGENCY_FLUSH</span>
                                     <span
-                                        th:if="${a.action != 'CREATE' and a.action != 'AUTO_BLOCK' and a.action != 'UA_BLOCK' and a.action != 'UA_AUTO_BLOCK' and a.action != 'EXTEND' and a.action != 'AUTO_EXTEND' and a.action != 'UA_EXTEND' and a.action != 'UA_AUTO_EXTEND' and a.action != 'REVOKE' and a.action != 'BATCH_REVOKE' and a.action != 'PRUNE_TO_CAP' and a.action != 'UA_REVOKE' and a.action != 'AUTO_WOULD_BLOCK' and a.action != 'AUTO_WOULD_EXTEND' and a.action != 'UA_AUTO_WOULD_BLOCK' and a.action != 'AUTO_CIRCUIT_BREAKER' and a.action != 'SYNC_CIRCUIT_BREAKER' and a.action != 'FLEET_SYNC' and a.action != 'SYNC_RECOVERED' and a.action != 'EMERGENCY_FLUSH' and a.action != 'UA_FLUSH'}"
+                                        th:if="${a.action != 'CREATE' and a.action != 'AUTO_BLOCK' and a.action != 'UA_BLOCK' and a.action != 'UA_AUTO_BLOCK' and a.action != 'EXTEND' and a.action != 'AUTO_EXTEND' and a.action != 'UA_EXTEND' and a.action != 'UA_AUTO_EXTEND' and a.action != 'REVOKE' and a.action != 'BATCH_REVOKE' and a.action != 'ASN_REVOKE' and a.action != 'PRUNE_TO_CAP' and a.action != 'UA_REVOKE' and a.action != 'AUTO_WOULD_BLOCK' and a.action != 'AUTO_WOULD_EXTEND' and a.action != 'UA_AUTO_WOULD_BLOCK' and a.action != 'AUTO_CIRCUIT_BREAKER' and a.action != 'SYNC_CIRCUIT_BREAKER' and a.action != 'FLEET_SYNC' and a.action != 'SYNC_RECOVERED' and a.action != 'EMERGENCY_FLUSH' and a.action != 'UA_FLUSH'}"
                                         class="badge badge-secondary" th:text="${a.action}">ACTION</span>
                                 </td>
                                 <td>
@@ -2309,6 +2653,12 @@
         <!-- Client-side Interactive Filter & Sorting Scripts -->
         <script>
             (function () {
+                // Reset transient client-side filters whenever this fragment renders
+                window.currentActiveRuleFilter = 'all';
+                window.currentActivePrefixFilter = 'all';
+                window.currentActiveAsnFilter = '';
+                window.currentActiveAsnLabel = '';
+
                 window.setActiveFilter = function (filter, btn) {
                     document.querySelectorAll('.active-filter-pill').forEach(function (el) {
                         el.classList.remove('active');
@@ -2316,9 +2666,106 @@
                     if (btn) {
                         btn.classList.add('active');
                     }
-                    window.currentActiveRuleFilter = filter;
+                    window.currentActiveRuleFilter = filter || 'all';
                     filterActiveRules();
                 };
+
+                window.setActivePrefixFilter = function (prefixKey, btn) {
+                    var nextKey = prefixKey || 'all';
+                    if (nextKey !== 'all' && window.currentActivePrefixFilter === nextKey) {
+                        nextKey = 'all';
+                    }
+                    window.currentActivePrefixFilter = nextKey;
+                    document.querySelectorAll('.active-prefix-pill').forEach(function (el) {
+                        el.classList.toggle('active', el.getAttribute('data-prefix') === nextKey);
+                    });
+                    filterActiveRules();
+                };
+
+                window.clearActivePrefixFilter = function () {
+                    window.setActivePrefixFilter('all', null);
+                };
+
+                window.toggleActiveAsnFilter = function (asnKey, asnLabel, scrollToTable) {
+                    var normalized = asnKey || '';
+                    if (normalized && window.currentActiveAsnFilter === normalized) {
+                        window.currentActiveAsnFilter = '';
+                        window.currentActiveAsnLabel = '';
+                    } else {
+                        window.currentActiveAsnFilter = normalized;
+                        window.currentActiveAsnLabel = asnLabel || (normalized === 'UNASSIGNED' ? 'Unassigned ASN' : ('AS' + normalized));
+                    }
+                    syncActiveAsnSummaryHighlights();
+                    filterActiveRules();
+                    if (scrollToTable && window.currentActiveAsnFilter) {
+                        var card = document.getElementById('active-rules-card');
+                        if (card && typeof card.scrollIntoView === 'function') {
+                            card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
+                    }
+                };
+
+                window.clearActiveAsnFilter = function () {
+                    window.currentActiveAsnFilter = '';
+                    window.currentActiveAsnLabel = '';
+                    syncActiveAsnSummaryHighlights();
+                    filterActiveRules();
+                };
+
+                window.resetAllActiveRuleFilters = function () {
+                    var searchInput = document.getElementById('active-rules-search');
+                    if (searchInput) {
+                        searchInput.value = '';
+                    }
+                    window.currentActiveRuleFilter = 'all';
+                    window.currentActivePrefixFilter = 'all';
+                    window.currentActiveAsnFilter = '';
+                    window.currentActiveAsnLabel = '';
+                    document.querySelectorAll('.active-filter-pill').forEach(function (el) {
+                        el.classList.toggle('active', el.getAttribute('data-filter') === 'all');
+                    });
+                    document.querySelectorAll('.active-prefix-pill').forEach(function (el) {
+                        el.classList.toggle('active', el.getAttribute('data-prefix') === 'all');
+                    });
+                    syncActiveAsnSummaryHighlights();
+                    filterActiveRules();
+                };
+
+                function syncActiveAsnSummaryHighlights() {
+                    var activeAsn = window.currentActiveAsnFilter || '';
+                    document.querySelectorAll('.active-asn-filter-btn').forEach(function (btn) {
+                        var isSelected = activeAsn && btn.getAttribute('data-asn-filter') === activeAsn;
+                        btn.classList.toggle('btn-primary', Boolean(isSelected));
+                        btn.textContent = isSelected ? 'Showing' : 'Filter Rules';
+                    });
+                }
+
+                function syncExtraFilterChips() {
+                    var container = document.getElementById('active-rules-extra-filters');
+                    var asnChip = document.getElementById('active-asn-chip');
+                    var asnLabel = document.getElementById('active-asn-chip-label');
+                    var prefixChip = document.getElementById('active-prefix-chip');
+                    var prefixLabel = document.getElementById('active-prefix-chip-label');
+                    if (!container) return;
+
+                    var hasAsn = Boolean(window.currentActiveAsnFilter);
+                    var hasPrefix = Boolean(window.currentActivePrefixFilter && window.currentActivePrefixFilter !== 'all');
+
+                    if (asnChip && asnLabel) {
+                        asnChip.style.display = hasAsn ? 'inline-flex' : 'none';
+                        if (hasAsn) {
+                            asnLabel.textContent = window.currentActiveAsnLabel || window.currentActiveAsnFilter;
+                        }
+                    }
+                    if (prefixChip && prefixLabel) {
+                        prefixChip.style.display = hasPrefix ? 'inline-flex' : 'none';
+                        if (hasPrefix) {
+                            var parts = window.currentActivePrefixFilter.split('/');
+                            prefixLabel.textContent = (parts[0] === 'v6' ? '/' + parts[1] + ' (v6)' : '/' + parts[1]);
+                        }
+                    }
+                    container.style.display = (hasAsn || hasPrefix) ? 'flex' : 'none';
+                }
 
                 window.filterActiveRules = function () {
                     var searchInput = document.getElementById('active-rules-search');
@@ -2329,12 +2776,16 @@
                     }
 
                     var filter = window.currentActiveRuleFilter || 'all';
+                    var prefixFilter = window.currentActivePrefixFilter || 'all';
+                    var asnFilter = window.currentActiveAsnFilter || '';
                     var rows = document.querySelectorAll('#active-rules-table tbody tr.active-rule-row');
                     var visibleCount = 0;
 
                     rows.forEach(function (row) {
                         var cidr = row.getAttribute('data-cidr') || '';
                         var asn = row.getAttribute('data-asn') || '';
+                        var effectiveAsn = row.getAttribute('data-effective-asn') || 'UNASSIGNED';
+                        var prefixKey = row.getAttribute('data-prefix-key') || '';
                         var org = row.getAttribute('data-org') || '';
                         var reason = row.getAttribute('data-reason') || '';
                         var batch = row.getAttribute('data-batch') || '';
@@ -2352,19 +2803,24 @@
                             matchesPill = (deterrence !== 'PERSISTENT' && deterrence !== 'DETERRED');
                         }
 
+                        var matchesPrefix = (prefixFilter === 'all') || (prefixKey === prefixFilter);
+                        var matchesAsn = !asnFilter || (effectiveAsn === asnFilter);
+
                         var matchesQuery = true;
                         if (query) {
                             var haystack = (cidr + ' ' + asn + ' ' + org + ' ' + reason + ' ' + batch).toLowerCase();
                             matchesQuery = haystack.indexOf(query) !== -1;
                         }
 
-                        if (matchesPill && matchesQuery) {
+                        if (matchesPill && matchesPrefix && matchesAsn && matchesQuery) {
                             row.style.display = '';
                             visibleCount++;
                         } else {
                             row.style.display = 'none';
                         }
                     });
+
+                    syncExtraFilterChips();
 
                     var countBadge = document.getElementById('active-rules-visible-count');
                     if (countBadge) {
@@ -2384,6 +2840,16 @@
                     }
                     filterActiveRules();
                 };
+
+                // Apply optional initial ASN filter (e.g. when navigating from Fleet Overview's Inspect Rules button)
+                var rulesCard = document.getElementById('active-rules-card');
+                if (rulesCard) {
+                    var initialAsn = (rulesCard.getAttribute('data-initial-asn') || '').trim();
+                    if (initialAsn) {
+                        var label = initialAsn === 'UNASSIGNED' ? 'Unassigned ASN' : ('AS' + initialAsn);
+                        window.toggleActiveAsnFilter(initialAsn, label, false);
+                    }
+                }
 
                 window.sortActiveRules = function (column) {
                     var table = document.getElementById('active-rules-table');

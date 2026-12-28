@@ -2,6 +2,8 @@ package org.henbru.antidos.collector.model;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Persistent dynamic CIDR block rule managed by the Anti-DoS Collector.
@@ -42,6 +44,36 @@ public record MitigationRule(
 	public static final String DETERRENCE_OBSERVING = "OBSERVING";
 	public static final String DETERRENCE_DETERRED = "DETERRED";
 	public static final String DETERRENCE_PERSISTENT = "PERSISTENT";
+
+	private static final Pattern BATCH_ASN_PATTERN = Pattern.compile("(?:^|-)(?:BLK)?ASN-(\\d+)(?:-|$)");
+
+	/**
+	 * Returns the rule's stored ASN if present, or falls back to parsing the ASN embedded
+	 * in batch identifiers such as {@code ASN-64496}, {@code AUTO-ASN-64496-...}, or
+	 * {@code AUTO-BLKASN-64496-...} (covering legacy supernet rules created without explicit ASN metadata).
+	 */
+	public Long effectiveAsn() {
+		if (asn != null && asn > 0) {
+			return asn;
+		}
+		if (batchId != null && !batchId.isBlank()) {
+			Matcher m = BATCH_ASN_PATTERN.matcher(batchId.trim());
+			if (m.find()) {
+				try {
+					long parsed = Long.parseLong(m.group(1));
+					if (parsed > 0) {
+						return parsed;
+					}
+				} catch (NumberFormatException ignored) {
+				}
+			}
+		}
+		return null;
+	}
+
+	public Long getEffectiveAsn() {
+		return effectiveAsn();
+	}
 
 	public boolean isActiveAt(Instant now) {
 		return STATUS_ACTIVE.equalsIgnoreCase(status) && expiresAt != null && expiresAt.isAfter(now);

@@ -691,7 +691,8 @@ public class MitigationService {
 		requireWriteMode("Creating or updating mitigation blocks");
 		List<MonitoredValve> valves = getMitigationCapableValves();
 		return createOrUpdateBlockInternal(rawCidr, ttlMinutes, reason, source, batchId, actor,
-				computeMinIpv4Prefix(valves), computeMinIpv6Prefix(valves), computeMaxTtlSeconds(valves));
+				computeMinIpv4Prefix(valves), computeMinIpv6Prefix(valves), computeMaxTtlSeconds(valves),
+				null, null);
 	}
 
 	private MitigationRule createOrUpdateBlockInternal(
@@ -703,7 +704,9 @@ public class MitigationService {
 			String actor,
 			int minV4,
 			int minV6,
-			int maxTtlSec) {
+			int maxTtlSec,
+			Long fallbackAsn,
+			String fallbackAsnOrg) {
 		NormalizedCidr norm = normalizeAndValidateCidr(rawCidr, minV4, minV6);
 		int effectiveTtlMin = ttlMinutes > 0 ? ttlMinutes : properties.getDefaultMitigationTtlMinutes();
 		if ((long) effectiveTtlMin * 60L > maxTtlSec) {
@@ -740,6 +743,14 @@ public class MitigationService {
 				}
 			}
 		} catch (Exception ignored) {
+		}
+
+		// Fall back to caller-supplied ASN metadata (e.g. consolidated /16 supernets from ASN batches or Auto-Mitigation)
+		if (asn == null && fallbackAsn != null && fallbackAsn > 0) {
+			asn = fallbackAsn;
+		}
+		if ((asnOrg == null || asnOrg.isBlank()) && fallbackAsnOrg != null && !fallbackAsnOrg.isBlank()) {
+			asnOrg = fallbackAsnOrg.trim();
 		}
 
 		String safeReason = (reason != null && !reason.isBlank()) ? reason.trim() : "Manual dynamic CIDR mitigation";
@@ -799,6 +810,18 @@ public class MitigationService {
 			String source,
 			String batchIdPrefix,
 			String actor) {
+		return createBatchBlocks(rawCidrs, ttlMinutes, reason, source, batchIdPrefix, actor, null, null);
+	}
+
+	public List<MitigationRule> createBatchBlocks(
+			Collection<String> rawCidrs,
+			int ttlMinutes,
+			String reason,
+			String source,
+			String batchIdPrefix,
+			String actor,
+			Long fallbackAsn,
+			String fallbackAsnOrg) {
 		requireWriteMode("Creating batch mitigation blocks");
 		if (rawCidrs == null || rawCidrs.isEmpty()) {
 			return List.of();
@@ -816,7 +839,7 @@ public class MitigationService {
 				continue;
 			}
 			MitigationRule r = createOrUpdateBlockInternal(raw, effectiveTtlMin, reason, source, batchId, actor,
-					minV4, minV6, maxTtlSec);
+					minV4, minV6, maxTtlSec, fallbackAsn, fallbackAsnOrg);
 			created.add(r);
 		}
 		if (!created.isEmpty()) {
@@ -942,7 +965,8 @@ public class MitigationService {
 		String effectiveReason = (reason != null && !reason.isBlank())
 				? reason.trim()
 				: "ASN " + asn + " (" + preview.asnOrganization() + ") Batch Mitigation";
-		return createBatchBlocks(cidrs, ttlMinutes, effectiveReason, MitigationRule.SOURCE_ASN_BATCH, "ASN-" + asn, actor);
+		return createBatchBlocks(cidrs, ttlMinutes, effectiveReason, MitigationRule.SOURCE_ASN_BATCH, "ASN-" + asn,
+				actor, asn, preview.asnOrganization());
 	}
 
 	public Optional<MitigationRule> extendBlock(long ruleId, int additionalMinutes, String actor) {
@@ -1098,6 +1122,52 @@ public class MitigationService {
 					actor != null ? actor : "ADMIN",
 					0,
 					safeRevokeReason,
+					now
+			));
+			syncFleetMitigations();
+		}
+		return count;
+	}
+
+	/**
+	 * Revokes all currently active dynamic CIDR rules belonging to the given Autonomous System
+	 * (matching either stored {@code asn} or legacy ASN-tagged batch IDs) and synchronizes to the fleet.
+	 *
+	 * @param asn          Target Autonomous System Number (must be &gt; 0)
+	 * @param revokeReason Optional operator reason
+	 * @param actor        Operator identity executing the revocation
+	 * @return Number of revoked active rules
+	 */
+	public int revokeByAsn(long asn, String revokeReason, String actor) {
+		requireWriteMode("Revoking ASN mitigation rules");
+		if (asn <= 0) {
+			return 0;
+		}
+		Instant now = Instant.now();
+		List<MitigationRule> matching = ruleRepository.findActiveRules(now).stream()
+				.filter(r -> Long.valueOf(asn).equals(r.effectiveAsn()))
+				.toList();
+		if (matching.isEmpty()) {
+			return 0;
+		}
+		List<Long> ids = matching.stream()
+				.map(MitigationRule::id)
+				.filter(Objects::nonNull)
+				.toList();
+		String safeRevokeReason = (revokeReason != null && !revokeReason.isBlank())
+				? revokeReason.trim()
+				: "All active CIDR rules for ASN " + asn + " revoked by operator";
+		int count = ruleRepository.revokeRulesByIds(ids, now, safeRevokeReason);
+		if (count > 0) {
+			ruleRepository.insertAuditEntry(new MitigationAuditEntry(
+					null,
+					matching.getFirst().id(),
+					"ASN-" + asn,
+					null,
+					"ASN_REVOKE",
+					actor != null ? actor : "ADMIN",
+					0,
+					safeRevokeReason + " (" + count + " active rule(s) revoked)",
 					now
 			));
 			syncFleetMitigations();

@@ -1194,4 +1194,60 @@ class MitigationServiceTest {
 		assertEquals(fastTrackUa, active.getFirst().rawUserAgent());
 		assertTrue(active.getFirst().reason().contains("[2x Spread Fast-Track]"));
 	}
+
+	@Test
+	void testBatchFallbackAsnMetadataAndRevokeByAsnIncludingLegacyBatchIds() {
+		// 1. Creating a /16 supernet batch with explicit fallback ASN populates ASN metadata even without /16 rollup rows
+		List<MitigationRule> supernetBatch = mitigationService.createBatchBlocks(
+				List.of("198.51.0.0/16", "198.51.100.0/24"),
+				60,
+				"Supernet carpet wave",
+				MitigationRule.SOURCE_AUTO_CARPET,
+				"AUTO-ASN-64512",
+				"AUTO_ENGINE",
+				64512L,
+				"Example Cloud Corp."
+		);
+		assertEquals(2, supernetBatch.size());
+		for (MitigationRule r : supernetBatch) {
+			assertEquals(64512L, r.asn());
+			assertEquals("Example Cloud Corp.", r.asnOrganization());
+			assertEquals(64512L, r.effectiveAsn());
+		}
+
+		// 2. Legacy /16 rule without stored ASN column but with AUTO-BLKASN-64512-... batchId still resolves effectiveAsn()
+		MitigationRule legacyRule = mitigationService.createOrUpdateBlock(
+				"203.0.0.0/16", 60, "Legacy supernet", MitigationRule.SOURCE_AUTO_CARPET,
+				"AUTO-BLKASN-64512-1700000001", "AUTO_ENGINE");
+		assertEquals(null, legacyRule.asn());
+		assertEquals(64512L, legacyRule.effectiveAsn());
+
+		// 3. Unrelated ASN rule must remain active when revoking ASN 64512
+		mitigationService.createBatchBlocks(
+				List.of("192.0.2.0/24"),
+				60,
+				"Other ASN wave",
+				MitigationRule.SOURCE_AUTO_CARPET,
+				"AUTO-ASN-64513",
+				"AUTO_ENGINE",
+				64513L,
+				"Other Hosting LLC"
+		);
+
+		assertEquals(4, mitigationService.getActiveRules().size());
+
+		int revoked = mitigationService.revokeByAsn(64512L, "Operator lifted ASN block", "ADMIN");
+		assertEquals(3, revoked);
+
+		List<MitigationRule> remaining = mitigationService.getActiveRules();
+		assertEquals(1, remaining.size());
+		assertEquals("192.0.2.0/24", remaining.getFirst().cidr());
+		assertEquals(64513L, remaining.getFirst().effectiveAsn());
+
+		List<MitigationAuditEntry> audit = mitigationService.getAuditEntriesFiltered(null, "ASN_REVOKE", "ALL", "CIDR", 0, 10);
+		assertEquals(1, audit.size());
+		assertEquals("ASN-64512", audit.getFirst().cidr());
+		assertEquals(64512L, audit.getFirst().getAsn());
+		assertTrue(audit.getFirst().details().contains("3 active rule(s) revoked"));
+	}
 }
