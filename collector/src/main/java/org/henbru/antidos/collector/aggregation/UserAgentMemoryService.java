@@ -422,12 +422,16 @@ public class UserAgentMemoryService {
 					mitigatedAsnRatioPct, uaMismatchRatioPct, datacenterRatioPct, residentialRatioPct, avgSlotReqs, false);
 		}
 
-		// Stage 0b: Verified Search Engine Immunity
+		// Stage 0b: Verified Search Engine Immunity (Googlebot emits full Chrome build numbers intentionally)
 		if (searchEngineRatioPct >= s.searchEngineImmunityMinRatioPct() && in.searchEngineRequests() > 0) {
+			BrowserVersionLagAssessment effectiveAssessment =
+					versionAssessment == BrowserVersionLagAssessment.FORGED_BUILD_ANOMALY
+							? BrowserVersionLagAssessment.UNTRACKED
+							: versionAssessment;
 			String reason = String.format(Locale.ROOT,
 					"Verified search engine IP feed share %.1f%% (%d reqs)",
 					searchEngineRatioPct, in.searchEngineRequests());
-			return buildOutcome(UserAgentAutoVerdict.IMMUNE_SEARCH_ENGINE, reason, versionAssessment, parsedMajor, versionLag,
+			return buildOutcome(UserAgentAutoVerdict.IMMUNE_SEARCH_ENGINE, reason, effectiveAssessment, parsedMajor, versionLag,
 					internalRatioPct, searchEngineRatioPct, sampleAuthRatioPct, slotAuthRatioPct, incidentEventRatioPct,
 					mitigatedAsnRatioPct, uaMismatchRatioPct, datacenterRatioPct, residentialRatioPct, avgSlotReqs, false);
 		}

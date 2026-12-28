@@ -678,6 +678,10 @@ public class AnalyticsService {
 				autoVerdict = eval.verdict();
 				suspicionReason = eval.reason();
 				versionAssessment = eval.versionAssessment();
+				if (autoVerdict == UserAgentAutoVerdict.IMMUNE_SEARCH_ENGINE
+						&& versionAssessment == BrowserVersionLagAssessment.FORGED_BUILD_ANOMALY) {
+					versionAssessment = BrowserVersionLagAssessment.UNTRACKED;
+				}
 				parsedMajorVersion = eval.parsedMajorVersion();
 				versionLagMajors = eval.versionLagMajors();
 				internalRatioPct = eval.internalRatioPct();
@@ -737,8 +741,15 @@ public class AnalyticsService {
 						isSuspicious = true;
 						reasons.add(String.format(Locale.ROOT, "Implausible future version (%s v%d)", vRes.browserFamily(), parsedMajorVersion));
 					} else if (versionAssessment == BrowserVersionLagAssessment.FORGED_BUILD_ANOMALY) {
-						isSuspicious = true;
-						reasons.add(String.format(Locale.ROOT, "Forged browser build number (%s v%d non-zero build/patch)", vRes.browserFamily(), parsedMajorVersion));
+						boolean isVerifiedSearchEngine = row.totalRequests() > 0
+								&& row.searchEngineRequests() > 0
+								&& ((row.searchEngineRequests() * 100.0) / row.totalRequests()) >= 50.0;
+						if (isVerifiedSearchEngine) {
+							versionAssessment = BrowserVersionLagAssessment.UNTRACKED;
+						} else {
+							isSuspicious = true;
+							reasons.add(String.format(Locale.ROOT, "Forged browser build number (%s v%d non-zero build/patch)", vRes.browserFamily(), parsedMajorVersion));
+						}
 					} else if (versionAssessment == BrowserVersionLagAssessment.OBSOLETE_ANOMALY) {
 						isSuspicious = true;
 						reasons.add(String.format(Locale.ROOT, "Obsolete browser version (%s v%d, -%d lag)", vRes.browserFamily(), parsedMajorVersion, versionLagMajors));

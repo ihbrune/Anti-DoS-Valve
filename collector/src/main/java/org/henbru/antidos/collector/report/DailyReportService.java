@@ -1923,9 +1923,26 @@ public class DailyReportService {
 	) {
 		StringBuilder sb = new StringBuilder();
 
+		String reasonSafe = statusReason != null ? statusReason : "";
 		String statusBadge = switch (status) {
-			case "CRITICAL" -> "🔴 **CRITICAL INCIDENT / OUTAGE** (Full group outage, sustained node saturation, or severe attack)";
-			case "DEGRADED" -> "🟠 **DEGRADED / REDUCED REDUNDANCY** (Partial group downtime, elevated sustained load, or heavy attack)";
+			case "CRITICAL" -> {
+				if (reasonSafe.contains("Full group outage:")) {
+					yield "🔴 **CRITICAL INCIDENT / OUTAGE** (Full HA group outage detected)";
+				} else if (reasonSafe.contains("Sustained ")) {
+					yield "🔴 **CRITICAL INCIDENT / SATURATION** (Sustained node resource saturation)";
+				} else {
+					yield "🔴 **CRITICAL / SEVERE ATTACK** (Severe external block rate; HA groups healthy)";
+				}
+			}
+			case "DEGRADED" -> {
+				if (reasonSafe.contains("Reduced redundancy:")) {
+					yield "🟠 **DEGRADED / REDUCED REDUNDANCY** (Partial HA group downtime detected)";
+				} else if (reasonSafe.contains("Elevated ")) {
+					yield "🟠 **DEGRADED / ELEVATED LOAD** (Sustained elevated resource pressure)";
+				} else {
+					yield "🟠 **DEGRADED / HEAVY ATTACK** (Elevated external block rate; HA groups healthy)";
+				}
+			}
 			case "ATTACK_MITIGATED" -> "🟡 **MODERATE ATTACK MITIGATED** (Significant abusive traffic deflected while servers remained healthy)";
 			case "ELEVATED" -> "🔵 **ELEVATED BACKGROUND MITIGATION** (Routine bot and scraper activity deflected)";
 			case "WARNING" -> "🟡 **WARNING** (Sporadic warnings or timeout spikes)";
