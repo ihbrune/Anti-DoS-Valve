@@ -1114,4 +1114,112 @@ class AutoMitigationServiceTest {
 		assertEquals(2040L, entry.uaMismatchRequests(), "Radar entry must expose total UA mismatch requests");
 		assertEquals(1.0, entry.returningRatioPct(), 0.05);
 	}
+
+	private void insertDimUserAgent(String rawUa, String verdict, long last24hReqs, long totalAuthReqs) {
+		jdbcTemplate.update("""
+				INSERT INTO dim_user_agent (
+				    user_agent_hash, ua_hash_32, raw_user_agent, browser_family, is_bot,
+				    last_24h_requests, total_authenticated_requests, auto_verdict, manual_override
+				) VALUES (?, ?, ?, 'OTHER', 0, ?, ?, ?, 'AUTO')
+				""",
+				String.valueOf(rawUa.hashCode()),
+				rawUa.hashCode(),
+				rawUa,
+				last24hReqs,
+				totalAuthReqs,
+				verdict
+		);
+	}
+
+	private void insertClientEventForUaRotation(
+			String subnetGroup,
+			long asn,
+			String asOrg,
+			String clientType,
+			int requestCount,
+			int distinctClients,
+			int distinctUas,
+			int authCount,
+			int returningCount,
+			String sampleUa,
+			Instant slotTime
+	) {
+		jdbcTemplate.update("""
+				INSERT INTO client_events (
+				    server_id, valve_name, slot_key, slot_time, client_key,
+				    request_count, retained_count, is_locked, is_completed, last_updated_at,
+				    ip_version, cidr_prefix, subnet_group, asn, as_org, country_code,
+				    client_type, enrichment_status, status, distinct_clients,
+				    returning_count, authenticated_count, distinct_user_agents, sample_user_agent
+				) VALUES ('Srv01', 'PRIMARY', ?, ?, ?, ?, 0, 1, 1, ?, 4, 24, ?, ?, ?, 'US', ?, 'DONE', 'BLOCKED', ?, ?, ?, ?, ?)
+				""",
+				slotTime.toEpochMilli() / 1000L,
+				Timestamp.from(slotTime),
+				subnetGroup,
+				requestCount,
+				Timestamp.from(slotTime),
+				subnetGroup,
+				asn,
+				asOrg,
+				clientType,
+				distinctClients,
+				returningCount,
+				authCount,
+				distinctUas,
+				sampleUa
+		);
+	}
+
+	@Test
+	void testUaRotationHeuristicEnforcesWithDefaultTtlAndRespectsSafetyGuardrails() {
+		Instant now = Instant.now();
+		Instant recent = now.minus(Duration.ofMinutes(10));
+
+		String rareUa = "SyntheticRotatingScraper/1.0";
+		String suspiciousUa = "SuspiciousBotFamily/2.0";
+		String popularUa = "CommonDesktopBrowser/150.0";
+
+		insertDimUserAgent(rareUa, "NEUTRAL", 4L, 0L);
+		insertDimUserAgent(suspiciousUa, "SUSPICIOUS_DATACENTER", 200L, 0L);
+		insertDimUserAgent(popularUa, "IMMUNE_AUTHENTICATED", 5000L, 120L);
+
+		// 1. Eligible via rare unauthenticated UA (last_24h_requests <= 10, total_auth == 0)
+		insertClientEventForUaRotation("198.51.100.0/24", 64512L, "Hosting Provider A", "DATACENTER", 80, 1, 10, 0, 0, rareUa, recent);
+		// 2. Eligible via SUSPICIOUS% verdict
+		insertClientEventForUaRotation("203.0.113.0/24", 64513L, "Hosting Provider B", "DATACENTER", 120, 2, 8, 0, 0, suspiciousUa, recent);
+		// 3. Excluded: popular/authenticated UA
+		insertClientEventForUaRotation("192.0.2.0/24", 64514L, "Hosting Provider C", "DATACENTER", 90, 1, 12, 0, 0, popularUa, recent);
+		// 4. Excluded: too many distinct clients (> 2)
+		insertClientEventForUaRotation("198.51.101.0/24", 64515L, "Hosting Provider D", "DATACENTER", 90, 5, 12, 0, 0, rareUa, recent);
+		// 5. Excluded: authenticated traffic in 24h rollup for that subnet
+		insertClientEventForUaRotation("198.51.102.0/24", 64516L, "Hosting Provider E", "DATACENTER", 90, 1, 12, 0, 0, rareUa, recent);
+		insertSubnetRollupWithUaMismatch("198.51.102.0/24", 64516L, "Hosting Provider E", 100, 0, 1, 0, now.minus(Duration.ofHours(2)));
+		// 6. Excluded: protected ASN (8075)
+		insertClientEventForUaRotation("198.51.103.0/24", 8075L, "Protected Cloud", "DATACENTER", 90, 1, 12, 0, 0, rareUa, recent);
+		// 7. Excluded: returning visitors
+		insertClientEventForUaRotation("198.51.104.0/24", 64517L, "Hosting Provider F", "DATACENTER", 90, 1, 12, 0, 1, rareUa, recent);
+
+		// First verify dry-run records AUTO_WOULD_BLOCK without creating rules
+		autoMitigationService.updateSettings(true, true, 3, 5000L, 1, "8075", 5.0, 0L, 20L, 50, 75, false, 24, "ADMIN");
+		autoMitigationService.evaluateAndEnforce(autoMitigationService.getEffectiveSettings());
+		assertTrue(mitigationService.getActiveRules().isEmpty(), "Dry-run must not create live rules");
+		List<MitigationAuditEntry> dryRunAudits = mitigationService.getRecentAuditEntries(20);
+		assertEquals(2, dryRunAudits.stream().filter(a -> "AUTO_WOULD_BLOCK".equals(a.action())).count());
+
+		// Now run live with configured defaultTtlMinutes = 75
+		autoMitigationService.updateSettings(true, false, 3, 5000L, 1, "8075", 5.0, 0L, 20L, 50, 75, false, 24, "ADMIN");
+		autoMitigationService.evaluateAndEnforce(autoMitigationService.getEffectiveSettings());
+
+		List<MitigationRule> active = mitigationService.getActiveRules();
+		assertEquals(2, active.size(), "Only the two eligible UA-rotation subnets should be blocked");
+		Set<String> blockedCidrs = Set.copyOf(active.stream().map(MitigationRule::cidr).toList());
+		assertTrue(blockedCidrs.contains("198.51.100.0/24"));
+		assertTrue(blockedCidrs.contains("203.0.113.0/24"));
+		for (MitigationRule rule : active) {
+			assertEquals(MitigationRule.SOURCE_AUTO_RULE, rule.source());
+			assertTrue(rule.reason().startsWith("UA rotation churn on "));
+			long ttlMinutes = Duration.between(rule.createdAt(), rule.expiresAt()).toMinutes();
+			assertTrue(ttlMinutes >= 74 && ttlMinutes <= 76, "Expected rule TTL to use defaultTtlMinutes (75m), got " + ttlMinutes);
+		}
+	}
 }

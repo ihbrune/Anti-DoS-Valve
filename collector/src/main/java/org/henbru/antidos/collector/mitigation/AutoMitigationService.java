@@ -67,6 +67,9 @@ public class AutoMitigationService {
 	private final AtomicBoolean scanRunning = new AtomicBoolean(false);
 
 	private static final int SUPERNET_MIN_CHILD_SUBNETS = 6;
+	private static final int UA_ROTATION_MIN_DISTINCT_UAS = 8;
+	private static final int UA_ROTATION_MAX_DISTINCT_CLIENTS = 2;
+	private static final long UA_ROTATION_RARE_UA_MAX_REQUESTS_24H = 10L;
 	private static final Duration REPEAT_OFFENDER_WINDOW = Duration.ofHours(24);
 	private record RepeatOffenderState(int blockCount, Instant lastBlockedAt) {}
 	private final ConcurrentHashMap<String, RepeatOffenderState> repeatOffenders = new ConcurrentHashMap<>();
@@ -402,8 +405,26 @@ public class AutoMitigationService {
 		}
 	}
 
-	/** A single subnet competing for auto-rule capacity, scored by blacklist priority then request volume. */
-	private record SubnetCandidate(long asn, String subnet, long requests, int candidateRank, boolean blacklisted) {}
+	/** A single unauthenticated subnet exhibiting high UA rotation churn with rare or suspicious UA profiles. */
+	public record UaRotationCandidate(
+			String cidr,
+			long asn,
+			String asOrg,
+			long totalRequests,
+			int maxDistinctUas,
+			int maxDistinctClients,
+			int matchedSampleUas
+	) {}
+
+	/** A single subnet competing for auto-rule capacity, scored by blacklist priority, heuristic tier, then request volume. */
+	private record SubnetCandidate(
+			long asn,
+			String subnet,
+			long requests,
+			int candidateRank,
+			boolean blacklisted,
+			UaRotationCandidate uaRotation
+	) {}
 
 	/**
 	 * Scheduled scan running every 2 minutes across recent telemetry.
@@ -484,6 +505,7 @@ public class AutoMitigationService {
 		Set<Long> blockedAsns = config.getBlockedAsnSet();
 		List<CarpetAttackCandidate> blacklistCandidates = findBlockedAsnCandidates(blockedAsns, protectedAsns, Math.max(config.carpetWindowHours(), 720));
 		List<CarpetAttackCandidate> carpetCandidates = findCarpetAttackCandidates(config, config.carpetWindowHours());
+		List<UaRotationCandidate> uaRotationCandidates = findUaRotationCandidates(config, config.carpetWindowHours(), protectedAsns);
 
 		List<CarpetAttackCandidate> candidates = new ArrayList<>(blacklistCandidates);
 		Set<Long> blacklistedSeen = new HashSet<>();
@@ -496,13 +518,14 @@ public class AutoMitigationService {
 			}
 		}
 
-		if (candidates.isEmpty()) {
+		if (candidates.isEmpty() && uaRotationCandidates.isEmpty()) {
 			releaseExcessUnusedAutoRulesIfNeeded(config, currentAutoCount, maxAllowedAutoRules);
 			return List.of();
 		}
 
 		Map<Long, CarpetAttackCandidate> candidatesByAsn = new LinkedHashMap<>();
 		List<SubnetCandidate> pending = new ArrayList<>();
+		Set<String> claimedCidrs = new HashSet<>(activeCidrs);
 
 		int rank = 0;
 		for (CarpetAttackCandidate c : candidates) {
@@ -518,11 +541,18 @@ public class AutoMitigationService {
 			candidatesByAsn.put(c.asn(), c);
 			for (Map.Entry<String, Long> e : c.eligibleSubnetRequests().entrySet()) {
 				// Subnets that already have an active rule keep their timers and are never re-created
-				if (!activeCidrs.contains(e.getKey().toLowerCase(Locale.ROOT))) {
-					pending.add(new SubnetCandidate(c.asn(), e.getKey(), e.getValue() != null ? e.getValue() : 0L, rank, isBlacklisted));
+				if (claimedCidrs.add(e.getKey().toLowerCase(Locale.ROOT))) {
+					pending.add(new SubnetCandidate(c.asn(), e.getKey(), e.getValue() != null ? e.getValue() : 0L, rank, isBlacklisted, null));
 				}
 			}
 			rank++;
+		}
+
+		for (UaRotationCandidate uc : uaRotationCandidates) {
+			if (claimedCidrs.add(uc.cidr().toLowerCase(Locale.ROOT))) {
+				pending.add(new SubnetCandidate(uc.asn(), uc.cidr(), uc.totalRequests(), rank, false, uc));
+				rank++;
+			}
 		}
 
 		if (pending.isEmpty()) {
@@ -530,8 +560,9 @@ public class AutoMitigationService {
 			return candidates;
 		}
 
-		// Priority: blacklisted ASNs first, then highest per-subnet volume, ties keep ASN order
+		// Priority: blacklisted ASNs first, then carpet attack subnets, then UA rotation churn; within tier by volume
 		pending.sort(Comparator.comparing(SubnetCandidate::blacklisted).reversed()
+				.thenComparing((SubnetCandidate s) -> s.uaRotation() == null, Comparator.reverseOrder())
 				.thenComparing(Comparator.comparingLong(SubnetCandidate::requests).reversed())
 				.thenComparingInt(SubnetCandidate::candidateRank));
 
@@ -554,13 +585,18 @@ public class AutoMitigationService {
 		List<SubnetCandidate> selected = pending.subList(0, allowed);
 		List<SubnetCandidate> skipped = pending.subList(allowed, pending.size());
 
-		// Group selected subnets per ASN (preserving priority order inside each batch)
+		// Group selected ASN-based subnets per ASN (preserving priority order inside each batch)
 		Map<Long, List<String>> selectedByAsn = new LinkedHashMap<>();
+		List<UaRotationCandidate> selectedUaRotation = new ArrayList<>();
 		for (Long asn : candidatesByAsn.keySet()) {
 			selectedByAsn.put(asn, new ArrayList<>());
 		}
 		for (SubnetCandidate s : selected) {
-			selectedByAsn.get(s.asn()).add(s.subnet());
+			if (s.uaRotation() != null) {
+				selectedUaRotation.add(s.uaRotation());
+			} else {
+				selectedByAsn.get(s.asn()).add(s.subnet());
+			}
 		}
 
 		int minV4Prefix = mitigationService.getEffectiveMinIpv4Prefix();
@@ -627,6 +663,39 @@ public class AutoMitigationService {
 					if (notificationService != null) {
 						notificationService.sendAutoBlockAlert(c.asn(), c.asOrg(), groupSubnets, batchId, ttlMinutes, reason);
 					}
+				}
+			}
+		}
+
+		if (!selectedUaRotation.isEmpty()) {
+			List<String> uaCidrs = selectedUaRotation.stream().map(UaRotationCandidate::cidr).toList();
+			Set<String> recentlyExpiredCidrs = mitigationService.findRecentlyExpiredOrRevokedCidrs(uaCidrs, repeatCutoff);
+			for (UaRotationCandidate uc : selectedUaRotation) {
+				int ttlMinutes = computeEscalatedTtlMinutes(uc.cidr(), config.defaultTtlMinutes(), maxValveTtlMinutes, recentlyExpiredCidrs, now);
+				String batchId = "AUTO-UAROT-" + uc.asn() + "-" + (now.toEpochMilli() / 1000L);
+				String reason = "UA rotation churn on " + uc.cidr()
+						+ ": up to " + uc.maxDistinctUas() + " distinct UAs across <= " + uc.maxDistinctClients() + " client(s), "
+						+ uc.totalRequests() + " reqs, rare/suspicious UA profile (0 auth, 0 returning)";
+				if (config.dryRun()) {
+					log.info("[DRY-RUN] Would block subnet {} for UA rotation churn (Batch: {}, TTL: {}m). Reason: {}",
+							uc.cidr(), batchId, ttlMinutes, reason);
+					mitigationService.recordAudit(null, uc.cidr(), "AUTO_WOULD_BLOCK",
+							"[DRY-RUN SIMULATION] " + reason,
+							ttlMinutes * 60, "AUTO_ENGINE");
+				} else {
+					log.warn("[AUTO-BLOCK] Blocking subnet {} for UA rotation churn (Batch: {}, TTL: {}m). Reason: {}",
+							uc.cidr(), batchId, ttlMinutes, reason);
+					mitigationService.createBatchBlocks(
+							List.of(uc.cidr()),
+							ttlMinutes,
+							reason,
+							MitigationRule.SOURCE_AUTO_RULE,
+							batchId,
+							"AUTO_ENGINE",
+							uc.asn() > 0 ? uc.asn() : null,
+							uc.asOrg()
+					);
+					recordRepeatOffenderBlocks(List.of(uc.cidr()), now);
 				}
 			}
 		}
@@ -746,6 +815,104 @@ public class AutoMitigationService {
 		}, java.sql.Timestamp.from(cutoff), config.carpetMinSubnets(), config.carpetMinRequests(), Math.max(0L, config.maxAuthenticatedRequests()));
 
 		return candidates;
+	}
+
+	/**
+	 * Detects individual external, unauthenticated subnets exhibiting rapid User-Agent rotation across very few
+	 * distinct client IPs when sampled User-Agents are either already flagged suspicious or globally rare with
+	 * zero lifetime authenticated usage.
+	 */
+	public List<UaRotationCandidate> findUaRotationCandidates(EffectiveAutoSettings config, int hours, Set<Long> protectedAsns) {
+		int safeHours = Math.max(1, Math.min(hours, 720));
+		Instant now = Instant.now();
+		Instant windowCutoff = now.minus(Duration.ofHours(safeHours));
+		Instant safetyCutoff24h = now.minus(Duration.ofHours(Math.max(safeHours, 24)));
+		int minV4 = mitigationService.getEffectiveMinIpv4Prefix();
+		int minV6 = mitigationService.getEffectiveMinIpv6Prefix();
+
+		String sql = """
+				SELECT
+				    ce.subnet_group,
+				    MAX(COALESCE(ce.asn, 0)) AS asn,
+				    MAX(ce.as_org) AS as_org,
+				    SUM(ce.request_count) AS total_requests,
+				    MAX(ce.distinct_user_agents) AS max_distinct_uas,
+				    MAX(COALESCE(ce.distinct_clients, 1)) AS max_distinct_clients,
+				    COUNT(DISTINCT ce.sample_user_agent) AS matched_sample_uas
+				FROM client_events ce
+				LEFT JOIN dim_user_agent ua ON ua.raw_user_agent = ce.sample_user_agent
+				WHERE ce.slot_time >= ?
+				  AND ce.subnet_group IS NOT NULL
+				  AND ce.subnet_group != ''
+				  AND ce.sample_user_agent IS NOT NULL
+				  AND ce.sample_user_agent != ''
+				  AND (ce.client_type IS NULL OR ce.client_type NOT IN ('SEARCH_ENGINE', 'AI_CRAWLER', 'PRIVATE_NETWORK', 'INTERNAL_NETWORK'))
+				  AND COALESCE(ce.distinct_user_agents, 0) >= ?
+				  AND COALESCE(ce.distinct_clients, 1) <= ?
+				  AND COALESCE(ce.authenticated_count, 0) = 0
+				  AND COALESCE(ce.returning_count, 0) = 0
+				  AND (
+				      ua.auto_verdict LIKE 'SUSPICIOUS%'
+				      OR (ua.id IS NOT NULL AND ua.last_24h_requests <= ? AND ua.total_authenticated_requests = 0)
+				  )
+				GROUP BY ce.subnet_group
+				ORDER BY total_requests DESC
+				""";
+
+		java.sql.Timestamp winTs = java.sql.Timestamp.from(windowCutoff);
+		java.sql.Timestamp safetyTs = java.sql.Timestamp.from(safetyCutoff24h);
+
+		List<UaRotationCandidate> rawCandidates = new ArrayList<>();
+		jdbcTemplate.query(sql, rs -> {
+			String sub = rs.getString("subnet_group");
+			long asn = rs.getLong("asn");
+			if (sub == null || sub.isBlank() || (asn > 0 && protectedAsns.contains(asn))) {
+				return;
+			}
+			try {
+				MitigationService.NormalizedCidr norm = MitigationService.normalizeAndValidateCidr(sub, minV4, minV6);
+				if (org.henbru.antidos.collector.util.IpNetworkUtil.getPrivateNetworkDescription(norm.canonicalCidr()) != null) {
+					return;
+				}
+				String rawOrg = rs.getString("as_org");
+				String asOrg = asn > 0 ? resolveAsnOrg(asn, rawOrg) : rawOrg;
+				rawCandidates.add(new UaRotationCandidate(
+						norm.canonicalCidr(),
+						asn,
+						asOrg,
+						rs.getLong("total_requests"),
+						rs.getInt("max_distinct_uas"),
+						rs.getInt("max_distinct_clients"),
+						rs.getInt("matched_sample_uas")
+				));
+			} catch (IllegalArgumentException ignored) {
+			}
+		}, winTs, UA_ROTATION_MIN_DISTINCT_UAS, UA_ROTATION_MAX_DISTINCT_CLIENTS, UA_ROTATION_RARE_UA_MAX_REQUESTS_24H);
+
+		if (rawCandidates.isEmpty()) {
+			return List.of();
+		}
+
+		// Verify zero authenticated traffic and non-excluded client types across the 24h safety window
+		String safetySql = """
+				SELECT
+				    COALESCE(SUM(authenticated_requests), 0) AS auth_24h,
+				    COALESCE(MAX(CASE WHEN client_type IN ('SEARCH_ENGINE', 'AI_CRAWLER', 'PRIVATE_NETWORK', 'INTERNAL_NETWORK') THEN 1 ELSE 0 END), 0) AS is_excluded
+				FROM client_subnet_rollups
+				WHERE subnet_group = ?
+				  AND bucket_start >= ?
+				""";
+
+		List<UaRotationCandidate> safeCandidates = new ArrayList<>();
+		for (UaRotationCandidate candidate : rawCandidates) {
+			Boolean isSafe = jdbcTemplate.queryForObject(safetySql, (rs, rowNum) ->
+					rs.getLong("auth_24h") == 0 && rs.getInt("is_excluded") == 0,
+					candidate.cidr(), safetyTs);
+			if (Boolean.TRUE.equals(isSafe)) {
+				safeCandidates.add(candidate);
+			}
+		}
+		return safeCandidates;
 	}
 
 	/**
