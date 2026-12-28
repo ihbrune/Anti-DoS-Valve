@@ -23,6 +23,7 @@ public class CollectorProperties {
 	private int activeEventRetentionHours = 24;
 	private int pollLogRetentionDays = 1;
 	private int entityRetentionDays = 60;
+	private int userAgentRetentionDays = 60;
 	private int slowPollThresholdMs = 1000;
 	private int maxCatchUpSlotsPerPoll = 2;
 	private int maxCatchUpLagSlots = 6;
@@ -135,6 +136,14 @@ public class CollectorProperties {
 
 	public void setEntityRetentionDays(int entityRetentionDays) {
 		this.entityRetentionDays = entityRetentionDays;
+	}
+
+	public int getUserAgentRetentionDays() {
+		return userAgentRetentionDays;
+	}
+
+	public void setUserAgentRetentionDays(int userAgentRetentionDays) {
+		this.userAgentRetentionDays = Math.max(1, userAgentRetentionDays);
 	}
 
 	public int getSlowPollThresholdMs() {

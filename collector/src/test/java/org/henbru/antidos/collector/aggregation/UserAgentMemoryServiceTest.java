@@ -417,4 +417,47 @@ class UserAgentMemoryServiceTest {
 		assertEquals(UserAgentManualOverride.AUTO,
 				memoryRepository.findByRawUserAgent(unrelatedUa).orElseThrow().effectiveOverride());
 	}
+
+	@Test
+	void testDeleteStaleProfilesPreservesOverridesNotesAndMitigationReferences() {
+		Instant now = Instant.now();
+		Instant oldTs = now.minus(75, ChronoUnit.DAYS);
+		Instant lowTs = now.minus(10, ChronoUnit.DAYS);
+
+		String staleAuto = "StaleAutoBot/1.0";
+		String lowVolumeAuto = "TinyRotateBot/1.0";
+		String overrideUa = "KeepOverrideBot/1.0";
+		String notedUa = "KeepNotedBot/1.0";
+		String ruleRefUa = "KeepRuleRefBot/1.0";
+		String recentUa = "RecentActiveBot/1.0";
+
+		for (String ua : List.of(staleAuto, lowVolumeAuto, overrideUa, notedUa, ruleRefUa, recentUa)) {
+			memoryRepository.ensureProfileExists(ua, UserAgentFamily.UNKNOWN, null, now);
+		}
+		jdbcTemplate.update("UPDATE dim_user_agent SET last_seen_at = ?, total_lifetime_requests = 500 WHERE raw_user_agent = ?",
+				java.sql.Timestamp.from(oldTs), staleAuto);
+		jdbcTemplate.update("UPDATE dim_user_agent SET last_seen_at = ?, total_lifetime_requests = 3 WHERE raw_user_agent = ?",
+				java.sql.Timestamp.from(lowTs), lowVolumeAuto);
+		jdbcTemplate.update("UPDATE dim_user_agent SET last_seen_at = ?, manual_override = 'ALWAYS_ALLOW' WHERE raw_user_agent = ?",
+				java.sql.Timestamp.from(oldTs), overrideUa);
+		jdbcTemplate.update("UPDATE dim_user_agent SET last_seen_at = ?, operator_note = 'Important note' WHERE raw_user_agent = ?",
+				java.sql.Timestamp.from(oldTs), notedUa);
+		jdbcTemplate.update("UPDATE dim_user_agent SET last_seen_at = ? WHERE raw_user_agent = ?",
+				java.sql.Timestamp.from(oldTs), ruleRefUa);
+		String ruleHash = UserAgentMemoryRepository.computeSha256Hex(ruleRefUa);
+		jdbcTemplate.update(
+				"INSERT INTO mitigation_ua_rules (user_agent_hash, ua_hash_32, raw_user_agent, browser_family, target_scope, status, source, reason, created_at, updated_at, expires_at) "
+						+ "VALUES (?, ?, ?, 'UNKNOWN', 'ALL', 'EXPIRED', 'AUTO_UA', 'test ref', ?, ?, ?)",
+				ruleHash, UserAgentMemoryRepository.computeUaHash32(ruleRefUa), ruleRefUa,
+				java.sql.Timestamp.from(oldTs), java.sql.Timestamp.from(oldTs), java.sql.Timestamp.from(oldTs.plus(1, ChronoUnit.HOURS)));
+
+		int deleted = memoryRepository.deleteStaleProfiles(now.minus(60, ChronoUnit.DAYS), now.minus(7, ChronoUnit.DAYS), 5L);
+		assertEquals(2, deleted, "Expected staleAuto and lowVolumeAuto to be pruned");
+		assertTrue(memoryRepository.findByRawUserAgent(staleAuto).isEmpty());
+		assertTrue(memoryRepository.findByRawUserAgent(lowVolumeAuto).isEmpty());
+		assertTrue(memoryRepository.findByRawUserAgent(overrideUa).isPresent());
+		assertTrue(memoryRepository.findByRawUserAgent(notedUa).isPresent());
+		assertTrue(memoryRepository.findByRawUserAgent(ruleRefUa).isPresent());
+		assertTrue(memoryRepository.findByRawUserAgent(recentUa).isPresent());
+	}
 }

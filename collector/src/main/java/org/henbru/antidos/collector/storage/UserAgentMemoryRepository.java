@@ -892,4 +892,33 @@ public class UserAgentMemoryRepository {
 				jdbcTemplate.update("DELETE FROM user_agent_hourly_rollups WHERE bucket_start < ?", Timestamp.from(cutoff))
 		);
 	}
+
+	/**
+	 * Safely prunes stale {@code dim_user_agent} profiles that have no manual override,
+	 * no operator note, and are not referenced by any {@code mitigation_ua_rules} row.
+	 * Profiles inactive since {@code cutoff} are always eligible; low-volume profiles
+	 * ({@code total_lifetime_requests <= lowActivityMaxRequests}) are pruned earlier at
+	 * {@code lowActivityCutoff}.
+	 */
+	public int deleteStaleProfiles(Instant cutoff, Instant lowActivityCutoff, long lowActivityMaxRequests) {
+		return StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.deleteStaleProfiles", () -> {
+			Timestamp cutoffTs = Timestamp.from(cutoff);
+			Timestamp lowTs = Timestamp.from(lowActivityCutoff);
+			String eligibility = """
+					manual_override = 'AUTO'
+					AND (operator_note IS NULL OR TRIM(operator_note) = '')
+					AND NOT EXISTS (
+					    SELECT 1 FROM mitigation_ua_rules r
+					    WHERE r.user_agent_hash = dim_user_agent.user_agent_hash
+					)
+					AND (last_seen_at < ? OR (last_seen_at < ? AND total_lifetime_requests <= ?))
+					""";
+			jdbcTemplate.update(
+					"DELETE FROM user_agent_hourly_rollups WHERE ua_id IN (SELECT id FROM dim_user_agent WHERE " + eligibility + ")",
+					cutoffTs, lowTs, lowActivityMaxRequests);
+			return jdbcTemplate.update(
+					"DELETE FROM dim_user_agent WHERE " + eligibility,
+					cutoffTs, lowTs, lowActivityMaxRequests);
+		});
+	}
 }

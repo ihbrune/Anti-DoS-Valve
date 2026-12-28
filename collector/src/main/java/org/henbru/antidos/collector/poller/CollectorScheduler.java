@@ -48,6 +48,14 @@ public class CollectorScheduler {
 		this.serverResourceRollupRepository = serverResourceRollupRepository;
 	}
 
+	private org.henbru.antidos.collector.storage.UserAgentMemoryRepository userAgentMemoryRepository;
+
+	@org.springframework.beans.factory.annotation.Autowired(required = false)
+	public void setUserAgentMemoryRepository(
+			org.henbru.antidos.collector.storage.UserAgentMemoryRepository userAgentMemoryRepository) {
+		this.userAgentMemoryRepository = userAgentMemoryRepository;
+	}
+
 	public CollectorScheduler(
 			CollectorPollerService pollerService,
 			SlotSnapshotRepository slotSnapshotRepository,
@@ -281,6 +289,21 @@ public class CollectorScheduler {
 		}
 		if (serverResourceRollupRepository != null) {
 			serverResourceRollupRepository.deleteOlderThan(rollupCutoff);
+		}
+
+		// Clean up stale / low-activity User-Agent profiles (preserving manual overrides, notes, and referenced mitigation rules)
+		int deletedUaProfiles = 0;
+		if (userAgentMemoryRepository != null) {
+			int uaDays = properties.getUserAgentRetentionDays() > 0 ? properties.getUserAgentRetentionDays() : 60;
+			Instant uaCutoff = Instant.now().minus(uaDays, ChronoUnit.DAYS);
+			int lowActivityDays = properties.getLowActivityRollupRetentionDays() > 0 ? properties.getLowActivityRollupRetentionDays() : 7;
+			Instant lowActivityCutoff = Instant.now().minus(lowActivityDays, ChronoUnit.DAYS);
+			long lowActivityMax = properties.getLowActivityRollupMaxRequests() >= 0 ? properties.getLowActivityRollupMaxRequests() : 5L;
+			deletedUaProfiles = userAgentMemoryRepository.deleteStaleProfiles(uaCutoff, lowActivityCutoff, lowActivityMax);
+			if (deletedUaProfiles > 0) {
+				log.info("Pruned {} stale dim_user_agent profiles (cutoff: {}d, low-activity <= {} reqs: {}d)",
+						deletedUaProfiles, uaDays, lowActivityMax, lowActivityDays);
+			}
 		}
 
 		// Clean up expired/revoked mitigation rules and old audit log entries

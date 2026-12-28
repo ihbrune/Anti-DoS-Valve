@@ -47,6 +47,7 @@ collector:
 
   # Retention period for inactive unreferenced network entities (default: 60 days)
   entity-retention-days: 60
+  user-agent-retention-days: 60
 
   # Retention period for the polling event audit log (default: 1 day)
   poll-log-retention-days: 1

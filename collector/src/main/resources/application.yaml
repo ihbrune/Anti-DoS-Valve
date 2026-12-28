@@ -47,6 +47,7 @@ collector:
   active-event-retention-hours: ${COLLECTOR_ACTIVE_EVENT_RETENTION_HOURS:24}
   poll-log-retention-days: 1
   entity-retention-days: 60
+  user-agent-retention-days: ${COLLECTOR_USER_AGENT_RETENTION_DAYS:60}
   rollup-enabled: ${COLLECTOR_ROLLUP_ENABLED:true}
   rollup-window-minutes: ${COLLECTOR_ROLLUP_WINDOW_MINUTES:60}
   rollup-retention-days: ${COLLECTOR_ROLLUP_RETENTION_DAYS:30}
