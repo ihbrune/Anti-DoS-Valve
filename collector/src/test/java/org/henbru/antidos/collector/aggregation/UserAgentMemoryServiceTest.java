@@ -54,6 +54,7 @@ class UserAgentMemoryServiceTest {
 	void setUp() {
 		CollectorAuthContext.clear();
 		properties.setMode(CollectorMode.FULL);
+		jdbcTemplate.update("DELETE FROM mitigation_ua_rules");
 		jdbcTemplate.update("DELETE FROM user_agent_hourly_rollups");
 		jdbcTemplate.update("DELETE FROM dim_user_agent");
 		jdbcTemplate.update("DELETE FROM client_events");
@@ -64,6 +65,7 @@ class UserAgentMemoryServiceTest {
 	void tearDown() {
 		CollectorAuthContext.clear();
 		properties.setMode(CollectorMode.FULL);
+		jdbcTemplate.update("DELETE FROM mitigation_ua_rules");
 		jdbcTemplate.update("DELETE FROM system_settings WHERE setting_key LIKE 'ua.heuristic.%'");
 	}
 
