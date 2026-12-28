@@ -389,6 +389,7 @@ collector:
   # 2. Data Retention & Anomaly Hygiene
   retention-days: 30            # Retain high-resolution slot events for 30 days
   entity-retention-days: 60     # Keep network entity mappings for 60 days
+  user-agent-retention-days: 60 # Prune inactive AUTO dim_user_agent profiles after 60 days
   poll-log-retention-days: 2    # Background collector audit trail
   surge-min-requests: 1000      # De minimis 24h volume threshold for High Surge alarms
 

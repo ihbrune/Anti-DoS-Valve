@@ -311,7 +311,7 @@ The **User-Agents** focus tab cross-correlates request header samples captured b
    $$\text{Incident Rate} = \frac{\text{Blocked Samples} + \text{Marked Samples}}{\text{Total Samples}} \times 100\%$$
 4. **Origin ASNs & Subnet Footprints:** For suspicious or automated User-Agents, the dashboard lists the top Autonomous Systems (e.g. cloud/hosting providers or generic residential ASNs) and CIDR subnets from which the User-Agent originated, allowing operators to cross-check with ASN notes or inspect origin behavior.
 5. **Stage-0 Immunity & 3-Pillar Heuristic Evaluation Engine (`dim_user_agent` & `user_agent_hourly_rollups`):**
-   Each observed User-Agent is stored permanently in `dim_user_agent` alongside hourly evaluation snapshots in `user_agent_hourly_rollups` (retained up to 30 days) and assessed through a two-stage decision pipeline:
+   Each observed User-Agent is tracked in `dim_user_agent` alongside hourly evaluation snapshots in `user_agent_hourly_rollups` (retained up to 30 days) and assessed through a two-stage decision pipeline. Inactive `AUTO` profiles without an operator note or `mitigation_ua_rules` reference are automatically pruned after `collector.user-agent-retention-days` (default `60` days; low-volume profiles with `<= low-activity-rollup-max-requests` lifetime hits are pruned earlier after `low-activity-rollup-retention-days`, default `7` days):
 
    * **Stage 0 — Automatic Immunity Guards (Exempt from Negative Scoring):**
      Before any suspicion heuristic is evaluated, traffic matching any of these barriers receives an unconditional immune verdict:

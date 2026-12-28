@@ -172,6 +172,7 @@ collector:
   active-event-retention-hours: 24
   poll-log-retention-days: 1
   entity-retention-days: 60
+  user-agent-retention-days: 60
   rollup-window-minutes: 60
   rollup-retention-days: 30
   auto-vacuum-enabled: true
@@ -389,6 +390,7 @@ Automated background schedules execute hourly and nightly at **03:00 AM** and **
 2. **Raw High-Water Snapshots (`retention-days: 30`):** Prunes completed `slot_snapshots` older than 30 days.
 3. **Audit Diagnostics (`poll-log-retention-days: 1`):** Purges diagnostic polling event logs older than 24 hours.
 4. **Orphan Entity Cleanup (`entity-retention-days: 60`):** Deletes inactive `network_entity` records with zero remaining associated events.
+5. **User-Agent Profile Cleanup (`user-agent-retention-days: 60`):** Deletes stale `dim_user_agent` rows (and their `user_agent_hourly_rollups`) that have `manual_override = 'AUTO'`, no `operator_note`, and no reference in `mitigation_ua_rules`. Low-volume profiles (`<= low-activity-rollup-max-requests`) are pruned earlier after `low-activity-rollup-retention-days`.
 5. **Tiered Subnet Rollup Compaction (`low-activity-rollup-retention-days: 7`, `low-activity-rollup-max-requests: 5`):**
    - **Tier 1 (Benign Long-Tail):** Rollups with zero security incidents (`blocked_requests = 0 AND marked_requests = 0`) and minimal request volume (`total_requests <= 5`) are purged after 7 days. This eliminates ~83% of storage bloat in `client_subnet_rollups`.
    - **Tier 2 (Security Incidents & Significant Traffic, `rollup-retention-days: 30`):** All rollups with blocked requests, marked requests, or significant volume are retained for the full 30 days (or 180 days in production) for rolling baselines and forensic investigation.
@@ -678,6 +680,7 @@ All parameters can be configured via `collector-config.yaml` or overridden via e
 | `active-event-cleanup-cron` | `COLLECTOR_ACTIVE_EVENT_CLEANUP_CRON` | `0 15 * * * *` | Cron schedule for the hourly purge of expired `ACTIVE` events. |
 | `poll-log-retention-days` | `COLLECTOR_POLL_LOG_RETENTION_DAYS` | `1` | Retention period (in days) for the polling audit trail (`poll_event_log`). |
 | `entity-retention-days` | `COLLECTOR_ENTITY_RETENTION_DAYS` | `60` | Retention period (in days) for unreferenced/orphan network entities. |
+| `user-agent-retention-days` | `COLLECTOR_USER_AGENT_RETENTION_DAYS` | `60` | Retention period (in days) for inactive `dim_user_agent` profiles without manual overrides, operator notes, or `mitigation_ua_rules` references. Low-volume profiles (`<= low-activity-rollup-max-requests`) are pruned earlier after `low-activity-rollup-retention-days`. |
 
 ### Subnet Rollup & Tiered Compaction Settings
 
@@ -913,7 +916,7 @@ The database separates real-time transient telemetry, persistent subnet aggregat
 6. **`subnet_profiles`:** Long-term frequency baselines (30-day lookback with dynamic 3-phase calibration), dormancy periods, 24-hour surge multipliers, lifetime and 24h blocked vs. marked request totals (`total_blocked_requests`, `last_24h_blocked_requests`, `total_marked_requests`, `last_24h_marked_requests`), and 24h visitor cookie / authentication ratios per subnet partition for rapid detection of dormant breakouts and residential proxy sweeps.
 7. **`daily_reports`:** Permanent daily operational summaries (`report_date`, `status`, `total_requests`, `total_blocked`, `total_marked`, `peak_requests_per_sec`, `peak_blocked_per_sec`, `peak_marked_per_sec`, and rendered GFM `markdown_content`) archived prior to raw telemetry retention cleanup.
 8. **`network_annotations`:** Persistent operator knowledge archive, threat notes, and verdict badges (`LEGITIMATE`, `INTERNAL`, `SUSPICIOUS`, `MALICIOUS`, `INFO`) assigned to specific Subnets or ASNs.
-9. **`dim_user_agent` & `user_agent_hourly_rollups`:** Persistent User-Agent identity catalog (`user_agent_hash` SHA-256 + `ua_hash_32` 32-bit FNV-1a), lifetime and 24h telemetry counters, Stage-0/3-pillar `auto_verdict`, non-overwritable `manual_override` / `operator_note` overrides, and slim hourly evaluation snapshots retained for up to 30 days.
+9. **`dim_user_agent` & `user_agent_hourly_rollups`:** Persistent User-Agent identity catalog (`user_agent_hash` SHA-256 + `ua_hash_32` 32-bit FNV-1a), lifetime and 24h telemetry counters, Stage-0/3-pillar `auto_verdict`, non-overwritable `manual_override` / `operator_note` overrides, and slim hourly evaluation snapshots retained for up to 30 days. Inactive `AUTO` profiles without notes or `mitigation_ua_rules` references are pruned after `user-agent-retention-days` (low-volume profiles earlier after `low-activity-rollup-retention-days`).
 10. **`network_entity` & `network_entity_match`:** Normalized directory of enriched client IPs and subnets with ASN, geolocation, threat classification, and cross-references to matched threat intelligence ranges.
 11. **`intel_source` & `intel_range`:** Threat intelligence directory containing verified CIDR blocks from search engine bots, commercial AI scrapers, and Tor exit relays.
 12. **`asn_info`:** Autonomous System catalog caching organization names and datacenter / hosting provider classifications.
