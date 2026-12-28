@@ -17,7 +17,6 @@ import org.henbru.antidos.collector.mitigation.MitigationService;
 import org.henbru.antidos.collector.model.MitigationAuditEntry;
 import org.henbru.antidos.collector.model.MitigationRule;
 import org.henbru.antidos.collector.model.MonitoredValve;
-import org.henbru.antidos.collector.notification.AlertNotificationService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.http.HttpStatus;
@@ -42,26 +41,16 @@ public class MitigationController {
 
 	private final MitigationService mitigationService;
 	private final AutoMitigationService autoMitigationService;
-	private final AlertNotificationService notificationService;
 	private final CollectorProperties properties;
 
 	@Autowired
 	public MitigationController(
 			MitigationService mitigationService,
 			AutoMitigationService autoMitigationService,
-			@Autowired(required = false) AlertNotificationService notificationService,
 			CollectorProperties properties) {
 		this.mitigationService = mitigationService;
 		this.autoMitigationService = autoMitigationService;
-		this.notificationService = notificationService;
 		this.properties = properties;
-	}
-
-	public MitigationController(
-			MitigationService mitigationService,
-			AutoMitigationService autoMitigationService,
-			CollectorProperties properties) {
-		this(mitigationService, autoMitigationService, null, properties);
 	}
 
 	@GetMapping("/mitigation")
@@ -457,10 +446,6 @@ public class MitigationController {
 			@RequestParam(value = "defaultTtlMinutes", defaultValue = "60") int defaultTtlMinutes,
 			@RequestParam(value = "autoExtendPersistent", defaultValue = "false") boolean autoExtendPersistent,
 			@RequestParam(value = "maxExtensionHours", defaultValue = "24") int maxExtensionHours,
-			@RequestParam(value = "webhookEnabled", defaultValue = "false") boolean webhookEnabled,
-			@RequestParam(value = "webhookUrl", required = false) String webhookUrl,
-			@RequestParam(value = "notifyOnDryRun", defaultValue = "false") boolean notifyOnDryRun,
-			@RequestParam(value = "notifyOnEmergencyFlush", defaultValue = "false") boolean notifyOnEmergencyFlush,
 			HttpServletResponse response,
 			Model model) {
 		if (rejectNonAdminMutation(response, model, "Updating autonomous defense settings")) {
@@ -473,10 +458,7 @@ public class MitigationController {
 					maxReturningRatioPct, maxAuthenticatedRequests, carpetMinRequestsPerSubnet,
 					maxActiveRules, defaultTtlMinutes,
 					autoExtendPersistent, maxExtensionHours, "ADMIN");
-			if (notificationService != null) {
-				notificationService.updateSettings(webhookEnabled, webhookUrl, notifyOnDryRun, notifyOnEmergencyFlush, "ADMIN");
-			}
-			populateMitigationModel(model, "Autonomous defense and notification settings saved to system_settings.", null);
+			populateMitigationModel(model, "Autonomous defense settings saved to system_settings.", null);
 		} catch (Exception e) {
 			populateMitigationModel(model, null, "Failed to update autonomous defense settings: " + e.getMessage());
 		}
@@ -549,7 +531,7 @@ public class MitigationController {
 					maxReturningRatioPct, maxAuthenticatedRequests, carpetMinRequestsPerSubnet,
 					maxActiveRules, defaultTtlMinutes,
 					autoExtendPersistent, maxExtensionHours, "ADMIN");
-			populateMitigationModel(model, "Autonomous defense and notification settings saved to system_settings.", null);
+			populateMitigationModel(model, "Autonomous defense settings saved to system_settings.", null);
 		} catch (Exception e) {
 			populateMitigationModel(model, null, "Failed to update autonomous defense settings: " + e.getMessage());
 		}
@@ -598,10 +580,7 @@ public class MitigationController {
 		}
 		try {
 			autoMitigationService.resetToDefaults("ADMIN");
-			if (notificationService != null) {
-				notificationService.resetToDefaults("ADMIN");
-			}
-			populateMitigationModel(model, "Autonomous defense and notification settings reset to application.yaml defaults.", null);
+			populateMitigationModel(model, "Autonomous defense settings reset to application.yaml defaults.", null);
 		} catch (Exception e) {
 			populateMitigationModel(model, null, "Failed to reset settings: " + e.getMessage());
 		}
@@ -610,24 +589,6 @@ public class MitigationController {
 
 	public String resetAutoMitigationSettings(Model model) {
 		return resetAutoMitigationSettings(null, model);
-	}
-
-	@PostMapping("/mitigation/webhook/test")
-	public String testWebhook(HttpServletResponse response, Model model) {
-		if (rejectNonAdminMutation(response, model, "Sending test webhook notifications")) {
-			return "fragments/mitigation-content :: mitigationDashboard";
-		}
-		if (notificationService != null) {
-			AlertNotificationService.TestResult res = notificationService.sendTestNotification();
-			if (res.success()) {
-				populateMitigationModel(model, res.message(), null);
-			} else {
-				populateMitigationModel(model, null, res.message());
-			}
-		} else {
-			populateMitigationModel(model, null, "AlertNotificationService is not available.");
-		}
-		return "fragments/mitigation-content :: mitigationDashboard";
 	}
 
 	@PostMapping("/mitigation/auto/evaluate")
@@ -1163,7 +1124,6 @@ public class MitigationController {
 		model.addAttribute("carpetRadar", radar);
 		long qualifiedCount = radar != null ? radar.stream().filter(r -> "QUALIFIED".equals(r.status())).count() : 0L;
 		model.addAttribute("carpetQualifiedCount", qualifiedCount);
-		model.addAttribute("notificationSettings", notificationService != null ? notificationService.getEffectiveSettings() : null);
 		model.addAttribute("feedbackSuccess", feedbackSuccess);
 		model.addAttribute("feedbackError", feedbackError);
 	}

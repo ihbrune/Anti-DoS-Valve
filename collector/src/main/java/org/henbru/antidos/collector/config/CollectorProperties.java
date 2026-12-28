@@ -543,32 +543,14 @@ public class CollectorProperties {
 	}
 
 	/**
-	 * Configuration properties for alert and webhook notifications (Slack, Teams, Discord, Generic).
+	 * Configuration properties for outbound webhook notifications managed via {@code /notifications}.
 	 */
 	public static class NotificationConfig {
-		private boolean enabled = false;
-		private String webhookUrl;
-		private boolean notifyOnDryRun = true;
-		private boolean notifyOnAutoBlock = true;
-		private boolean notifyOnEmergencyFlush = true;
-		private boolean notifyOnCircuitBreaker = true;
 		private int deliveryLogRetentionDays = 7;
 		private int connectTimeoutSeconds = 5;
 		private int requestTimeoutSeconds = 8;
 		private ProxyConfig proxy = new ProxyConfig();
 
-		public boolean isEnabled() { return enabled; }
-		public void setEnabled(boolean enabled) { this.enabled = enabled; }
-		public String getWebhookUrl() { return webhookUrl; }
-		public void setWebhookUrl(String webhookUrl) { this.webhookUrl = webhookUrl; }
-		public boolean isNotifyOnDryRun() { return notifyOnDryRun; }
-		public void setNotifyOnDryRun(boolean notifyOnDryRun) { this.notifyOnDryRun = notifyOnDryRun; }
-		public boolean isNotifyOnAutoBlock() { return notifyOnAutoBlock; }
-		public void setNotifyOnAutoBlock(boolean notifyOnAutoBlock) { this.notifyOnAutoBlock = notifyOnAutoBlock; }
-		public boolean isNotifyOnEmergencyFlush() { return notifyOnEmergencyFlush; }
-		public void setNotifyOnEmergencyFlush(boolean notifyOnEmergencyFlush) { this.notifyOnEmergencyFlush = notifyOnEmergencyFlush; }
-		public boolean isNotifyOnCircuitBreaker() { return notifyOnCircuitBreaker; }
-		public void setNotifyOnCircuitBreaker(boolean notifyOnCircuitBreaker) { this.notifyOnCircuitBreaker = notifyOnCircuitBreaker; }
 		public int getDeliveryLogRetentionDays() { return deliveryLogRetentionDays; }
 		public void setDeliveryLogRetentionDays(int deliveryLogRetentionDays) { this.deliveryLogRetentionDays = Math.max(1, deliveryLogRetentionDays); }
 		public int getConnectTimeoutSeconds() { return connectTimeoutSeconds; }

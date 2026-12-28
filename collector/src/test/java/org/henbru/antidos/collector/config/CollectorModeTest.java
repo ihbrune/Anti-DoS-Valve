@@ -516,7 +516,6 @@ class CollectorModeTest {
 						.andExpect(status().isForbidden());
 				mockMvc.perform(post("/mitigation/auto/reset")).andExpect(status().isForbidden());
 				mockMvc.perform(post("/mitigation/auto/evaluate")).andExpect(status().isForbidden());
-				mockMvc.perform(post("/mitigation/webhook/test")).andExpect(status().isForbidden());
 			}
 		}
 	}

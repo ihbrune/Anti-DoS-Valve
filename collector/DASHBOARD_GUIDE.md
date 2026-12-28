@@ -1129,7 +1129,6 @@ Operators can connect the Collector to any number of collaboration channels (Sla
   * **Configuration:** Editable in **`FULL`** and **`OPERATOR`** modes; strictly read-only in **`VIEWER`** mode.
   * **Dispatching:** Outbound webhook requests are executed **only** by instances running background processing (**`FULL`** and **`HEADLESS`**), honoring the configured outbound HTTP proxy.
   * **End-to-End Testing:** In **`FULL`** mode, **Send Test** dispatches immediately. In **`OPERATOR`** mode, **Queue Test** stores a `QUEUED` test request in the shared database so that the active **`HEADLESS`** (or `FULL`) instance picks it up and executes it through the real production proxy path. Check the **Recent Delivery & Test Log** table (`QUEUED`, `SENT`, `SUPPRESSED`, `FAILED`) for HTTP status codes and diagnostics.
-* **Legacy Single-Webhook Fallback:** The original webhook drawer in `/mitigation` remains supported for backward compatibility, while new rules should be managed in `/notifications`.
 
 ---
 

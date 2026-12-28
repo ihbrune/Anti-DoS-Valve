@@ -217,7 +217,6 @@ collector:
 
   # Outbound webhook notifications (multi-target rules configured via /notifications UI)
   notification:
-    enabled: ${COLLECTOR_NOTIFICATION_ENABLED:false}
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
