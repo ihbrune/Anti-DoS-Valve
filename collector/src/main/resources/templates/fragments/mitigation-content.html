@@ -1110,24 +1110,16 @@
                         </div>
                     </div>
 
-                    <!-- Clickable Prefix Length Distribution Pills -->
+                    <!-- Read-Only Prefix Length Distribution Summary Badges -->
                     <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                         <span
-                            style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; margin-right: 2px;">Prefixes:</span>
-                        <button type="button" class="btn btn-sm active-prefix-pill active" data-prefix="all"
-                            onclick="setActivePrefixFilter('all', this)"
-                            title="Show all CIDR prefix lengths">
-                            All (<span th:text="${activeCidrStats.totalRules}">0</span>)
-                        </button>
-                        <button th:each="p : ${activeCidrStats.prefixBreakdown}" type="button"
-                            class="btn btn-sm active-prefix-pill"
-                            style="font-family: ui-monospace, monospace;"
-                            th:attr="data-prefix=${p.filterKey()}"
-                            onclick="setActivePrefixFilter(this.getAttribute('data-prefix'), this)"
-                            th:title="'Filter active rules table to ' + ${p.displayLabel(activeCidrStats.hasMixedVersions())} + ' networks'">
-                            <span th:text="${p.displayLabel(activeCidrStats.hasMixedVersions())}">/24</span>
-                            (<span th:text="${p.ruleCount}">0</span>)
-                        </button>
+                            style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; margin-right: 2px;">Prefix distribution:</span>
+                        <span th:each="p : ${activeCidrStats.prefixBreakdown}"
+                            class="badge badge-secondary"
+                            style="font-family: ui-monospace, monospace; font-size: 11px; padding: 2px 7px;"
+                            th:text="${p.ruleCount} + '× ' + ${p.displayLabel(activeCidrStats.hasMixedVersions())}">
+                            10× /24
+                        </span>
                     </div>
                 </div>
 
@@ -1373,6 +1365,26 @@
                         <button type="button" class="btn btn-sm active-filter-pill" data-filter="observing"
                             onclick="setActiveFilter('observing', this)">
                             &#x1F441; Observing
+                        </button>
+                    </div>
+                    <!-- Clickable Prefix Length Filter Pills (directly scoped to Active Dynamic CIDR Mitigations table) -->
+                    <div th:if="${activeCidrStats != null and !activeCidrStats.prefixBreakdown.isEmpty()}"
+                        style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; width: 100%; padding-top: 8px; border-top: 1px solid var(--border-color);">
+                        <span
+                            style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-weight: 700; margin-right: 2px;">Prefixes:</span>
+                        <button type="button" class="btn btn-sm active-prefix-pill active" data-prefix="all"
+                            onclick="setActivePrefixFilter('all', this)"
+                            title="Show all CIDR prefix lengths">
+                            All (<span th:text="${activeCidrStats.totalRules}">0</span>)
+                        </button>
+                        <button th:each="p : ${activeCidrStats.prefixBreakdown}" type="button"
+                            class="btn btn-sm active-prefix-pill"
+                            style="font-family: ui-monospace, monospace;"
+                            th:attr="data-prefix=${p.filterKey()}"
+                            onclick="setActivePrefixFilter(this.getAttribute('data-prefix'), this)"
+                            th:title="'Filter active rules table to ' + ${p.displayLabel(activeCidrStats.hasMixedVersions())} + ' networks'">
+                            <span th:text="${p.displayLabel(activeCidrStats.hasMixedVersions())}">/24</span>
+                            (<span th:text="${p.ruleCount}">0</span>)
                         </button>
                     </div>
                     <!-- Active ASN / Prefix Filter Chip Indicator -->
