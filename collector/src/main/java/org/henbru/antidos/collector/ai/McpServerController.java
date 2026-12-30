@@ -242,8 +242,7 @@ public class McpServerController {
 			headersHolder.protocolVersion = trimmedHeaderVer;
 		}
 
-		McpRequestContext.setMaxResponseChars(effectiveMaxResponseChars);
-		try {
+		return McpRequestContext.callWithMaxResponseChars(effectiveMaxResponseChars, () -> {
 			if (root.isArray()) {
 				if (PROTOCOL_2026_07_28.equals(trimmedHeaderVer) || trimmedHeaderMethod != null) {
 					recordTransportRejection(headersHolder.actor, headersHolder.clientName, "batch", "-", "REJECTED",
@@ -299,9 +298,7 @@ public class McpServerController {
 					"Expected a JSON-RPC 2.0 object or batch array.");
 			return jsonResponse(request, HttpStatus.BAD_REQUEST, null, null,
 					jsonRpcError(null, ERR_INVALID_REQUEST, "Expected a JSON-RPC 2.0 object or batch array."));
-		} finally {
-			McpRequestContext.clear();
-		}
+		});
 	}
 
 	/**
