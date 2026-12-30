@@ -2036,7 +2036,7 @@
 
                 if (!window.__antiDoSChartsHtmxBound) {
                     window.__antiDoSChartsHtmxBound = true;
-                    document.addEventListener('htmx:afterSettle', function (evt) {
+                    document.addEventListener('htmx:after:settle', function (evt) {
                         if (evt.target && (evt.target.id === 'analytics-container' || (evt.target.querySelector && evt.target.querySelector('#analytics-container')))) {
                             scheduleInit();
                         }

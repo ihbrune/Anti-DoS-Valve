@@ -401,12 +401,10 @@ collector:
     # Permissions-Policy and a Content-Security-Policy). The dashboard cannot be embedded in other pages.
     headers:
       enabled: true
-      # REPORT_ONLY (default): the CSP is only reported in the browser console, nothing is blocked.
-      #   Click through the dashboard once and check the console for "Content-Security-Policy-Report-Only"
-      #   violations, then switch to ENFORCE.
-      # ENFORCE: blocks external scripts, external connections/form targets, plugins and <base> changes.
-      # OFF: no CSP header (the other headers stay active).
-      csp-mode: REPORT_ONLY
+      # ENFORCE (default): blocks external scripts, external connections/form targets, plugins and <base> changes.
+      # REPORT_ONLY: sends Content-Security-Policy-Report-Only for console-only diagnostics (nothing is blocked).
+      # OFF: no CSP header (the other security headers stay active).
+      csp-mode: ENFORCE
 
   # ---------------------------------------------------------------------------
   # Model Context Protocol (MCP) Interface for AI Clients (/mcp)

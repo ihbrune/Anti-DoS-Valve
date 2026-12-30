@@ -783,12 +783,12 @@ public class CollectorProperties {
 		}
 
 		private boolean enabled = true;
-		private CspMode cspMode = CspMode.REPORT_ONLY;
+		private CspMode cspMode = CspMode.ENFORCE;
 
 		public boolean isEnabled() { return enabled; }
 		public void setEnabled(boolean enabled) { this.enabled = enabled; }
-		public CspMode getCspMode() { return cspMode != null ? cspMode : CspMode.REPORT_ONLY; }
-		public void setCspMode(CspMode cspMode) { this.cspMode = cspMode != null ? cspMode : CspMode.REPORT_ONLY; }
+		public CspMode getCspMode() { return cspMode != null ? cspMode : CspMode.ENFORCE; }
+		public void setCspMode(CspMode cspMode) { this.cspMode = cspMode != null ? cspMode : CspMode.ENFORCE; }
 	}
 
 	/**

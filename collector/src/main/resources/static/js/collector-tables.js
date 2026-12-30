@@ -145,10 +145,10 @@
     window.addEventListener('resize', requestEvaluate, { passive: true });
 
     // HTMX lifecycle integration
-    document.addEventListener('htmx:afterSettle', function () {
+    document.addEventListener('htmx:after:settle', function () {
         bindContainers();
     });
-    document.addEventListener('htmx:afterSwap', function () {
+    document.addEventListener('htmx:after:swap', function () {
         bindContainers();
     });
 

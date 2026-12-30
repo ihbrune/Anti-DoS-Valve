@@ -112,21 +112,21 @@
             <div style="display: flex; gap: 10px; flex-wrap: wrap;">
                 <button type="button" class="btn" style="font-size: 12px; padding: 6px 12px;"
                     hx-post="/system/retention-cleanup" hx-target="#retention-card" hx-swap="outerHTML"
-                    hx-disabled-elt="this" th:disabled="${systemAdminReadOnly}">
+                    hx-disable="this" hx-config='{"timeout": 0}' th:disabled="${systemAdminReadOnly}">
                     <span>&#x1F9F9;</span> Run Retention Cleanup Now
                 </button>
                 <button th:if="${status.database.isSqlite}" type="button" class="btn"
                     style="font-size: 12px; padding: 6px 12px;" hx-post="/system/vacuum" hx-target="#retention-card"
-                    hx-swap="outerHTML" hx-disabled-elt="this" th:disabled="${systemAdminReadOnly}">
+                    hx-swap="outerHTML" hx-disable="this" hx-config='{"timeout": 0}' th:disabled="${systemAdminReadOnly}">
                     <span>&#x1F4BE;</span> Compact SQLite (VACUUM)
                 </button>
                 <button type="button" class="btn" style="font-size: 12px; padding: 6px 12px;"
                     hx-post="/system/rollup-catchup" hx-target="#retention-card" hx-swap="outerHTML"
-                    hx-disabled-elt="this" th:disabled="${systemAdminReadOnly}">
+                    hx-disable="this" hx-config='{"timeout": 0}' th:disabled="${systemAdminReadOnly}">
                     <span>&#x1F4CA;</span> Catch Up Subnet Rollups
                 </button>
                 <button type="button" class="btn" style="font-size: 12px; padding: 6px 12px;"
-                    hx-post="/system/clear-cache" hx-target="#retention-card" hx-swap="outerHTML" hx-disabled-elt="this"
+                    hx-post="/system/clear-cache" hx-target="#retention-card" hx-swap="outerHTML" hx-disable="this"
                     th:disabled="${systemAdminReadOnly}">
                     <span>&#x267B;&#xFE0F;</span> Clear Resolver Cache
                 </button>

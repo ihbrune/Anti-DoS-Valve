@@ -582,7 +582,7 @@
     </div>
 
     <script>
-        document.addEventListener('htmx:afterOnLoad', function () {
+        document.addEventListener('htmx:after:swap', function () {
             const toast = document.querySelector('.toast-notification');
             if (toast) {
                 setTimeout(function () {

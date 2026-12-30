@@ -72,14 +72,14 @@
             }
             if (done) return;
             done = true;
-            document.removeEventListener('htmx:afterSettle', finish);
+            document.removeEventListener('htmx:after:settle', finish);
             requestAnimationFrame(callback);
         };
-        document.addEventListener('htmx:afterSettle', finish);
+        document.addEventListener('htmx:after:settle', finish);
         setTimeout(function() {
             if (done) return;
             done = true;
-            document.removeEventListener('htmx:afterSettle', finish);
+            document.removeEventListener('htmx:after:settle', finish);
             requestAnimationFrame(callback);
         }, 120);
     };

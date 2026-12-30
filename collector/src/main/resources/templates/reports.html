@@ -328,7 +328,7 @@
         }
 
         // Automatically close modal after an HTMX request within the modal completes (Save or Delete)
-        document.body.addEventListener('htmx:afterRequest', function (e) {
+        document.body.addEventListener('htmx:finally:request', function (e) {
             if (e.target && (e.target.id === 'reportNoteForm' || (e.target.closest && e.target.closest('#report-note-modal-wrapper')))) {
                 closeReportNoteModal();
             }

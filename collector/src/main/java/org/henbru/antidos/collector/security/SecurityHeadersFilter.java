@@ -28,9 +28,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *       but does not eliminate it.</li>
  * </ul>
  *
- * <p>The CSP is sent as {@code Content-Security-Policy-Report-Only} by default so violations can be
- * reviewed in the browser console before switching {@code collector.security.headers.csp-mode} to
- * {@code ENFORCE}.
+ * <p>The CSP is enforced via {@code Content-Security-Policy} by default. Operators can switch
+ * {@code collector.security.headers.csp-mode} to {@code REPORT_ONLY} for console-only diagnostics
+ * or {@code OFF} to disable the CSP header.
  */
 @Component
 @ConditionalOnWebApplication

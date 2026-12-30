@@ -1008,7 +1008,7 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `security.ai-guardrails.min-ipv4-prefix` | `COLLECTOR_AI_MIN_IPV4_PREFIX` | `24` | Broadest IPv4 CIDR prefix (`16..32`) an `AI_AGENT` token is allowed to block. |
 | `security.ai-guardrails.min-ipv6-prefix` | `COLLECTOR_AI_MIN_IPV6_PREFIX` | `48` | Broadest IPv6 CIDR prefix (`32..128`) an `AI_AGENT` token is allowed to block. |
 | `security.headers.enabled` | - | `true` | Master switch for browser security response headers (`X-Frame-Options`, `X-Content-Type-Options`, CSP, etc.). |
-| `security.headers.csp-mode` | - | `REPORT_ONLY` | Content-Security-Policy enforcement mode: `REPORT_ONLY`, `ENFORCE`, or `OFF`. |
+| `security.headers.csp-mode` | - | `ENFORCE` | Content-Security-Policy enforcement mode: `ENFORCE`, `REPORT_ONLY`, or `OFF`. |
 | `self-protection.enabled` | `COLLECTOR_SELF_PROTECTION_ENABLED` | `true` | Registers an embedded `AntiDoSValve` inside the Collector's own Tomcat HTTP server. |
 | `self-protection.monitor-name` | `COLLECTOR_SELF_PROTECTION_MONITOR_NAME` | `Collector-Self-Protection` | Monitor name assigned to the embedded self-protection Valve. |
 | `self-protection.slot-length` | `COLLECTOR_SELF_PROTECTION_SLOT_LENGTH` | `60` | Time slot duration in seconds for Collector self-protection rate limiting. |
@@ -1286,9 +1286,9 @@ The Collector adds browser security headers to every response:
 | YAML Property (`collector.*`) | Default | Description |
 |---|---|---|
 | `security.headers.enabled` | `true` | Master switch for all headers above. |
-| `security.headers.csp-mode` | `REPORT_ONLY` | `REPORT_ONLY` sends `Content-Security-Policy-Report-Only`: violations are only listed in the browser console and nothing is blocked. `ENFORCE` sends `Content-Security-Policy` and blocks violations. `OFF` sends no CSP (the other headers stay active). |
+| `security.headers.csp-mode` | `ENFORCE` | `ENFORCE` (default) sends `Content-Security-Policy` and blocks violations. `REPORT_ONLY` sends `Content-Security-Policy-Report-Only` for console-only diagnostics without blocking. `OFF` sends no CSP (the other headers stay active). |
 
-**Recommended rollout:** keep `REPORT_ONLY`, open the dashboard pages you use (Analytics, Incidents, Notes, Mitigation, System, Help), check the browser developer console for `Content-Security-Policy-Report-Only` messages, and set `csp-mode: ENFORCE` once there are none.
+**Troubleshooting / staged testing:** if you introduce custom reverse-proxy injections or browser extensions that conflict with the enforced policy, temporarily switch to `csp-mode: REPORT_ONLY` to inspect violations in the browser developer console, or `OFF` to disable only the CSP header while keeping the other security headers active.
 
 **What this protects against and what it does not:**
 * It blocks loading scripts, styles or frames from other hosts, sending data to other hosts (fetch/XHR, images, form posts), plugin content, and `<base>` hijacking. An injected script therefore cannot easily send data out or pull in further code.

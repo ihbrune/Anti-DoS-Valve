@@ -33,36 +33,42 @@ class SecurityHeadersTest {
 	@AfterEach
 	void resetHeaderConfig() {
 		properties.getSecurity().getHeaders().setEnabled(true);
-		properties.getSecurity().getHeaders().setCspMode(CspMode.REPORT_ONLY);
+		properties.getSecurity().getHeaders().setCspMode(CspMode.ENFORCE);
 	}
 
 	@Test
-	void dashboardPagesCarryBaselineHeadersAndReportOnlyCspByDefault() throws Exception {
+	void defaultCspModeIsEnforce() {
+		CollectorProperties fresh = new CollectorProperties();
+		org.junit.jupiter.api.Assertions.assertEquals(CspMode.ENFORCE, fresh.getSecurity().getHeaders().getCspMode());
+	}
+
+	@Test
+	void dashboardPagesCarryBaselineHeadersAndEnforcedCspByDefault() throws Exception {
 		mockMvc.perform(get("/system"))
 				.andExpect(status().isOk())
 				.andExpect(header().string("X-Content-Type-Options", "nosniff"))
 				.andExpect(header().string("X-Frame-Options", "DENY"))
 				.andExpect(header().string("Referrer-Policy", "same-origin"))
 				.andExpect(header().exists("Permissions-Policy"))
-				.andExpect(header().doesNotExist("Content-Security-Policy"))
-				.andExpect(header().string("Content-Security-Policy-Report-Only",
+				.andExpect(header().doesNotExist("Content-Security-Policy-Report-Only"))
+				.andExpect(header().string("Content-Security-Policy",
 						containsString("default-src 'self'")))
-				.andExpect(header().string("Content-Security-Policy-Report-Only",
+				.andExpect(header().string("Content-Security-Policy",
 						containsString("connect-src 'self'")))
-				.andExpect(header().string("Content-Security-Policy-Report-Only",
+				.andExpect(header().string("Content-Security-Policy",
 						containsString("object-src 'none'")))
-				.andExpect(header().string("Content-Security-Policy-Report-Only",
+				.andExpect(header().string("Content-Security-Policy",
 						containsString("frame-ancestors 'none'")));
 	}
 
 	@Test
-	void enforceModeSendsBlockingCspHeader() throws Exception {
-		properties.getSecurity().getHeaders().setCspMode(CspMode.ENFORCE);
+	void reportOnlyModeSendsReportOnlyCspHeader() throws Exception {
+		properties.getSecurity().getHeaders().setCspMode(CspMode.REPORT_ONLY);
 
 		mockMvc.perform(get("/system"))
 				.andExpect(status().isOk())
-				.andExpect(header().string("Content-Security-Policy", startsWith("default-src 'self'")))
-				.andExpect(header().doesNotExist("Content-Security-Policy-Report-Only"));
+				.andExpect(header().string("Content-Security-Policy-Report-Only", startsWith("default-src 'self'")))
+				.andExpect(header().doesNotExist("Content-Security-Policy"));
 	}
 
 	@Test
