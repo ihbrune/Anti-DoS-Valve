@@ -101,19 +101,19 @@ public class ClientEventRepository {
 		Integer returningCount = null;
 		try {
 			returningCount = rs.getObject("returning_count") != null ? rs.getInt("returning_count") : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		Integer authenticatedCount = null;
 		try {
 			authenticatedCount = rs.getObject("authenticated_count") != null ? rs.getInt("authenticated_count") : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		Integer uaMismatchCount = null;
 		try {
 			uaMismatchCount = rs.getObject("ua_mismatch_count") != null ? rs.getInt("ua_mismatch_count") : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		Integer distinctUserAgents = null;
@@ -122,7 +122,7 @@ public class ClientEventRepository {
 			if (!rs.wasNull()) {
 				distinctUserAgents = val;
 			}
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		String sampleMethod = null;
@@ -142,7 +142,7 @@ public class ClientEventRepository {
 			if (!rs.wasNull()) {
 				sampleReturningVisitor = srv;
 			}
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		return new ClientEvent(
@@ -188,7 +188,7 @@ public class ClientEventRepository {
 		try {
 			int val = rs.getInt("distinct_clients");
 			return val > 0 ? val : 1;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return 1;
 		}
 	}
@@ -800,7 +800,7 @@ public class ClientEventRepository {
 			String numPart = s.substring(2).trim();
 			try {
 				return Long.valueOf(numPart);
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		return null;

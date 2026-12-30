@@ -523,8 +523,8 @@ public class ServerResourceService {
 		for (ServerResourceRollup r : rollups) {
 			Instant aligned = alignToBucket(r.bucketStart(), stepMinutes);
 			resourceByBucketAndServer
-					.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
-					.computeIfAbsent(r.serverId(), k -> new ServerBucketAcc())
+					.computeIfAbsent(aligned, _ -> new LinkedHashMap<>())
+					.computeIfAbsent(r.serverId(), _ -> new ServerBucketAcc())
 					.add(r);
 		}
 		if (rollups.isEmpty() && jdbcTemplate != null) {
@@ -882,17 +882,17 @@ public class ServerResourceService {
 				String valveName = rs.getString("valve_name");
 				long reqs = rs.getLong("total_requests");
 				slotServerValveReqs
-						.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
-						.computeIfAbsent(serverId != null ? serverId : "", k -> new LinkedHashMap<>())
+						.computeIfAbsent(aligned, _ -> new LinkedHashMap<>())
+						.computeIfAbsent(serverId != null ? serverId : "", _ -> new LinkedHashMap<>())
 						.merge(valveName != null ? valveName : "", reqs, Long::sum);
-				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
+				TrafficBucketAcc acc = map.computeIfAbsent(aligned, _ -> new TrafficBucketAcc());
 				acc.slotBlockedCounters += rs.getInt("blocked_counters");
 				acc.slotMarkedCounters += rs.getInt("marked_counters");
 			}
 		}, slotParams.toArray());
 
 		for (Map.Entry<Instant, Map<String, Map<String, Long>>> entry : slotServerValveReqs.entrySet()) {
-			TrafficBucketAcc acc = map.computeIfAbsent(entry.getKey(), k -> new TrafficBucketAcc());
+			TrafficBucketAcc acc = map.computeIfAbsent(entry.getKey(), _ -> new TrafficBucketAcc());
 			acc.totalRequests += deduplicateServerValveRequests(entry.getValue(), pureMitigationKeys);
 		}
 
@@ -910,7 +910,7 @@ public class ServerResourceService {
 			Timestamp ts = rs.getTimestamp("slot_time");
 			if (ts != null) {
 				Instant aligned = alignToBucket(ts.toInstant(), stepMinutes);
-				TrafficBucketAcc acc = map.computeIfAbsent(aligned, k -> new TrafficBucketAcc());
+				TrafficBucketAcc acc = map.computeIfAbsent(aligned, _ -> new TrafficBucketAcc());
 				String st = rs.getString("status");
 				long count = rs.getLong("req_count");
 				if ("BLOCKED".equalsIgnoreCase(st)) {
@@ -947,10 +947,10 @@ public class ServerResourceService {
 						String serverId = rs.getString("server_id");
 						String valveName = rs.getString("valve_name");
 						rollupServerValveReqs
-								.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
-								.computeIfAbsent(serverId != null ? serverId : "", k -> new LinkedHashMap<>())
+								.computeIfAbsent(aligned, _ -> new LinkedHashMap<>())
+								.computeIfAbsent(serverId != null ? serverId : "", _ -> new LinkedHashMap<>())
 								.merge(valveName != null ? valveName : "", rs.getLong("total_reqs"), Long::sum);
-						long[] rAcc = rollupStatusByBucket.computeIfAbsent(aligned, k -> new long[2]);
+						long[] rAcc = rollupStatusByBucket.computeIfAbsent(aligned, _ -> new long[2]);
 						rAcc[0] += rs.getLong("blocked_reqs");
 						rAcc[1] += rs.getLong("marked_reqs");
 					}
@@ -961,18 +961,18 @@ public class ServerResourceService {
 					long rollupTotal = deduplicateServerValveRequests(entry.getValue(), pureMitigationKeys);
 					long[] stAcc = rollupStatusByBucket.getOrDefault(bucket, new long[2]);
 					if (!slotCoveredBuckets.contains(bucket)) {
-						TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+						TrafficBucketAcc acc = map.computeIfAbsent(bucket, _ -> new TrafficBucketAcc());
 						acc.totalRequests += rollupTotal;
 						acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, stAcc[0]);
 						acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, stAcc[1]);
 					} else if (bucket.equals(earliestSlotBucket[0])) {
-						TrafficBucketAcc acc = map.computeIfAbsent(bucket, k -> new TrafficBucketAcc());
+						TrafficBucketAcc acc = map.computeIfAbsent(bucket, _ -> new TrafficBucketAcc());
 						acc.totalRequests = Math.max(acc.totalRequests, rollupTotal);
 						acc.eventBlockedRequests = Math.max(acc.eventBlockedRequests, stAcc[0]);
 						acc.eventMarkedRequests = Math.max(acc.eventMarkedRequests, stAcc[1]);
 					}
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -996,7 +996,7 @@ public class ServerResourceService {
 				}
 			}, params.toArray());
 			return keys;
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 			return Set.of();
 		}
 	}
@@ -1044,7 +1044,7 @@ public class ServerResourceService {
 			Timestamp ts = jdbcTemplate.query(sql.toString(),
 					rs -> rs.next() ? rs.getTimestamp(1) : null, params.toArray());
 			return ts != null ? ts.toInstant() : null;
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 			return null;
 		}
 	}
@@ -1107,11 +1107,11 @@ public class ServerResourceService {
 						pollTime
 				);
 				resourceByBucketAndServer
-						.computeIfAbsent(aligned, k -> new LinkedHashMap<>())
-						.computeIfAbsent(serverId, k -> new ServerBucketAcc())
+						.computeIfAbsent(aligned, _ -> new LinkedHashMap<>())
+						.computeIfAbsent(serverId, _ -> new ServerBucketAcc())
 						.add(synthetic);
 			}, params.toArray());
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 			// Gracefully skip on pre-V37 snapshots lacking system metric columns in poll_event_log
 		}
 	}

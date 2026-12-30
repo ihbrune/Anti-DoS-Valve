@@ -668,7 +668,7 @@ public class SqliteToPostgresMigrator {
 		}
 		try {
 			return Timestamp.from(Instant.parse(s));
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		String normalized = s.contains("T") ? s : s.replace(' ', 'T');
 		return Timestamp.valueOf(LocalDateTime.parse(normalized));
@@ -824,7 +824,7 @@ public class SqliteToPostgresMigrator {
 					if ("p".equals(conType)) {
 						pkCols.add(attName);
 					} else {
-						uniqueByName.computeIfAbsent(conName, k -> new ArrayList<>()).add(attName);
+						uniqueByName.computeIfAbsent(conName, _ -> new ArrayList<>()).add(attName);
 					}
 				}
 			}

@@ -52,43 +52,43 @@ public class SubnetProfileRepository {
 		long totalMarked = 0L;
 		try {
 			totalMarked = rs.getLong("total_marked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long last24hMarked = 0L;
 		try {
 			last24hMarked = rs.getLong("last_24h_marked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long last24hReturning = 0L;
 		try {
 			last24hReturning = rs.getLong("last_24h_returning_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long last24hReturningTracked = 0L;
 		try {
 			last24hReturningTracked = rs.getLong("last_24h_returning_tracked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long last24hAuth = 0L;
 		try {
 			last24hAuth = rs.getLong("last_24h_authenticated_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long last24hAuthTracked = 0L;
 		try {
 			last24hAuthTracked = rs.getLong("last_24h_authenticated_tracked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		int last24hDistinctUas = 0;
 		try {
 			last24hDistinctUas = rs.getInt("last_24h_distinct_user_agents");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		return new SubnetProfile(

@@ -773,7 +773,7 @@ public class BlockDiagnosisService {
 					&& (rule.uaHash32() == 0 || ruleUa.isEmpty() || "<EMPTY>".equalsIgnoreCase(ruleUa));
 			if (hashMatch || emptyMatch || UserAgentQueryMatcher.matchesCandidate(parsed, ruleUa)) {
 				CandidateAccumulator acc = candidates.computeIfAbsent(ruleUa,
-						k -> new CandidateAccumulator(ruleUa, rule.uaHash32()));
+						_ -> new CandidateAccumulator(ruleUa, rule.uaHash32()));
 				acc.sources.add("Mitigation Rule");
 				if (rule.browserFamily() != null && !rule.browserFamily().isBlank()) {
 					acc.browserFamily = rule.browserFamily();
@@ -791,7 +791,7 @@ public class BlockDiagnosisService {
 					&& profile.uaHash32() == parsed.explicitHash32().getAsInt();
 			if (hashMatch || UserAgentQueryMatcher.matchesCandidate(parsed, profUa)) {
 				CandidateAccumulator acc = candidates.computeIfAbsent(profUa,
-						k -> new CandidateAccumulator(profUa, profile.uaHash32()));
+						_ -> new CandidateAccumulator(profUa, profile.uaHash32()));
 				acc.sources.add("UA Memory");
 				if (acc.browserFamily == null && profile.browserFamily() != null) {
 					acc.browserFamily = profile.browserFamily().name();
@@ -807,7 +807,7 @@ public class BlockDiagnosisService {
 			String trimmed = sampleUa.trim();
 			if (UserAgentQueryMatcher.matchesCandidate(parsed, trimmed)) {
 				CandidateAccumulator acc = candidates.computeIfAbsent(trimmed,
-						k -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
+						_ -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
 				acc.sources.add("Slot Telemetry");
 				if (acc.browserFamily == null) {
 					acc.browserFamily = UserAgentClassifier.classify(trimmed).name();
@@ -824,7 +824,7 @@ public class BlockDiagnosisService {
 				if (auditUa != null && UserAgentQueryMatcher.matchesCandidate(parsed, auditUa)) {
 					String trimmed = auditUa.trim();
 					CandidateAccumulator acc = candidates.computeIfAbsent(trimmed,
-							k -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
+							_ -> new CandidateAccumulator(trimmed, UserAgentMemoryRepository.computeUaHash32(trimmed)));
 					acc.sources.add("Audit Log");
 					if (acc.browserFamily == null) {
 						acc.browserFamily = UserAgentClassifier.classify(trimmed).name();
@@ -1226,7 +1226,7 @@ public class BlockDiagnosisService {
 		try {
 			int hash = Integer.parseInt(suffix);
 			return targetHashes.contains(hash);
-		} catch (NumberFormatException ignored) {
+		} catch (NumberFormatException _) {
 			try {
 				String hex = suffix.startsWith("0x") || suffix.startsWith("0X") ? suffix.substring(2) : suffix;
 				int hash = (int) Long.parseUnsignedLong(hex, 16);
@@ -1861,7 +1861,7 @@ public class BlockDiagnosisService {
 							+ "`) was stripped from URL path because `AntiDoSValve` evaluates `request.getRequestURI()` without query parameters.");
 				}
 				return extracted;
-			} catch (IllegalArgumentException ignored) {
+			} catch (IllegalArgumentException _) {
 				int schemeEnd = s.indexOf("://") + 3;
 				int pathStart = s.indexOf('/', schemeEnd);
 				extracted = pathStart >= 0 ? s.substring(pathStart) : "/";

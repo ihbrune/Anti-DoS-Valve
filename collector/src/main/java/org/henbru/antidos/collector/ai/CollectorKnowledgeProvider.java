@@ -317,8 +317,8 @@ public class CollectorKnowledgeProvider {
 				continue;
 			}
 			String rawGroup = ep.getGroup().trim();
-			String key = canonicalGroupNames.computeIfAbsent(rawGroup.toLowerCase(Locale.ROOT), k -> rawGroup);
-			groups.computeIfAbsent(key, k -> new ArrayList<>()).add(ep.getName().trim());
+			String key = canonicalGroupNames.computeIfAbsent(rawGroup.toLowerCase(Locale.ROOT), _ -> rawGroup);
+			groups.computeIfAbsent(key, _ -> new ArrayList<>()).add(ep.getName().trim());
 		}
 		return groups;
 	}
@@ -556,7 +556,7 @@ public class CollectorKnowledgeProvider {
 						if (offset < 0) {
 							throw new IllegalArgumentException("Invalid negative offset in resource URI: " + uri);
 						}
-					} catch (NumberFormatException ignored) {
+					} catch (NumberFormatException _) {
 						throw new IllegalArgumentException("Invalid offset in resource URI: " + uri);
 					}
 				}
@@ -649,7 +649,7 @@ public class CollectorKnowledgeProvider {
 				if (pair.startsWith("offset=")) {
 					try {
 						offset = Math.max(0, Integer.parseInt(pair.substring("offset=".length()).trim()));
-					} catch (NumberFormatException ignored) {
+					} catch (NumberFormatException _) {
 						throw new IllegalArgumentException("Invalid offset in resource URI: " + uri);
 					}
 				}
@@ -979,7 +979,7 @@ public class CollectorKnowledgeProvider {
 					vm.put("dynamicMitigationEnabled", v.dynamicMitigationEnabled());
 					valvesSummary.add(vm);
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -1158,7 +1158,7 @@ public class CollectorKnowledgeProvider {
 		if (crawlerFeedRepository != null) {
 			try {
 				return crawlerFeedRepository.findAll();
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		try {
@@ -1228,7 +1228,7 @@ public class CollectorKnowledgeProvider {
 				earliest = bounds[0] != null ? bounds[0].toInstant() : null;
 				latest = bounds[1] != null ? bounds[1].toInstant() : null;
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return Optional.of(new TableTimeBounds(normalized, timeCol, storageFormat, earliest, latest));
 	}
@@ -1257,7 +1257,7 @@ public class CollectorKnowledgeProvider {
 				if (estimate != null && estimate > 0) {
 					return estimate;
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		try {

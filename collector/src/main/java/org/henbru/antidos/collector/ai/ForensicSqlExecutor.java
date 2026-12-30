@@ -191,7 +191,7 @@ public class ForensicSqlExecutor {
 				if (epochMs >= 1_000_000_000_000L && epochMs <= 4_999_999_999_999L) {
 					resolved.put(raw, Instant.ofEpochMilli(epochMs).toString());
 				}
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		return resolved.isEmpty() ? null : resolved;
@@ -272,7 +272,7 @@ public class ForensicSqlExecutor {
 			if (isolatedPool != null) {
 				try {
 					isolatedPool.close();
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 				isolatedPool = null;
 			}
@@ -395,7 +395,7 @@ public class ForensicSqlExecutor {
 					return "POSTGRESQL";
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return "GENERIC";
 	}
@@ -764,7 +764,7 @@ public class ForensicSqlExecutor {
 						timedOut.set(true);
 						try {
 							stmt.cancel();
-						} catch (SQLException ignored) {
+						} catch (SQLException _) {
 						}
 					}, timeoutSeconds, TimeUnit.SECONDS);
 
@@ -1022,7 +1022,7 @@ public class ForensicSqlExecutor {
 		if (ds instanceof HikariDataSource hikari) {
 			try {
 				hikari.evictConnection(conn);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 	}
@@ -1049,7 +1049,7 @@ public class ForensicSqlExecutor {
 					String hex = "0x" + HexFormat.of().formatHex(buf, 0, hexBytes);
 					return truncated ? hex + "... [truncated]" : hex;
 				}
-			} catch (SQLFeatureNotSupportedException ignored) {
+			} catch (SQLFeatureNotSupportedException _) {
 				// Fall through to rs.getObject
 			} catch (IOException e) {
 				throw new SQLException("Failed to read binary column stream: " + e.getMessage(), e);

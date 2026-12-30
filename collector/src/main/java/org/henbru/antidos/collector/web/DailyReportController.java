@@ -155,7 +155,7 @@ public class DailyReportController {
 		LocalDate parsedDate = null;
 		try {
 			parsedDate = LocalDate.parse(targetDate);
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 
 		boolean rawTelemetryAvailable = parsedDate != null && dailyReportService.hasRawTelemetry(parsedDate);

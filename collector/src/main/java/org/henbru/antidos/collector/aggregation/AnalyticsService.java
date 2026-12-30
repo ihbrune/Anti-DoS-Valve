@@ -563,7 +563,7 @@ public class AnalyticsService {
 						activeMitigatedAsns.putIfAbsent(r.asn(), label);
 					}
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 				// Non-fatal if mitigation repository is unavailable
 			}
 		}

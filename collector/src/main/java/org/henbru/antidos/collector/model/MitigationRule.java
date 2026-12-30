@@ -64,7 +64,7 @@ public record MitigationRule(
 					if (parsed > 0) {
 						return parsed;
 					}
-				} catch (NumberFormatException ignored) {
+				} catch (NumberFormatException _) {
 				}
 			}
 		}

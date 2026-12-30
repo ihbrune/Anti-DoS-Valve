@@ -387,7 +387,7 @@ public class BrowserVersionSyncService {
 				if (!updatedStr.isBlank()) {
 					try {
 						this.baselineLastUpdated = Instant.parse(updatedStr);
-					} catch (Exception ignored) {
+					} catch (Exception _) {
 						log.debug("Could not parse baseline lastUpdated timestamp: {}", updatedStr);
 					}
 				}
@@ -624,7 +624,7 @@ public class BrowserVersionSyncService {
 		if (m.find()) {
 			try {
 				return Integer.parseInt(m.group(1));
-			} catch (NumberFormatException ignored) {}
+			} catch (NumberFormatException _) {}
 		}
 		return -1;
 	}
@@ -637,7 +637,7 @@ public class BrowserVersionSyncService {
 		if (!numPart.isEmpty()) {
 			try {
 				return Integer.parseInt(numPart);
-			} catch (NumberFormatException ignored) {}
+			} catch (NumberFormatException _) {}
 		}
 		return -1;
 	}

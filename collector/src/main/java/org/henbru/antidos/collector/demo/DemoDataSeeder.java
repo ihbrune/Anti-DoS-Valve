@@ -152,7 +152,7 @@ public class DemoDataSeeder {
 				if (rollupAggregationService != null) {
 					try {
 						rollupAggregationService.aggregateCatchUp(720);
-					} catch (Exception ignored) {
+					} catch (Exception _) {
 					}
 				}
 				try {
@@ -1123,7 +1123,7 @@ public class DemoDataSeeder {
 						if (subnetProfileService != null) {
 							subnetProfileService.refreshProfiles();
 						}
-					} catch (Exception ignored) {
+					} catch (Exception _) {
 					}
 				}
 			}

@@ -641,7 +641,7 @@ public class NotificationDispatcherService {
 
 		Map<String, List<EndpointHeartbeat>> byGroup = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 		for (EndpointHeartbeat hb : matching) {
-			byGroup.computeIfAbsent(resolveGroupForServer(hb.serverId()), k -> new ArrayList<>()).add(hb);
+			byGroup.computeIfAbsent(resolveGroupForServer(hb.serverId()), _ -> new ArrayList<>()).add(hb);
 		}
 
 		int fullGroups = 0;

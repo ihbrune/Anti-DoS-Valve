@@ -31,12 +31,10 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 
 	@Autowired
 	public MmdbEnrichmentProvider(CollectorProperties properties) {
-		this(
-				properties != null && properties.getEnrichment().isEnabled()
-						? properties.getEnrichment().getAsnDatabasePath() : null,
-				properties != null && properties.getEnrichment().isEnabled()
-						? properties.getEnrichment().getCountryDatabasePath() : null
-		);
+		boolean enabled = properties != null && properties.getEnrichment().isEnabled();
+		String asnPath = enabled ? properties.getEnrichment().getAsnDatabasePath() : null;
+		String countryPath = enabled ? properties.getEnrichment().getCountryDatabasePath() : null;
+		this(asnPath, countryPath);
 	}
 
 	public MmdbEnrichmentProvider(String asnDbPath, String countryDbPath) {
@@ -97,7 +95,7 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 				AsnResponse resp = asnReader.asn(address);
 				asn = resp.autonomousSystemNumber();
 				asOrg = resp.autonomousSystemOrganization();
-			} catch (AddressNotFoundException ignored) {
+			} catch (AddressNotFoundException _) {
 				// IP not in ASN database
 			} catch (IOException | GeoIp2Exception e) {
 				log.debug("Error querying MMDB ASN for {}: {}", address, e.getMessage());
@@ -110,7 +108,7 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 				if (resp.country() != null) {
 					countryCode = resp.country().isoCode();
 				}
-			} catch (AddressNotFoundException ignored) {
+			} catch (AddressNotFoundException _) {
 				// IP not in Country database
 			} catch (IOException | GeoIp2Exception e) {
 				log.debug("Error querying MMDB Country for {}: {}", address, e.getMessage());
@@ -125,13 +123,13 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 		if (asnReader != null) {
 			try {
 				asnReader.close();
-			} catch (IOException ignored) {
+			} catch (IOException _) {
 			}
 		}
 		if (countryReader != null) {
 			try {
 				countryReader.close();
-			} catch (IOException ignored) {
+			} catch (IOException _) {
 			}
 		}
 	}

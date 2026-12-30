@@ -218,7 +218,7 @@ public class CollectorPollerService {
 			long overviewStart = System.currentTimeMillis();
 			long pollIntervalMs = (properties != null ? Math.max(1, properties.getPollIntervalSeconds()) : 30) * 1000L;
 			Long sinceCursor = systemWindowCursors.computeIfAbsent(endpoint.getName(),
-					k -> Math.max(0L, overviewStart - pollIntervalMs));
+					_ -> Math.max(0L, overviewStart - pollIntervalMs));
 			ValveOverviewDto overview = statusClient.fetchOverview(endpoint, sinceCursor);
 			if (overview == null) {
 				overview = statusClient.fetchOverview(endpoint);
@@ -750,7 +750,7 @@ public class CollectorPollerService {
 				int end = msg.indexOf(' ', 5);
 				String codeStr = end > 5 ? msg.substring(5, end) : msg.substring(5, Math.min(msg.length(), 8));
 				return Integer.parseInt(codeStr.trim());
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		return 0;

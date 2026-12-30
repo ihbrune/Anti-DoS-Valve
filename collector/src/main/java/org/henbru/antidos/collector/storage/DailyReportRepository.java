@@ -28,12 +28,12 @@ public class DailyReportRepository {
 		long totalMarked = 0L;
 		try {
 			totalMarked = rs.getLong("total_marked");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		double peakMarked = 0.0;
 		try {
 			peakMarked = rs.getDouble("peak_marked_per_sec");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		return new DailyReport(
 				rs.getLong("id"),

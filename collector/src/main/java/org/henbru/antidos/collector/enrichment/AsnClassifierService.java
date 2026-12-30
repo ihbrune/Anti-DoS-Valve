@@ -160,7 +160,7 @@ public class AsnClassifierService {
 		}
 		try {
 			return Long.valueOf(clean);
-		} catch (NumberFormatException ignored) {
+		} catch (NumberFormatException _) {
 			return null;
 		}
 	}

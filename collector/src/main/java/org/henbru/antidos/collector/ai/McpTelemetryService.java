@@ -227,7 +227,7 @@ public class McpTelemetryService {
 		totalRpcRequests.increment();
 		if (protocolVersion != null && !protocolVersion.isBlank()) {
 			protocolVersionCounts
-					.computeIfAbsent(protocolVersion.trim(), k -> new LongAdder())
+					.computeIfAbsent(protocolVersion.trim(), _ -> new LongAdder())
 					.increment();
 		}
 		if (method == null) {
@@ -278,7 +278,7 @@ public class McpTelemetryService {
 			truncatedToolCalls.increment();
 		}
 		toolCounters
-				.computeIfAbsent(toolName, k -> new MutableToolCounter())
+				.computeIfAbsent(toolName, _ -> new MutableToolCounter())
 				.record(durationMs, responseBytes, truncated, isError, timedOut);
 	}
 
@@ -295,7 +295,7 @@ public class McpTelemetryService {
 			evictOldestClient();
 		}
 		clientSummaries
-				.computeIfAbsent(key, k -> new MutableClientCounter(safeClient, safeActor))
+				.computeIfAbsent(key, _ -> new MutableClientCounter(safeClient, safeActor))
 				.touch(safeProto);
 	}
 

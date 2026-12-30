@@ -30,7 +30,7 @@ public class MockValveSimulator {
 	public ValveStatusClient.MitigationCommandResponse applyMitigationCommand(
 			String nodeId, String monitorName, String action, String cidr, Integer ttlSeconds, String reason, String blocks) {
 		String key = normalizeNodeId(nodeId) + "#" + (monitorName != null ? monitorName : "Subnet-Guard");
-		Map<String, Long> map = mockDynamicBlocksByValve.computeIfAbsent(key, k -> new ConcurrentHashMap<>());
+		Map<String, Long> map = mockDynamicBlocksByValve.computeIfAbsent(key, _ -> new ConcurrentHashMap<>());
 		long now = System.currentTimeMillis();
 		map.entrySet().removeIf(e -> e.getValue() <= now);
 
@@ -47,7 +47,7 @@ public class MockValveSimulator {
 							if (exp > now) {
 								map.put(parts[0].trim(), exp);
 							}
-						} catch (NumberFormatException ignored) {
+						} catch (NumberFormatException _) {
 						}
 					}
 				}

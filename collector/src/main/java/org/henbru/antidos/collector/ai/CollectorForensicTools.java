@@ -993,7 +993,7 @@ public class CollectorForensicTools {
 					} else if (hasZeroThreshold) {
 						notes.add("Matched valve(s) have activeSampleThreshold=0 and only write client_subnet_rollups when requests are blocked or marked; query slot_snapshots via execute_forensic_sql to inspect active traffic load.");
 					}
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 		}
@@ -1874,7 +1874,7 @@ public class CollectorForensicTools {
 				item.put("maxDistinctAsns", rs.getInt("max_distinct_asns"));
 				return item;
 			}, Timestamp.from(from), Timestamp.from(to), limit);
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 			return List.of();
 		}
 	}
@@ -1898,7 +1898,7 @@ public class CollectorForensicTools {
 					rs.getLong("total_requests"),
 					rs.getLong("blocked_requests")
 			}, Timestamp.from(from), Timestamp.from(to));
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 			return null;
 		}
 	}
@@ -2357,7 +2357,7 @@ public class CollectorForensicTools {
 				String label = resolvedLabels.getOrDefault(asn, rs.getString(2));
 				map.put(asn, new AsnBucket(label, rs.getLong(3), rs.getLong(4), rs.getLong(5), rs.getLong(6)));
 			}, params.toArray());
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return map;
 	}
@@ -2382,7 +2382,7 @@ public class CollectorForensicTools {
 				Long asn = rs.getObject(2) != null ? rs.getLong(2) : null;
 				map.put(subnet, new SubnetBucket(asn, rs.getString(3), rs.getString(4), rs.getLong(5), rs.getLong(6), rs.getLong(7)));
 			}, params.toArray());
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return map;
 	}
@@ -2406,7 +2406,7 @@ public class CollectorForensicTools {
 				String ep = rs.getString(2);
 				map.put(m + " " + ep, new EndpointBucket(m, ep, rs.getLong(3), rs.getLong(4)));
 			}, params.toArray());
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return map;
 	}
@@ -2607,11 +2607,11 @@ public class CollectorForensicTools {
 		String s = raw.trim();
 		try {
 			return Instant.parse(s);
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		try {
 			return LocalDateTime.parse(s, FALLBACK_UTC_FMT).toInstant(ZoneOffset.UTC);
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		throw new IllegalArgumentException(
 				"Invalid referenceTime '" + raw + "'. Expected ISO-8601 UTC timestamp such as '2026-11-22T15:00:00Z'.");

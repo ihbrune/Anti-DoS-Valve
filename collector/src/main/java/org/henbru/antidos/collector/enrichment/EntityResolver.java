@@ -185,7 +185,7 @@ public class EntityResolver {
 					MmdbEnrichmentProvider.RawGeoAsn raw = mmdbProvider.lookup(addr);
 					asn = raw.asn();
 					countryCode = raw.countryCode();
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 			NetworkEntity enriched = new NetworkEntity(

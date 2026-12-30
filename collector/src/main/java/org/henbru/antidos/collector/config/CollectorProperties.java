@@ -660,7 +660,7 @@ public class CollectorProperties {
 						if (val > 0) {
 							set.add(val);
 						}
-					} catch (NumberFormatException ignored) {}
+					} catch (NumberFormatException _) {}
 				}
 			}
 			return Collections.unmodifiableSet(set);

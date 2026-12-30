@@ -742,7 +742,7 @@ public class MitigationService {
 					asnOrg = cached.get().asOrg();
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 
 		// Fall back to caller-supplied ASN metadata (e.g. consolidated /16 supernets from ASN batches or Auto-Mitigation)
@@ -937,7 +937,7 @@ public class MitigationService {
 						isAnonOnly
 				));
 				totalCandidateReqs[0] += totReq;
-			} catch (IllegalArgumentException ignored) {
+			} catch (IllegalArgumentException _) {
 			}
 		}, asn, Timestamp.from(cutoff));
 
@@ -1594,7 +1594,7 @@ public class MitigationService {
 				URI base = URI.create(baseUrl);
 				String path = valveMitigationUri.startsWith("/") ? valveMitigationUri : "/" + valveMitigationUri;
 				return new URI(base.getScheme(), base.getUserInfo(), base.getHost(), base.getPort(), path, null, null).toString();
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		return baseUrl;
@@ -1762,7 +1762,7 @@ public class MitigationService {
 		Map<String, List<MitigationRule>> rulesByCidr = new HashMap<>(activeRules.size() * 2);
 		Instant earliestCutoff = null;
 		for (MitigationRule rule : activeRules) {
-			rulesByCidr.computeIfAbsent(rule.cidr(), k -> new ArrayList<>(1)).add(rule);
+			rulesByCidr.computeIfAbsent(rule.cidr(), _ -> new ArrayList<>(1)).add(rule);
 			Instant ruleCutoff = rule.createdAt().minusSeconds(60);
 			if (earliestCutoff == null || ruleCutoff.isBefore(earliestCutoff)) {
 				earliestCutoff = ruleCutoff;
@@ -1789,7 +1789,7 @@ public class MitigationService {
 						Instant lastUpdated = toInstant(rs.getObject("last_updated_at"));
 						for (MitigationRule rule : matched) {
 							if (slotTime == null || !slotTime.isBefore(rule.createdAt().minusSeconds(60))) {
-								statsByRuleId.computeIfAbsent(rule.id(), k -> new DeterrenceStatsAccumulator())
+								statsByRuleId.computeIfAbsent(rule.id(), _ -> new DeterrenceStatsAccumulator())
 										.accept(reqCount, distinctClients, lastUpdated);
 							}
 						}
@@ -1856,11 +1856,11 @@ public class MitigationService {
 		Map<String, List<MitigationUaRule>> rulesByRawUa = new HashMap<>(activeUaRules.size() * 2);
 		Instant earliestCutoff = null;
 		for (MitigationUaRule rule : activeUaRules) {
-			rulesBySyntheticKey.computeIfAbsent("UA:" + rule.uaHash32(), k -> new ArrayList<>(1)).add(rule);
+			rulesBySyntheticKey.computeIfAbsent("UA:" + rule.uaHash32(), _ -> new ArrayList<>(1)).add(rule);
 			if (rule.rawUserAgent() != null && !rule.rawUserAgent().isBlank() && !"<EMPTY>".equalsIgnoreCase(rule.rawUserAgent().trim())) {
-				rulesByRawUa.computeIfAbsent(rule.rawUserAgent().trim(), k -> new ArrayList<>(1)).add(rule);
+				rulesByRawUa.computeIfAbsent(rule.rawUserAgent().trim(), _ -> new ArrayList<>(1)).add(rule);
 			} else {
-				rulesByRawUa.computeIfAbsent("", k -> new ArrayList<>(1)).add(rule);
+				rulesByRawUa.computeIfAbsent("", _ -> new ArrayList<>(1)).add(rule);
 			}
 			Instant ruleCutoff = rule.createdAt().minusSeconds(60);
 			if (earliestCutoff == null || ruleCutoff.isBefore(earliestCutoff)) {
@@ -1897,7 +1897,7 @@ public class MitigationService {
 						Instant lastUpdated = toInstant(rs.getObject("last_updated_at"));
 						for (MitigationUaRule rule : matched) {
 							if (slotTime == null || !slotTime.isBefore(rule.createdAt().minusSeconds(60))) {
-								statsByRuleId.computeIfAbsent(rule.id(), k -> new DeterrenceStatsAccumulator())
+								statsByRuleId.computeIfAbsent(rule.id(), _ -> new DeterrenceStatsAccumulator())
 										.accept(reqCount, 1, lastUpdated);
 							}
 						}
@@ -2989,7 +2989,7 @@ public class MitigationService {
 		if (val instanceof String s && !s.isBlank()) {
 			try {
 				return Instant.parse(s);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 				try {
 					return Timestamp.valueOf(s).toInstant();
 				} catch (Exception ignored2) {

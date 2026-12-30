@@ -935,12 +935,12 @@ public class DashboardController {
 		if (rollupAggregationService != null) {
 			try {
 				rollupAggregationService.executeManualCatchUp(6);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		} else if (subnetProfileService != null) {
 			try {
 				subnetProfileService.refreshProfiles();
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		populateProfilesModel(activityPattern, minRequests, clientQuery, asn, clientTypes, sortBy, limit, offset, model);
@@ -1011,7 +1011,7 @@ public class DashboardController {
 		Map<String, List<ClientEvent>> slotEventsMap = new HashMap<>();
 		for (ClientEvent event : slotEvents) {
 			String key = event.valveName() + "_" + event.slotKey();
-			slotEventsMap.computeIfAbsent(key, k -> new ArrayList<>()).add(event);
+			slotEventsMap.computeIfAbsent(key, _ -> new ArrayList<>()).add(event);
 		}
 
 		// Resolve valves and active tracking rules for this server
@@ -1364,7 +1364,7 @@ public class DashboardController {
 					&& subnetProfileService.countProfilesFiltered("ALL", null, null, null, null, null) == 0) {
 				try {
 					subnetProfileService.refreshProfiles();
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 
@@ -1474,7 +1474,7 @@ public class DashboardController {
 				&& subnetProfileService.countProfilesFiltered("ALL", null, null, null, null, null) == 0) {
 			try {
 				subnetProfileService.refreshProfiles();
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -1664,7 +1664,7 @@ public class DashboardController {
 				hasExplicit = true;
 			}
 			String group = resolveEffectiveGroup(hb.serverId());
-			int[] arr = counts.computeIfAbsent(group, k -> new int[2]); // [up, total]
+			int[] arr = counts.computeIfAbsent(group, _ -> new int[2]); // [up, total]
 			arr[1]++;
 			if (hb.online()) {
 				arr[0]++;

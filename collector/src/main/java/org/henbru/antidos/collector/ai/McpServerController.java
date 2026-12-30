@@ -553,7 +553,7 @@ public class McpServerController {
 			try {
 				String decoded = URLDecoder.decode(headerName, StandardCharsets.UTF_8);
 				return decoded.equals(expectedTargetName);
-			} catch (IllegalArgumentException ignored) {
+			} catch (IllegalArgumentException _) {
 			}
 		}
 		return false;
@@ -846,7 +846,7 @@ public class McpServerController {
 					JsonNode parsed = objectMapper.readTree(text);
 					JsonNode trimmedNode = enforceJsonCharBudget(parsed, Math.max(1000, maxChars - 160));
 					text = objectMapper.writeValueAsString(trimmedNode);
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 			Map<String, Object> entry = new LinkedHashMap<>();
@@ -922,7 +922,7 @@ public class McpServerController {
 				if (parsed != null && parsed.isObject()) {
 					return objectMapper.convertValue(parsed, new TypeReference<>() {});
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 				// Fall through to ERR_INVALID_PARAMS below
 			}
 		}

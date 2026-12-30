@@ -70,7 +70,7 @@ public class MitigationRuleRepository {
 		try {
 			String tt = rs.getString("target_type");
 			return tt != null && !tt.isBlank() ? tt.trim().toUpperCase() : MitigationAuditEntry.TARGET_CIDR;
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 			return MitigationAuditEntry.TARGET_CIDR;
 		}
 	}

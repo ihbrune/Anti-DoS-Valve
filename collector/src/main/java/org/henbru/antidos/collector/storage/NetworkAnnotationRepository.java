@@ -220,7 +220,7 @@ public class NetworkAnnotationRepository {
 			try {
 				AnnotationVerdict v = AnnotationVerdict.valueOf(vStr);
 				map.put(v, cnt);
-			} catch (IllegalArgumentException ignored) {
+			} catch (IllegalArgumentException _) {
 			}
 		});
 		return map;

@@ -35,7 +35,7 @@ public record AdvisorFinding(
 			try {
 				long val = Long.parseLong(numPart);
 				return val > 0 ? val : null;
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		return null;

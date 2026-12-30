@@ -52,7 +52,7 @@ public class AntiDoSCollectorApplication {
 					try {
 						demoCount = Integer.valueOf(effectiveList.get(i));
 						effectiveList.remove(i);
-					} catch (NumberFormatException ignored) {}
+					} catch (NumberFormatException _) {}
 				}
 				i--;
 			} else if (lower.startsWith("demo=") || lower.startsWith("--demo=")) {
@@ -61,7 +61,7 @@ public class AntiDoSCollectorApplication {
 				if (val.matches("\\d+")) {
 					try {
 						demoCount = Integer.valueOf(val);
-					} catch (NumberFormatException ignored) {}
+					} catch (NumberFormatException _) {}
 				}
 				effectiveList.remove(i);
 				i--;

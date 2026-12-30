@@ -159,7 +159,7 @@ public class OperationalApiController {
 					if (netInfo != null && netInfo.subnetGroup() != null && !netInfo.subnetGroup().isBlank()) {
 						lookupKey = netInfo.subnetGroup();
 					}
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 			existingOpt = annotationService.getAnnotationByTarget(targetType, lookupKey);

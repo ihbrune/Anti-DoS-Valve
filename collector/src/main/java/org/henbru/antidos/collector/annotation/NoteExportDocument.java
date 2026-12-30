@@ -15,6 +15,7 @@ public record NoteExportDocument(
 	public static final int CURRENT_VERSION = 1;
 
 	public NoteExportDocument(List<NoteExportEntry> notes) {
-		this(CURRENT_VERSION, Instant.now(), notes != null ? notes.size() : 0, notes != null ? List.copyOf(notes) : List.of());
+		List<NoteExportEntry> safeNotes = notes != null ? List.copyOf(notes) : List.of();
+		this(CURRENT_VERSION, Instant.now(), safeNotes.size(), safeNotes);
 	}
 }

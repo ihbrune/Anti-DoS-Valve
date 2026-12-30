@@ -28,7 +28,7 @@ public class SlotSnapshotRepository {
 		int markedCounters = 0;
 		try {
 			markedCounters = rs.getInt("marked_counters");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		return new SlotSnapshot(
 				rs.getLong("id"),
@@ -349,7 +349,7 @@ public class SlotSnapshotRepository {
 						long aligned = (ts.getTime() / bucketMs) * bucketMs;
 						long reqs = rs.getLong("total_requests");
 						int blocked = rs.getInt("blocked_counters");
-						long[] acc = buckets.computeIfAbsent(aligned, k -> new long[] { 0L, 0L });
+						long[] acc = buckets.computeIfAbsent(aligned, _ -> new long[] { 0L, 0L });
 						if (reqs > acc[0]) {
 							acc[0] = reqs;
 						}

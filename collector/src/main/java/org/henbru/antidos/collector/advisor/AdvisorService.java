@@ -54,7 +54,7 @@ public class AdvisorService {
 					return productName != null && productName.toLowerCase().contains("postgres");
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return false;
 	}
@@ -1051,7 +1051,7 @@ public class AdvisorService {
 				if (serverId == null) {
 					return;
 				}
-				ResourcePressureAcc acc = accByServer.computeIfAbsent(serverId, k -> new ResourcePressureAcc());
+				ResourcePressureAcc acc = accByServer.computeIfAbsent(serverId, _ -> new ResourcePressureAcc());
 				int cpuSamples = rs.getInt("cpu_samples");
 				double sumCpu = rs.getDouble("sum_process_cpu_pct");
 				double avgCpu = cpuSamples > 0 ? (sumCpu / cpuSamples) : 0.0;
@@ -1208,7 +1208,7 @@ public class AdvisorService {
 						Long.class, serverId, cutoffTs, anchorTs);
 				slotBlockedCounters = blkObj != null ? blkObj : 0L;
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 
 		long eventBlockedReqs = 0L;
@@ -1217,7 +1217,7 @@ public class AdvisorService {
 					"SELECT COALESCE(SUM(request_count), 0) FROM client_events WHERE server_id = ? AND status = 'BLOCKED' AND slot_time >= ? AND slot_time < ?",
 					Long.class, serverId, cutoffTs, anchorTs);
 			eventBlockedReqs = blockedEvObj != null ? blockedEvObj : 0L;
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 
 		long totalReqs = slotTotalReqs;
@@ -1245,7 +1245,7 @@ public class AdvisorService {
 					totalReqs = Math.max(totalReqs, rollupTotalReqs);
 					blockedReqs = Math.max(blockedReqs, rollupBlkHold[0]);
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -1266,7 +1266,7 @@ public class AdvisorService {
 					}
 				}
 				return keys;
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		try {
@@ -1291,7 +1291,7 @@ public class AdvisorService {
 					keys.add(s + "\u0000" + v);
 				}
 			}, params.toArray());
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return keys;
 	}

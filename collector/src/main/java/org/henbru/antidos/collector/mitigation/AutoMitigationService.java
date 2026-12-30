@@ -622,7 +622,7 @@ public class AutoMitigationService {
 				int ttlMinutes = isBlacklisted
 						? maxValveTtlMinutes
 						: computeEscalatedTtlMinutes(cidr, config.defaultTtlMinutes(), maxValveTtlMinutes, recentlyExpiredCidrs, now);
-				subnetsByTtl.computeIfAbsent(ttlMinutes, k -> new ArrayList<>()).add(cidr);
+				subnetsByTtl.computeIfAbsent(ttlMinutes, _ -> new ArrayList<>()).add(cidr);
 			}
 
 			String baseBatchId = (isBlacklisted ? "AUTO-BLKASN-" : "AUTO-ASN-") + c.asn() + "-" + (now.toEpochMilli() / 1000L);
@@ -885,7 +885,7 @@ public class AutoMitigationService {
 						rs.getInt("max_distinct_clients"),
 						rs.getInt("matched_sample_uas")
 				));
-			} catch (IllegalArgumentException ignored) {
+			} catch (IllegalArgumentException _) {
 			}
 		}, winTs, UA_ROTATION_MIN_DISTINCT_UAS, UA_ROTATION_MAX_DISTINCT_CLIENTS, UA_ROTATION_RARE_UA_MAX_REQUESTS_24H);
 
@@ -963,7 +963,7 @@ public class AutoMitigationService {
 					if (org.henbru.antidos.collector.util.IpNetworkUtil.getPrivateNetworkDescription(norm.canonicalCidr()) == null) {
 						result.put(norm.canonicalCidr(), total);
 					}
-				} catch (IllegalArgumentException ignored) {
+				} catch (IllegalArgumentException _) {
 				}
 			}
 		}, winTs, winTs, winTs, asn, safetyTs, winTs, Math.max(1L, minRequestsPerSubnet));
@@ -981,7 +981,7 @@ public class AutoMitigationService {
 			if (!list.isEmpty() && list.getFirst() != null && !list.getFirst().isBlank()) {
 				return list.getFirst();
 			}
-		} catch (Exception ignored) {}
+		} catch (Exception _) {}
 		if (asn == 8075L) return "Microsoft Azure";
 		if (asn == 16509L || asn == 14618L) return "Amazon AWS";
 		if (asn == 15169L) return "Google Cloud";
@@ -1261,7 +1261,7 @@ public class AutoMitigationService {
 		for (String cidr : targetSubnets) {
 			String supernet = computeIpv4Supernet(cidr, supernetPrefix);
 			if (supernet != null) {
-				childrenBySupernet.computeIfAbsent(supernet, k -> new ArrayList<>()).add(cidr);
+				childrenBySupernet.computeIfAbsent(supernet, _ -> new ArrayList<>()).add(cidr);
 			}
 		}
 		Set<String> consolidatedSupernets = new HashSet<>();
@@ -1472,7 +1472,7 @@ public class AutoMitigationService {
 				long reqs = rs.getLong("total_reqs");
 				long retReqs = rs.getLong("ret_reqs");
 				orgByAsn.putIfAbsent(asn, asOrg);
-				subnetsByAsn.computeIfAbsent(asn, k -> new LinkedHashMap<>()).put(subnet, reqs);
+				subnetsByAsn.computeIfAbsent(asn, _ -> new LinkedHashMap<>()).put(subnet, reqs);
 				totalReqsByAsn.merge(asn, reqs, Long::sum);
 				retReqsByAsn.merge(asn, retReqs, Long::sum);
 			}, args);

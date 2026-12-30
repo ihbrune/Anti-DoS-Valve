@@ -27,17 +27,17 @@ public class PollEventLogRepository {
 		int markedEvents = 0;
 		try {
 			markedEvents = rs.getInt("marked_events_ingested");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		long payloadBytes = 0L;
 		try {
 			payloadBytes = rs.getLong("payload_bytes");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		int serverGenerationMs = 0;
 		try {
 			serverGenerationMs = rs.getInt("server_generation_ms");
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		Double cpuProcess = null;
 		try {
@@ -45,7 +45,7 @@ public class PollEventLogRepository {
 			if (obj instanceof Number n) {
 				cpuProcess = n.doubleValue();
 			}
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		Double heapUsedPercent = null;
 		try {
@@ -53,7 +53,7 @@ public class PollEventLogRepository {
 			if (obj instanceof Number n) {
 				heapUsedPercent = n.doubleValue();
 			}
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		Integer busyThreads = null;
 		try {
@@ -61,7 +61,7 @@ public class PollEventLogRepository {
 			if (obj instanceof Number n) {
 				busyThreads = n.intValue();
 			}
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		Integer maxThreads = null;
 		try {
@@ -69,7 +69,7 @@ public class PollEventLogRepository {
 			if (obj instanceof Number n) {
 				maxThreads = n.intValue();
 			}
-		} catch (java.sql.SQLException ignored) {
+		} catch (java.sql.SQLException _) {
 		}
 		return new PollEventLog(
 				rs.getLong("id"),

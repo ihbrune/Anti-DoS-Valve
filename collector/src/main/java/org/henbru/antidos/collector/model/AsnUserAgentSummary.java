@@ -86,7 +86,7 @@ public record AsnUserAgentSummary(
 				if (ver >= 140) {
 					return true;
 				}
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		Matcher ffMatcher = FIREFOX_VER.matcher(ua);
@@ -96,7 +96,7 @@ public record AsnUserAgentSummary(
 				if (ver >= 140) {
 					return true;
 				}
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		return false;

@@ -76,7 +76,7 @@ public class MockValveController {
 				try {
 					log.info("Simulating slow response (~1150ms) for staging node (demonstrates slow poll warning threshold)");
 					Thread.sleep(1150);
-				} catch (InterruptedException ignored) {
+				} catch (InterruptedException _) {
 					Thread.currentThread().interrupt();
 				}
 			}

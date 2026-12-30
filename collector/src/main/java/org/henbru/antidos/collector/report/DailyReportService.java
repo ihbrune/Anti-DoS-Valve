@@ -1095,7 +1095,7 @@ public class DailyReportService {
 					if (!explicitInternal.isEmpty()) {
 						topInternalClients = explicitInternal;
 					}
-				} catch (Exception ignored) {}
+				} catch (Exception _) {}
 			}
 			topAsns = clientEventRepository.findTopOffendersFiltered(
 					null, null, startInstant, endInstant, null, null, null, null, "BLOCKED", "ASN", 5);
@@ -1361,7 +1361,7 @@ public class DailyReportService {
 			}
 			Map<String, List<MonitoredValve>> byServer = new LinkedHashMap<>();
 			for (MonitoredValve mv : activeValves) {
-				byServer.computeIfAbsent(mv.serverId(), k -> new ArrayList<>()).add(mv);
+				byServer.computeIfAbsent(mv.serverId(), _ -> new ArrayList<>()).add(mv);
 			}
 			Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roleByServerValve = new HashMap<>();
 			for (Map.Entry<String, List<MonitoredValve>> entry : byServer.entrySet()) {
@@ -1444,7 +1444,7 @@ public class DailyReportService {
 				String sId = ep.getName().trim();
 				String grp = ep.effectiveGroup();
 				serverToGroup.put(sId, grp);
-				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(sId);
+				groupMembers.computeIfAbsent(grp, _ -> new java.util.LinkedHashSet<>()).add(sId);
 			}
 		}
 		if (valveAggregates != null) {
@@ -1453,7 +1453,7 @@ public class DailyReportService {
 					continue;
 				}
 				String grp = serverToGroup.computeIfAbsent(v.serverId(), k -> k);
-				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(v.serverId());
+				groupMembers.computeIfAbsent(grp, _ -> new java.util.LinkedHashSet<>()).add(v.serverId());
 			}
 		}
 		if (outageIncidents != null) {
@@ -1462,7 +1462,7 @@ public class DailyReportService {
 					continue;
 				}
 				String grp = serverToGroup.computeIfAbsent(inc.serverId(), k -> k);
-				groupMembers.computeIfAbsent(grp, k -> new java.util.LinkedHashSet<>()).add(inc.serverId());
+				groupMembers.computeIfAbsent(grp, _ -> new java.util.LinkedHashSet<>()).add(inc.serverId());
 			}
 		}
 
@@ -1483,7 +1483,7 @@ public class DailyReportService {
 				long serverIntBlk = Math.min(serverBlk, internalBlockedByServer.getOrDefault(sId, 0L));
 				long serverExtBlk = Math.max(0L, serverBlk - serverIntBlk);
 				totalInternalBlocked += serverIntBlk;
-				long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[3]);
+				long[] acc = groupTotals.computeIfAbsent(grp, _ -> new long[3]);
 				acc[1] += serverExtBlk;
 				acc[2] += serverIntBlk;
 			}
@@ -1492,7 +1492,7 @@ public class DailyReportService {
 		for (Map.Entry<String, Long> e : netByServer.entrySet()) {
 			String sId = e.getKey();
 			String grp = serverToGroup.getOrDefault(sId, sId);
-			long[] acc = groupTotals.computeIfAbsent(grp, k -> new long[3]);
+			long[] acc = groupTotals.computeIfAbsent(grp, _ -> new long[3]);
 			acc[0] += e.getValue();
 		}
 
@@ -1614,7 +1614,7 @@ public class DailyReportService {
 						if (asn > 0) {
 							blockedAsns.add(asn);
 						}
-					} catch (NumberFormatException ignored) {
+					} catch (NumberFormatException _) {
 					}
 				}
 			}
@@ -1665,7 +1665,7 @@ public class DailyReportService {
 			}
 			Map<String, List<MonitoredValve>> byServer = new LinkedHashMap<>();
 			for (MonitoredValve mv : activeValves) {
-				byServer.computeIfAbsent(mv.serverId(), k -> new ArrayList<>()).add(mv);
+				byServer.computeIfAbsent(mv.serverId(), _ -> new ArrayList<>()).add(mv);
 			}
 			Map<String, org.henbru.antidos.collector.aggregation.PipelineTrafficAccounting.Role> roleByServerValve = new HashMap<>();
 			for (Map.Entry<String, List<MonitoredValve>> entry : byServer.entrySet()) {
@@ -1720,7 +1720,7 @@ public class DailyReportService {
 				continue;
 			}
 			String grp = serverToGroup.getOrDefault(inc.serverId(), inc.serverId());
-			byGroup.computeIfAbsent(grp, k -> new ArrayList<>()).add(inc);
+			byGroup.computeIfAbsent(grp, _ -> new ArrayList<>()).add(inc);
 		}
 
 		for (Map.Entry<String, List<OutageIncident>> entry : byGroup.entrySet()) {
@@ -1785,8 +1785,8 @@ public class DailyReportService {
 						int bucketMin = Math.max(1, rs.getInt("bucket_minutes"));
 						long maxGapMs = (bucketMin * 2L + 1L) * 60_000L;
 						Long prevMs = prevBucketMsByServer.put(sId, bucketMs);
-						int[] cur = curStreakByServer.computeIfAbsent(sId, k -> new int[4]);
-						int[] max = maxStreakByServer.computeIfAbsent(sId, k -> new int[4]);
+						int[] cur = curStreakByServer.computeIfAbsent(sId, _ -> new int[4]);
+						int[] max = maxStreakByServer.computeIfAbsent(sId, _ -> new int[4]);
 						if (prevMs != null && (bucketMs - prevMs) > maxGapMs) {
 							cur[0] = 0;
 							cur[1] = 0;
@@ -2119,7 +2119,7 @@ public class DailyReportService {
 		// Group valve aggregates by serverId
 		Map<String, List<ValveAggregate>> serverMap = new LinkedHashMap<>();
 		for (ValveAggregate agg : valveAggregates) {
-			serverMap.computeIfAbsent(agg.serverId(), k -> new ArrayList<>()).add(agg);
+			serverMap.computeIfAbsent(agg.serverId(), _ -> new ArrayList<>()).add(agg);
 		}
 
 		if (serverMap.isEmpty()) {
@@ -2734,7 +2734,7 @@ public class DailyReportService {
 					if (parsed > 0) {
 						configuredMaxActiveRules = parsed;
 					}
-				} catch (NumberFormatException ignored) {
+				} catch (NumberFormatException _) {
 				}
 			}
 			List<String> enabledVals = jdbcTemplate.queryForList(
@@ -3117,7 +3117,7 @@ public class DailyReportService {
 		for (MitigationRule r : mit.dayRules()) {
 			long asn = r.asn() != null && r.asn() > 0 ? r.asn() : 0L;
 			String key = asn > 0 ? "AS" + asn : (r.asnOrganization() != null && !r.asnOrganization().isBlank() ? r.asnOrganization().trim() : "UNKNOWN");
-			AsnCampaignAggregate agg = map.computeIfAbsent(key, k -> {
+			AsnCampaignAggregate agg = map.computeIfAbsent(key, _ -> {
 				AsnCampaignAggregate a = new AsnCampaignAggregate();
 				a.asn = asn;
 				a.asOrg = r.asnOrganization();

@@ -97,7 +97,7 @@ public final class UserAgentQueryMatcher {
 			if (!looksLikeZeroPaddedHex) {
 				try {
 					return OptionalInt.of(Integer.parseInt(numStr));
-				} catch (NumberFormatException ignored) {
+				} catch (NumberFormatException _) {
 					// Fall through to hex check if 8 digits overflowed signed int
 				}
 			}

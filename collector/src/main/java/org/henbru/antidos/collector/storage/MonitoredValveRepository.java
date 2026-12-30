@@ -103,7 +103,7 @@ public class MonitoredValveRepository {
 		try {
 			int val = rs.getInt(colName);
 			return val > 0 ? val : defaultVal;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return defaultVal;
 		}
 	}
@@ -111,7 +111,7 @@ public class MonitoredValveRepository {
 	private static int getCountIntSafe(ResultSet rs, String colName, int defaultVal) {
 		try {
 			return Math.max(0, rs.getInt(colName));
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return defaultVal;
 		}
 	}
@@ -119,7 +119,7 @@ public class MonitoredValveRepository {
 	private static long getLongSafe(ResultSet rs, String colName, long defaultVal) {
 		try {
 			return Math.max(0L, rs.getLong(colName));
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return defaultVal;
 		}
 	}
@@ -127,7 +127,7 @@ public class MonitoredValveRepository {
 	private static boolean getBooleanSafe(ResultSet rs, String colName, boolean defaultVal) {
 		try {
 			return rs.getBoolean(colName);
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return defaultVal;
 		}
 	}
@@ -135,7 +135,7 @@ public class MonitoredValveRepository {
 	private static String getStringSafe(ResultSet rs, String colName) {
 		try {
 			return rs.getString(colName);
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return null;
 		}
 	}

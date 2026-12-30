@@ -144,7 +144,7 @@ public class UserAgentMemoryService {
 					return product != null && product.toLowerCase(Locale.ROOT).contains("postgres");
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return false;
 	}
@@ -316,7 +316,7 @@ public class UserAgentMemoryService {
 		if (properties.getMode().isBackgroundProcessingEnabled() && jdbcTemplate != null) {
 			try {
 				refreshProfiles24h();
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		return getEffectiveSettings();
@@ -1433,7 +1433,7 @@ public class UserAgentMemoryService {
 					asns.add(r.asn());
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return asns;
 	}

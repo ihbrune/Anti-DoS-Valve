@@ -252,7 +252,7 @@ public class ValveStatusClient {
 			String valveName,
 			java.util.Map<String, String> formParams) throws IOException, InterruptedException {
 		String hostKey = extractHostKey(targetUrl);
-		Semaphore semaphore = hostSemaphores.computeIfAbsent(hostKey, k -> new Semaphore(1, true));
+		Semaphore semaphore = hostSemaphores.computeIfAbsent(hostKey, _ -> new Semaphore(1, true));
 		int timeoutSeconds = properties != null ? properties.getHostConcurrencyTimeoutSeconds() : 15;
 		boolean acquired = false;
 		if (timeoutSeconds > 0) {
@@ -326,7 +326,7 @@ public class ValveStatusClient {
 	private <T> T executeGet(EndpointConfig endpoint, String url, Class<T> targetClass)
 			throws IOException, InterruptedException {
 		String hostKey = extractHostKey(url);
-		Semaphore semaphore = hostSemaphores.computeIfAbsent(hostKey, k -> new Semaphore(1, true));
+		Semaphore semaphore = hostSemaphores.computeIfAbsent(hostKey, _ -> new Semaphore(1, true));
 		int timeoutSeconds = properties != null ? properties.getHostConcurrencyTimeoutSeconds() : 15;
 		boolean acquired = false;
 		if (timeoutSeconds > 0) {
@@ -395,7 +395,7 @@ public class ValveStatusClient {
 				int effectivePort = port > 0 ? port : ("https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80);
 				return host.toLowerCase(Locale.ROOT) + ":" + effectivePort;
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return url.toLowerCase(Locale.ROOT);
 	}

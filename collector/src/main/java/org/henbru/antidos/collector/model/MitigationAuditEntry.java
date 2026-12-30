@@ -90,14 +90,14 @@ public record MitigationAuditEntry(
 		if (cidr != null && cidr.startsWith("ASN-")) {
 			try {
 				return Long.parseLong(cidr.substring(4).trim());
-			} catch (Exception ignored) {}
+			} catch (Exception _) {}
 		}
 		if (batchId != null) {
 			java.util.regex.Matcher m = java.util.regex.Pattern.compile("ASN-(\\d+)").matcher(batchId);
 			if (m.find()) {
 				try {
 					return Long.parseLong(m.group(1));
-				} catch (Exception ignored) {}
+				} catch (Exception _) {}
 			}
 		}
 		if (details != null) {
@@ -105,7 +105,7 @@ public record MitigationAuditEntry(
 			if (m.find()) {
 				try {
 					return Long.parseLong(m.group(1));
-				} catch (Exception ignored) {}
+				} catch (Exception _) {}
 			}
 		}
 		return null;

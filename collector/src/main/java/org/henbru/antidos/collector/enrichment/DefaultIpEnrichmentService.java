@@ -100,7 +100,7 @@ public class DefaultIpEnrichmentService implements IpEnrichmentService {
 					MmdbEnrichmentProvider.RawGeoAsn raw = mmdbProvider.lookup(addr);
 					asn = raw.asn();
 					countryCode = raw.countryCode();
-				} catch (Exception ignored) {
+				} catch (Exception _) {
 				}
 			}
 			return new IpEnrichmentResult(asn, label, countryCode, ClientType.INTERNAL_NETWORK);

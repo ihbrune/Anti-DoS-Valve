@@ -61,7 +61,7 @@ public class SubnetRollupRepository {
 					return productName != null && productName.toLowerCase().contains("postgres");
 				}
 			}
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		return false;
 	}
@@ -74,43 +74,43 @@ public class SubnetRollupRepository {
 		long markedRequests = 0L;
 		try {
 			markedRequests = rs.getLong("marked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long returningRequests = 0L;
 		try {
 			returningRequests = rs.getLong("returning_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long returningTrackedRequests = 0L;
 		try {
 			returningTrackedRequests = rs.getLong("returning_tracked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long authenticatedRequests = 0L;
 		try {
 			authenticatedRequests = rs.getLong("authenticated_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long authenticatedTrackedRequests = 0L;
 		try {
 			authenticatedTrackedRequests = rs.getLong("authenticated_tracked_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		int distinctUas = 0;
 		try {
 			distinctUas = rs.getInt("distinct_user_agents");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		long uaMismatchRequests = 0L;
 		try {
 			uaMismatchRequests = rs.getLong("ua_mismatch_requests");
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 		}
 
 		return new ClientSubnetRollup(
@@ -169,18 +169,18 @@ public class SubnetRollupRepository {
 		if (isSignedInteger(s)) {
 			try {
 				return Instant.ofEpochMilli(Long.parseLong(s));
-			} catch (NumberFormatException ignored) {
+			} catch (NumberFormatException _) {
 			}
 		}
 		if (s.indexOf('T') >= 0) {
 			try {
 				return Instant.parse(s);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		try {
 			return LocalDateTime.parse(s, SQLITE_UTC_TS_FORMATTER).toInstant(ZoneOffset.UTC);
-		} catch (Exception ignored) {
+		} catch (Exception _) {
 		}
 		Timestamp ts = rs.getTimestamp(column, Calendar.getInstance(TimeZone.getTimeZone("UTC")));
 		return ts != null ? ts.toInstant() : Instant.EPOCH;
@@ -558,7 +558,7 @@ public class SubnetRollupRepository {
 			if (r.key() != null && r.key().chars().allMatch(Character::isDigit) && !r.key().isEmpty()) {
 				try {
 					topAsns.add(Long.parseLong(r.key()));
-				} catch (NumberFormatException ignored) {
+				} catch (NumberFormatException _) {
 				}
 			}
 		}
@@ -573,7 +573,7 @@ public class SubnetRollupRepository {
 			if (r.key() != null && r.key().chars().allMatch(Character::isDigit) && !r.key().isEmpty()) {
 				try {
 					resolved = resolvedLabels.getOrDefault(Long.parseLong(r.key()), r.label());
-				} catch (NumberFormatException ignored) {
+				} catch (NumberFormatException _) {
 				}
 			}
 			enriched.add(new RollupGroupAggregate(
@@ -626,7 +626,7 @@ public class SubnetRollupRepository {
 			String org = rs.getString("as_org");
 			long reqs = rs.getLong("reqs");
 			if (org != null && !org.isBlank()) {
-				perAsn.computeIfAbsent(asnVal, k -> new LinkedHashMap<>()).merge(org.trim(), reqs, Long::sum);
+				perAsn.computeIfAbsent(asnVal, _ -> new LinkedHashMap<>()).merge(org.trim(), reqs, Long::sum);
 			}
 		}, params.toArray());
 

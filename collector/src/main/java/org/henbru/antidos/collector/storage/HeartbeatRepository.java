@@ -54,7 +54,7 @@ public class HeartbeatRepository {
 		try {
 			Object val = rs.getObject(col);
 			return val instanceof Number n ? n.doubleValue() : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return null;
 		}
 	}
@@ -63,7 +63,7 @@ public class HeartbeatRepository {
 		try {
 			Object val = rs.getObject(col);
 			return val instanceof Number n ? n.longValue() : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return null;
 		}
 	}
@@ -72,7 +72,7 @@ public class HeartbeatRepository {
 		try {
 			Object val = rs.getObject(col);
 			return val instanceof Number n ? n.intValue() : null;
-		} catch (SQLException ignored) {
+		} catch (SQLException _) {
 			return null;
 		}
 	}

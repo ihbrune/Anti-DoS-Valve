@@ -329,7 +329,7 @@ public class SystemStatusService {
 						}
 					}
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -495,7 +495,7 @@ public class SystemStatusService {
 						offline++;
 					}
 				}
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 		if (!properties.getMode().isBackgroundProcessingEnabled() && total == 0 && !heartbeats.isEmpty()) {

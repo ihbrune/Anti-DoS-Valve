@@ -60,7 +60,7 @@ public final class IpNetworkUtil {
 		if (isPossibleIPv4(trimmed)) {
 			try {
 				return parseIPv4(trimmed);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 				// Fall through
 			}
 		}
@@ -69,7 +69,7 @@ public final class IpNetworkUtil {
 		if (trimmed.indexOf(':') >= 0) {
 			try {
 				return parseIPv6(trimmed);
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 				// Fall through
 			}
 		}
@@ -348,7 +348,7 @@ public final class IpNetworkUtil {
 			try {
 				IpNetworkInfo info = parseIPv4(q);
 				return new SearchCriteria(true, true, 4, info.v4Start(), info.v4End(), null, null, query.trim());
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -357,7 +357,7 @@ public final class IpNetworkUtil {
 			try {
 				IpNetworkInfo info = parseIPv6(q);
 				return new SearchCriteria(true, true, 6, null, null, info.v6Start(), info.v6End(), query.trim());
-			} catch (Exception ignored) {
+			} catch (Exception _) {
 			}
 		}
 
@@ -452,7 +452,7 @@ public final class IpNetworkUtil {
 					return "Local Network";
 				}
 				return null;
-			} catch (NumberFormatException | IndexOutOfBoundsException ignored) {
+			} catch (NumberFormatException | IndexOutOfBoundsException _) {
 				return null;
 			}
 		}
@@ -486,7 +486,7 @@ public final class IpNetworkUtil {
 					}
 				}
 				return null;
-			} catch (java.net.UnknownHostException | IllegalArgumentException | SecurityException ignored) {
+			} catch (java.net.UnknownHostException | IllegalArgumentException | SecurityException _) {
 				return null;
 			}
 		}
