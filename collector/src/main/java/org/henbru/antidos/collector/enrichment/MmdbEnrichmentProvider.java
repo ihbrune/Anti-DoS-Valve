@@ -95,8 +95,8 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 		if (asnReader != null) {
 			try {
 				AsnResponse resp = asnReader.asn(address);
-				asn = resp.getAutonomousSystemNumber();
-				asOrg = resp.getAutonomousSystemOrganization();
+				asn = resp.autonomousSystemNumber();
+				asOrg = resp.autonomousSystemOrganization();
 			} catch (AddressNotFoundException ignored) {
 				// IP not in ASN database
 			} catch (IOException | GeoIp2Exception e) {
@@ -107,8 +107,8 @@ public class MmdbEnrichmentProvider implements AutoCloseable {
 		if (countryReader != null) {
 			try {
 				CountryResponse resp = countryReader.country(address);
-				if (resp.getCountry() != null) {
-					countryCode = resp.getCountry().getIsoCode();
+				if (resp.country() != null) {
+					countryCode = resp.country().isoCode();
 				}
 			} catch (AddressNotFoundException ignored) {
 				// IP not in Country database

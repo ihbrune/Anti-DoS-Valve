@@ -44,6 +44,14 @@ class BrowserVersionSyncServiceTest {
 		assertNotNull(safari);
 		assertFalse(safari.automatedSync(), "Safari must use configurable matrix, not automated sync");
 		assertTrue(safari.sourceNotice().contains("collector.browser-reference.safari-versions"));
+		assertEquals(27, safari.latestStableMajor());
+		assertEquals(17, safari.minSupportedMajor());
+		assertEquals("27.3.1", safari.topVersions().get(0).displayVersion());
+		assertEquals("STABLE", safari.topVersions().get(0).channel());
+		assertEquals("27.2", safari.topVersions().get(1).displayVersion());
+		assertEquals("PREVIOUS", safari.topVersions().get(1).channel());
+		assertEquals("26.6.1", safari.topVersions().get(2).displayVersion());
+		assertEquals("SUPPORTED_LEGACY", safari.topVersions().get(2).channel());
 	}
 
 	@Test

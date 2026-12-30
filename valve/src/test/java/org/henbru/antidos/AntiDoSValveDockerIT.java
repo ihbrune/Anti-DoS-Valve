@@ -45,7 +45,7 @@ public class AntiDoSValveDockerIT {
 		}
 	}
 
-	private static final String TOMCAT_IMAGE = "tomcat:10.1.60-jre25-temurin-noble";
+	private static final String TOMCAT_IMAGE = "tomcat:10.1.63-jre25-temurin-noble";
 	private static final int TOMCAT_HTTP_PORT = 8080;
 
 	private static GenericContainer<?> tomcatContainer;

@@ -852,10 +852,10 @@ The browser intelligence section surfaces live release versions directly from of
   collector:
     browser-reference:
       safari-versions:
-        - "26.2 STP"
-        - "26.1"
-        - "26.0"
-        - "18.2"
+        - "27.3.1"
+        - "27.2"
+        - "26.6.1"
+        - "18.6"
         - "17.6"
   ```
 

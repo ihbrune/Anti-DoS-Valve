@@ -402,9 +402,8 @@ public class SystemStatusService {
 		String sizeFormatted = exists ? formatBytes(size) : "N/A";
 		Instant lastMod = exists ? Instant.ofEpochMilli(f.lastModified()) : null;
 
-		String dbType = metadata != null ? metadata.getDatabaseType() : null;
-		Instant buildDate = metadata != null && metadata.getBuildDate() != null
-				? metadata.getBuildDate().toInstant() : null;
+		String dbType = metadata != null ? metadata.databaseType() : null;
+		Instant buildDate = metadata != null ? metadata.buildTime() : null;
 
 		String buildDateFormatted = null;
 		Long ageDays = null;

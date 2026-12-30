@@ -188,10 +188,10 @@ collector:
   browser-reference:
     enabled: true
     safari-versions:
-      - "26.2 STP"
-      - "26.1"
-      - "26.0"
-      - "18.2"
+      - "27.3.1"
+      - "27.2"
+      - "26.6.1"
+      - "18.6"
       - "17.6"
 
   endpoints:
@@ -1027,7 +1027,7 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `enabled` | `COLLECTOR_BROWSER_REFERENCE_ENABLED` | `true` | Enables authoritative browser release ground truth for User-Agent analytics. |
 | `chrome-api-url` | `COLLECTOR_BROWSER_CHROME_API_URL` | `https://versionhistory.googleapis.com/...` | Google Version History API endpoint for Chromium/Edge channels. |
 | `firefox-api-url` | `COLLECTOR_BROWSER_FIREFOX_API_URL` | `https://product-details.mozilla.org/...` | Mozilla Product Details API endpoint for Firefox channels. |
-| `safari-versions` | `COLLECTOR_BROWSER_SAFARI_VERSIONS` | `27.2 STP, 26.6, 26.1, 18.6, 17.6` | Configurable static version list for OS-bound Apple Safari releases. |
+| `safari-versions` | `COLLECTOR_BROWSER_SAFARI_VERSIONS` | `27.3.1, 27.2, 26.6.1, 18.6, 17.6` | Configurable static version list for OS-bound Apple Safari releases. |
 | `sync-interval-hours` | `COLLECTOR_BROWSER_SYNC_INTERVAL_HOURS` | `24` | Background synchronization interval (in hours) for upstream vendor feeds. |
 
 ### User-Agent 3-Pillar Heuristic & Memory (`collector.user-agent-heuristics.*`)

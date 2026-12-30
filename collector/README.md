@@ -422,9 +422,9 @@ collector:
   browser-reference:
     enabled: true
     safari-versions:
+      - "27.3.1"
       - "27.2"
-      - "26.6"
-      - "26.1"
+      - "26.6.1"
       - "18.6"
       - "17.6"
 ```

@@ -299,12 +299,12 @@ public class BrowserVersionSyncService {
 	private void applyConfiguredSafariMatrix() {
 		List<String> configured = properties != null ? properties.getBrowserReference().getSafariVersions() : null;
 		if (configured == null || configured.isEmpty()) {
-			configured = List.of("27.2", "26.6", "26.1", "18.6", "17.6");
+			configured = List.of("27.3.1", "27.2", "26.6.1", "18.6", "17.6");
 		}
 
 		List<BrowserVersionEntry> versions = new ArrayList<>();
-		int latestStable = 26;
-		int maxPreview = 26;
+		int latestStable = 27;
+		int maxPreview = 27;
 		int minSupported = 17;
 
 		boolean foundStable = false;
@@ -349,7 +349,7 @@ public class BrowserVersionSyncService {
 		}
 
 		if (versions.isEmpty()) {
-			versions.add(new BrowserVersionEntry("Safari", 26, "26.1", "STABLE", null, "CONFIGURED_MATRIX", false, false));
+			versions.add(new BrowserVersionEntry("Safari", 27, "27.3.1", "STABLE", null, "CONFIGURED_MATRIX", false, false));
 		}
 
 		BrowserFamilyReference safariRef = new BrowserFamilyReference(
