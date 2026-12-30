@@ -185,7 +185,7 @@ public class CollectorPollerService {
 			return;
 		}
 
-		// Parallel polling across different servers using Java 21 Virtual Threads.
+		// Parallel polling across different servers using Java 25 Virtual Threads.
 		// Requests to valves on the same host remain strictly sequential.
 		List<CompletableFuture<Void>> futures = new ArrayList<>(enabledEndpoints.size());
 		for (EndpointConfig endpoint : enabledEndpoints) {

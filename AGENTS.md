@@ -28,23 +28,27 @@ This document serves as an onboarding and development guide for human developers
 ## 2. Core Development Constraints
 
 ### Constraints for `valve/` (Strict Minimal Runtime):
-1. **Zero Runtime Dependencies:**
+1. **Java 21 Target (Strict Compatibility):**
+   * `valve/` (and `benchmark/`) must remain on **Java 21** (`<maven.compiler.release>21</maven.compiler.release>`) for broad production Tomcat compatibility.
+   * Never introduce Java 22+ / Java 25+ language features or standard-library APIs into `valve/` or `benchmark/`, even when building the multi-module reactor with JDK 25+.
+2. **Zero Runtime Dependencies:**
    * **No** additional runtime libraries may be introduced in `valve/pom.xml`.
    * The only compile/provided dependency is `org.apache.tomcat:tomcat-catalina` (`provided`).
-2. **Tomcat 10 (Jakarta) & Tomcat 9 (Javax) Dual Compatibility:**
+3. **Tomcat 10 (Jakarta) & Tomcat 9 (Javax) Dual Compatibility:**
    * Source code is written against `jakarta.servlet.*` (Tomcat 10+).
    * Maven Shade Plugin produces a shaded secondary artifact (`*-tomcat9.jar`) during `package` by relocating `jakarta.servlet` packages to `javax.servlet`.
-3. **Thread-Safety & Concurrency:**
+4. **Thread-Safety & Concurrency:**
    * Executes directly within the high-throughput request processing path of Tomcat.
    * Never use coarse-grained locks (`synchronized`) inside the request processing pipeline (`invoke()`).
    * Rely strictly on concurrency primitives such as `ConcurrentHashMap`, `LongAdder`, and atomic operations.
-4. **Self-Contained Dashboard Styling & CSP:**
+5. **Self-Contained Dashboard Styling & CSP:**
    * All HTML/CSS/JS in `AntiDoSStatusRenderer` must remain 100% self-contained string templates without external assets.
    * Maintain both Dark and Light mode palettes in `appendCommonHeadStyles()`.
    * The Content-Security-Policy header on HTML responses must permit `script-src 'unsafe-inline'` for the theme toggle button and anti-FOUC initialization.
 
 ### Constraints for `collector/` (Modern Spring Boot Ecosystem):
-1. **Java 21 & Virtual Threads:**
+1. **Java 25 & Virtual Threads:**
+   * Targets **Java 25** (`<maven.compiler.release>25</maven.compiler.release>`) while `valve/` and `benchmark/` remain on **Java 21** for broad Tomcat production compatibility.
    * Runs as an independent service with `spring.threads.virtual.enabled=true`.
 2. **Database Support:**
    * SQLite (default zero-ops file db) and PostgreSQL (production multi-server).

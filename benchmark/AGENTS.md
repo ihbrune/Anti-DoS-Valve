@@ -6,16 +6,18 @@ This document guides AI coding assistants and developers maintaining or extendin
 
 ## 1. Architectural Principles
 
-1. **Isolation from Core Valve Runtime:**
+1. **Java 21 Alignment with Valve:**
+   * `benchmark/` must remain on **Java 21** (`<maven.compiler.release>21</maven.compiler.release>`) alongside `valve/` (even though `collector/` targets Java 25).
+2. **Isolation from Core Valve Runtime:**
    * `benchmark/` depends on `valve/`, never vice versa.
    * `valve/` runtime dependencies must strictly remain **zero**. JMH and testing dependencies must never leak into `valve/pom.xml`.
-2. **Zero-Allocation in Simulator Hot Path:**
+3. **Zero-Allocation in Simulator Hot Path:**
    * Any generator feeding benchmarks (`TrafficSimulator`) must pre-allocate strings or buffers during `@Setup`.
    * Generating random strings or using `String.format` inside `@Benchmark` methods corrupts measurements and adds artificial GC pressure.
-3. **Hardware Normalization:**
+4. **Hardware Normalization:**
    * Never compare raw `ops/s` between different hardware runs directly.
    * Always look at the **`relativeScore`** (`Monitor Throughput / Baseline Throughput`). A degradation of > 10% in `relativeScore` signals a concurrency regression or lock contention issue.
-4. **Reproducibility:**
+5. **Reproducibility:**
    * Always preserve pseudorandom determinism with explicit seeds.
    * When adding new traffic profiles (e.g., subnet bursts or IPv6 patterns), ensure they can be instantiated reproducibly.
 

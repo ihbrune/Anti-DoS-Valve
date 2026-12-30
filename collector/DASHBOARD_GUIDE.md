@@ -903,7 +903,7 @@ Accessible via `/system`. The administrative and telemetry health center of the 
 
 ### 2. Polling Rules & Concurrency
 * **Polling Interval:** Global frequency of status polling (default: 15s).
-* **Virtual Threads Polling:** In Java 21, fleet polling executes across lightweight virtual threads, ensuring slow endpoints never bottleneck the fleet.
+* **Virtual Threads Polling:** In Java 25, fleet polling executes across lightweight virtual threads, ensuring slow endpoints never bottleneck the fleet.
 * **Config File Location:** Displays the loaded configuration path (e.g. `/etc/antidos/collector-config.yaml`).
 
 ### 3. Telemetry Cascade & Rollup Rules

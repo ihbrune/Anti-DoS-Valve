@@ -101,7 +101,7 @@ flowchart TD
 
 ### The Central Intelligence Plane (Anti-DoS Collector)
 * **Mission:** Long-term fleet visibility, multi-node correlation, trend analysis, and forensic intelligence.
-* **Operational Scope:** Asynchronously polls many Tomcat nodes out-of-band via Java 21 Virtual Threads, capturing long-term time-series in a relational database.
+* **Operational Scope:** Asynchronously polls many Tomcat nodes out-of-band via Java 25 Virtual Threads, capturing long-term time-series in a relational database.
 * **Guarantees:** Completely decoupled from the servlet execution path. An outage, heavy analytical query, or database lock on the Collector has **zero impact** on Tomcat's ability to serve traffic and enforce edge rate limits.
 * **Forensic Role:** Enriches raw IP events with ASN, Country, organization names, verified bot status, and baseline profiles to expose residential proxy botnets, AI scrapers, and stealthy crawling operations.
 
@@ -529,7 +529,7 @@ flowchart LR
 ## 🛠️ Technology Stack & Concurrency Model
 
 * **Edge Valve:** Java 17 / 21, Apache Tomcat Catalina API, Zero 3rd-party dependencies, Shaded dual-build (Tomcat 10 `jakarta.servlet` & Tomcat 9 `javax.servlet`).
-* **Collector Core:** Java 21, Spring Boot 3.3+, Project Loom Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`).
+* **Collector Core:** Java 25, Spring Boot 3.5, Project Loom Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`).
 * **Persistence & Schema:** SQLite with Write-Ahead Logging (`WAL`) mode or Enterprise PostgreSQL, automated schema versioning with Flyway.
 * **Frontend Cockpit:** Server-rendered Thymeleaf 3, Reactive HTMX, Chart.js for canvas visualizations, 100% self-contained air-gapped styling with zero Node.js/npm runtime dependencies.
 * **IP Intelligence:** MaxMind GeoLite2 / DB-IP offline database readers (`.mmdb`), asynchronous crawler IP feed synchronizers.

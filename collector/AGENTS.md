@@ -10,7 +10,7 @@ This document serves as the architectural reference and development guide for hu
 
 ### Core Architectural Layers:
 * **`config/`:** Configuration management for endpoints, database connection, retention policies, operational mode (`CollectorMode`: `FULL`, `HEADLESS`, `OPERATOR`, `VIEWER`, `CollectorModeEnvironmentListener`), and application settings.
-* **`poller/`:** Scheduled polling engine utilizing Java 21 `HttpClient` and Virtual Threads. Handles endpoint polling, intermediate in-progress slot updates, and recovery of missed slots via `slotKey`.
+* **`poller/`:** Scheduled polling engine utilizing Java 25 `HttpClient` and Virtual Threads. Handles endpoint polling, intermediate in-progress slot updates, and recovery of missed slots via `slotKey`.
 * **`enrichment/`:** Asynchronous IP metadata enrichment engine. Includes `MmdbEnrichmentProvider` (DB-IP / MaxMind MMDB), `AsnClassifierService` (layered defaults + custom overlay), `CrawlerSyncService` (dynamic JSON feed synchronizer with orphan cleanup), and `BackgroundEnrichmentWorker`.
 * **`aggregation/`:** Long-term time-window rollup engine (`RollupAggregationService`) computing persistent subnet bucket aggregates (`client_subnet_rollups`, `dim_user_agent`, `rollup_signatures`) with configurable window duration (`rollup-window-minutes`), automatic startup catch-up, and botnet/proxy cluster heuristics.
 * **`annotation/`:** Persistent operator knowledge archive and forensic memory (`NetworkAnnotationService`, `AnnotationMarkdownService`, `NetworkAnnotationRepository`). Stores Markdown notes with categorization verdicts (`LEGITIMATE`, `INTERNAL`, `SUSPICIOUS`, `MALICIOUS`, `INFO`) for ASNs and Subnets, entirely immune to data retention cleanups.
@@ -25,8 +25,8 @@ This document serves as the architectural reference and development guide for hu
 
 ## 2. Core Constraints & Conventions
 
-1. **Virtual Threads Enabled:**
-   * All polling, enrichment workers, and web request execution run on Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`).
+1. **Java 25 & Virtual Threads Enabled:**
+   * Targets Java 25 LTS (`<maven.compiler.release>25</maven.compiler.release>`). All polling, enrichment workers, and web request execution run on Java 25 Virtual Threads (`spring.threads.virtual.enabled=true`).
 2. **Flyway Migrations:**
    * Never modify an existing, committed Flyway migration script!
    * Always provide migrations for both dialects:

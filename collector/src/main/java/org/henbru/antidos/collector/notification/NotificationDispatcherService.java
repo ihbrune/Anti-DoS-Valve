@@ -90,7 +90,7 @@ public class NotificationDispatcherService {
 	}
 
 	/**
-	 * Builds a Java 21 {@link HttpClient} honoring {@code collector.notification.proxy.*} settings.
+	 * Builds a Java 25 {@link HttpClient} honoring {@code collector.notification.proxy.*} settings.
 	 */
 	public static HttpClient buildHttpClient(CollectorProperties properties) {
 		CollectorProperties.NotificationConfig cfg = properties != null ? properties.getNotification() : new CollectorProperties.NotificationConfig();

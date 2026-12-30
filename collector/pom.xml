@@ -16,6 +16,7 @@
 	<description>Aggregation, Monitoring and Analytics Service for Anti-DoS-Valve Fleet</description>
 
 	<properties>
+		<maven.compiler.release>25</maven.compiler.release>
 		<spring.boot.version>3.5.16</spring.boot.version>
 		<tomcat.version>10.1.63</tomcat.version>
 		<jackson-bom.version>2.23.1</jackson-bom.version>
@@ -194,7 +195,7 @@
 				<artifactId>maven-compiler-plugin</artifactId>
 				<version>3.16.0</version>
 				<configuration>
-					<release>21</release>
+					<release>${maven.compiler.release}</release>
 					<parameters>true</parameters>
 				</configuration>
 			</plugin>

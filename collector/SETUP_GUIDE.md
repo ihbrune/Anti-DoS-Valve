@@ -9,9 +9,9 @@ For user interface navigation and incident forensics, refer to the [📖 Dashboa
 
 ## Architectural Principles
 
-The Anti-DoS Collector is a lightweight, high-performance telemetry aggregator and analytics service built with **Spring Boot 3** and **Java 21**:
+The Anti-DoS Collector is a lightweight, high-performance telemetry aggregator and analytics service built with **Spring Boot 3** and **Java 25**:
 * **Decoupled Architecture:** Operates independently of the protected Tomcat servers. If the collector is taken offline or restarted, the `AntiDoSValve` instances continue rate-limiting and protecting applications with zero disruption.
-* **Virtual Threads:** Fully leverages Java 21 Virtual Threads (`spring.threads.virtual.enabled=true`) for non-blocking HTTP polling across hundreds of distributed server endpoints.
+* **Virtual Threads:** Fully leverages Java 25 Virtual Threads (`spring.threads.virtual.enabled=true`) for non-blocking HTTP polling across hundreds of distributed server endpoints.
 * **Zero Runtime Overhead on Valves:** The Valve requires zero third-party dependencies. Status endpoints expose a compact JSON payload (`/antidos-status`), which the Collector pulls asynchronously.
 * **Dual Database Support:**
   * **SQLite (Default):** Zero-configuration file database with WAL mode and busy timeouts, ideal for small-to-medium single-collector deployments.
@@ -45,8 +45,9 @@ mvn spring-boot:run -pl collector -Dspring-boot.run.arguments="demo"
 ## Quickstart
 
 ### 1. Build the Collector
+Requires **JDK 25+** (while the `valve` module remains compiled for Java 21+):
 ```bash
-mvn package -pl collector
+mvn package -pl collector -am
 ```
 Produces the executable Spring Boot JAR in `collector/target/anti-dos-collector-2.4.0.jar`.
 
@@ -818,7 +819,7 @@ Deploying autonomous defense follows a structured verification path:
 
 The Collector includes a built-in asynchronous multi-target notification dispatcher (`NotificationDispatcherService`) managed via **`/notifications`**:
 
-* **Zero Third-Party SDK Dependencies:** Built natively using Java 21 `HttpClient` and non-blocking asynchronous dispatch. Even if a remote webhook endpoint is slow or unreachable, Collector polling and mitigation pipelines remain completely non-blocking.
+* **Zero Third-Party SDK Dependencies:** Built natively using Java 25 `HttpClient` and non-blocking asynchronous dispatch. Even if a remote webhook endpoint is slow or unreachable, Collector polling and mitigation pipelines remain completely non-blocking.
 * **Targets & Rules:** Define unlimited named targets (`SLACK` formatted with attachments/`mrkdwn` or `GENERIC_JSON`) with optional `env:VAR_NAME` secret references, and attach granular rules covering mitigation, server health, traffic surges, daily reports, and heartbeats with cooldowns, digest batching, quiet hours, and server scope filters.
 * **Sensitive Token Masking:** Target URLs with private tokens (such as Slack webhook secrets) are automatically masked in log files and UI summaries (e.g. `https://hooks.slack.com/services/T00000000/...`).
 * **Live Testing & Delivery Log:** Verify webhook delivery directly from `/notifications` (**Send Test** in `FULL` mode, **Queue Test** in `OPERATOR` mode for `HEADLESS` execution) and inspect status codes in the persistent delivery log.
@@ -839,7 +840,7 @@ All parameters can be configured via `collector-config.yaml` or overridden via e
 | `demo-mode` | `COLLECTOR_DEMO_MODE` | `false` | Boots the built-in simulated multi-node fleet against an isolated `antidos-collector-demo.db` database (mutually exclusive with `HEADLESS`, `OPERATOR`, and `VIEWER`). |
 | `demo-instance-count` | `COLLECTOR_DEMO_INSTANCE_COUNT` | `1` | Number of simulated Tomcat instances spawned per server tier when `demo-mode: true`. |
 | `poll-interval-seconds` | `COLLECTOR_POLL_INTERVAL_SECONDS` | `15` | Default polling interval in seconds across all monitored endpoints. |
-| `parallel-fleet-polling` | `COLLECTOR_PARALLEL_FLEET_POLLING` | `true` | Concurrently poll fleet endpoints in parallel using Java 21 Virtual Threads. |
+| `parallel-fleet-polling` | `COLLECTOR_PARALLEL_FLEET_POLLING` | `true` | Concurrently poll fleet endpoints in parallel using Java 25 Virtual Threads. |
 | `slow-poll-threshold-ms` | `COLLECTOR_SLOW_POLL_THRESHOLD_MS` | `1000` | Endpoint response time threshold in ms before triggering a `WARNING` poll log entry. |
 | `max-catch-up-slots-per-poll` | `COLLECTOR_MAX_CATCH_UP_SLOTS_PER_POLL` | `2` | Maximum missed slots a valve is permitted to backfill per poll cycle to prevent request avalanches on lagging servers. |
 | `max-catch-up-lag-slots` | `COLLECTOR_MAX_CATCH_UP_LAG_SLOTS` | `6` | Maximum backlog horizon before ancient missed slots are safely dropped during recovery. |

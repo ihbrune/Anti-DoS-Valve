@@ -82,7 +82,7 @@ collector:
   # Multiplier threshold relative to 30-day baseline to qualify as High Surge (default: 5.0x)
   surge-multiplier-alert: 5.0
 
-  # Concurrently poll fleet endpoints in parallel using Java 21 Virtual Threads (default: true)
+  # Concurrently poll fleet endpoints in parallel using Java 25 Virtual Threads (default: true)
   # When enabled, slow or unreachable servers do not delay polling for other servers in the fleet.
   # Requests to valves on the same server always remain sequential to avoid load spikes on that host.
   parallel-fleet-polling: true
