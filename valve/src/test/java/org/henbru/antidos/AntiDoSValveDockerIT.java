@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 /**
@@ -37,13 +38,6 @@ import org.testcontainers.utility.MountableFile;
  * <p>Uses the native Java 21 {@link HttpClient} for HTTP requests.
  */
 public class AntiDoSValveDockerIT {
-
-	static {
-		// Force modern Docker API version to support Docker Engine 26+, 27+ and OrbStack
-		if (System.getProperty("api.version") == null) {
-			System.setProperty("api.version", "1.44");
-		}
-	}
 
 	private static final String TOMCAT_IMAGE = "tomcat:10.1.63-jre25-temurin-noble";
 	private static final int TOMCAT_HTTP_PORT = 8080;
@@ -76,7 +70,7 @@ public class AntiDoSValveDockerIT {
 				? Paths.get("docker/advdemo")
 				: Paths.get("../docker/advdemo");
 
-		tomcatContainer = new GenericContainer<>(TOMCAT_IMAGE)
+		tomcatContainer = new GenericContainer<>(DockerImageName.parse(TOMCAT_IMAGE))
 				.withExposedPorts(TOMCAT_HTTP_PORT)
 				.withCopyFileToContainer(
 						MountableFile.forHostPath(serverXmlPath.toAbsolutePath().toString()),
