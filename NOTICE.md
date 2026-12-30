@@ -12,19 +12,19 @@ Third-Party Software and Licenses
 This project directly bundles or vendors the following third-party software:
 
 -------------------------------------------------------------------------------
-1. Chart.js (v4.4.7)
+1. Chart.js (v4.6.4)
 -------------------------------------------------------------------------------
 * File: `collector/src/main/resources/static/js/chart.umd.min.js`
 * Project URL: https://www.chartjs.org/
 * Repository: https://github.com/chartjs/Chart.js
 * License: MIT License
-* Copyright: (c) 2014-2024 Chart.js Contributors
+* Copyright: (c) 2014-2026 Chart.js Contributors
 
 License text:
 ```
 The MIT License (MIT)
 
-Copyright (c) 2014-2024 Chart.js Contributors
+Copyright (c) 2014-2026 Chart.js Contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -46,10 +46,10 @@ SOFTWARE.
 ```
 
 Bundled sub-dependency inside `chart.umd.min.js`:
-* `@kurkle/color` (v0.3.2)
+* `@kurkle/color` (v0.6.6)
   * Project URL: https://github.com/kurkle/color
   * License: MIT License
-  * Copyright: (c) 2020-2023 Jukka Kurkela
+  * Copyright: (c) 2020-2026 Jukka Kurkela
 
 -------------------------------------------------------------------------------
 2. htmx (v2.0.3)
