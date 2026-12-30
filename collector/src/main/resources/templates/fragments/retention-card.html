@@ -133,8 +133,8 @@
             </div>
         </div>
 
-        <!-- Out-of-band Toast Notification -->
-        <div id="toast-container" hx-swap-oob="true">
+        <!-- Out-of-band Toast Notification (htmx 4 native partial) -->
+        <template type="partial" hx hx-target="#toast-container" hx-swap="innerHTML">
             <div th:if="${actionMessage != null}"
                 th:class="${actionSuccess ? 'toast-notification success' : 'toast-notification danger'}"
                 id="system-toast">
@@ -149,7 +149,7 @@
                     &#x2715;
                 </button>
             </div>
-        </div>
+        </template>
     </div>
 
 </body>

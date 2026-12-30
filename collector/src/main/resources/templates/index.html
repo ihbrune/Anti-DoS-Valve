@@ -111,8 +111,8 @@
             </div>
         </div>
 
-        <!-- Top Stats Overview (Auto-refreshes every 10s) -->
-        <div hx-get="/fragments/stats-overview" hx-trigger="every 10s" hx-target="#stats-overview" hx-swap="outerHTML">
+        <!-- Top Stats Overview (Auto-refreshes every 10s via htmx 4 outerMorph) -->
+        <div hx-get="/fragments/stats-overview" hx-trigger="every 10s" hx-target="#stats-overview" hx-swap="outerMorph">
             <div th:replace="~{fragments/stats-overview :: statsOverview}"></div>
         </div>
 
@@ -131,8 +131,8 @@
                 </div>
             </div>
 
-            <!-- HTMX Polling for Fleet Nodes -->
-            <div hx-get="/fragments/fleet" hx-trigger="every 10s" hx-target="#fleet-container" hx-swap="outerHTML">
+            <!-- HTMX Polling for Fleet Nodes (htmx 4 outerMorph preserves hover/selection) -->
+            <div hx-get="/fragments/fleet" hx-trigger="every 10s" hx-target="#fleet-container" hx-swap="outerMorph">
                 <div th:replace="~{fragments/fleet :: fleetList}"></div>
             </div>
         </section>

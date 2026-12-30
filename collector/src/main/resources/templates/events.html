@@ -141,7 +141,7 @@
             <th:block th:if="${activeTab == 'incidents'}">
                 <!-- Filter Panel -->
                 <form id="events-filter-form" hx-get="/fragments/events-table" hx-target="#events-table-container"
-                    hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, annotationChanged from:body"
+                    hx-swap="outerMorph" hx-trigger="submit, annotationChanged from:body"
                     class="filter-panel">
 
                     <div class="filter-grid">

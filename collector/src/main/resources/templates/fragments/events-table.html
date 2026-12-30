@@ -269,7 +269,7 @@
                 <div style="display: flex; gap: 8px;">
                     <button th:if="${hasMore}" class="btn"
                         th:hx-get="@{/fragments/events-table(offset=${nextOffset}, limit=${limit})}"
-                        hx-include="#events-filter-form" hx-target="#events-table-container" hx-swap="outerHTML">
+                        hx-include="#events-filter-form" hx-target="#events-table-container" hx-swap="outerMorph">
                         Load Next Page &rarr;
                     </button>
                 </div>

@@ -245,7 +245,7 @@
                         style="font-size: 11px; padding: 4px 12px;"
                         th:hx-get="@{/fragments/profiles-table(activityPattern=${activityPattern}, minRequests=${minRequests}, clientQuery=${clientQuery}, asn=${selectedAsn}, sortBy=${sortBy}, limit=${limit}, offset=${nextOffset})}"
                         hx-target="#profiles-table-container"
-                        hx-swap="outerHTML">
+                        hx-swap="outerMorph">
                     Load Next <span th:text="${limit}">50</span> Profiles &rarr;
                 </button>
             </div>

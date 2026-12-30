@@ -68,8 +68,8 @@ class DashboardControllerTest {
 				.andExpect(content().string(containsString("Monitored Server Nodes")))
 				.andExpect(content().string(containsString("/js/htmx.min.js")))
 				.andExpect(content().string(not(containsString("unpkg.com"))))
-				.andExpect(content().string(containsString("hx-target=\"#stats-overview\" hx-swap=\"outerHTML\"")))
-				.andExpect(content().string(containsString("hx-target=\"#fleet-container\" hx-swap=\"outerHTML\"")))
+				.andExpect(content().string(containsString("hx-target=\"#stats-overview\" hx-swap=\"outerMorph\"")))
+				.andExpect(content().string(containsString("hx-target=\"#fleet-container\" hx-swap=\"outerMorph\"")))
 				.andExpect(content().string(containsString("id=\"note-modal-container\"")));
 	}
 

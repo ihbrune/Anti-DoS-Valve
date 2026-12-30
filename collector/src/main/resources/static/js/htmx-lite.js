@@ -3,12 +3,6 @@
  * Enables zero-dependency, 100% offline execution of reactive dashboard updates.
  */
 (function() {
-    if (window.htmx && window.htmx.config) {
-        // Conservative Step-1 migration guard: keep 4xx/5xx responses from overwriting
-        // dashboard fragments until error endpoints return dedicated inline HTML fragments.
-        window.htmx.config.noSwap = [204, 304, '4xx', '5xx'];
-    }
-
     function initHtmxElements(root) {
         if (window.htmx && window.htmx.version) {
             // Full HTMX already loaded from CDN

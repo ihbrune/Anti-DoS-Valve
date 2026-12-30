@@ -6,7 +6,7 @@
     <!-- Fragment: mcpTelemetryCard -->
     <div th:if="${mcpConfig != null}" th:fragment="mcpTelemetryCard" class="sys-card" id="mcp-telemetry-card"
         style="margin-bottom: 28px;"
-        th:attr="hx-get=${mcpAutoRefresh == true ? '/system/mcp-telemetry?autoRefresh=true' : null}, hx-trigger=${mcpAutoRefresh == true ? 'every 5s' : null}, hx-target=${mcpAutoRefresh == true ? 'this' : null}, hx-swap=${mcpAutoRefresh == true ? 'outerHTML' : null}">
+        th:attr="hx-get=${mcpAutoRefresh == true ? '/system/mcp-telemetry?autoRefresh=true' : null}, hx-trigger=${mcpAutoRefresh == true ? 'every 5s' : null}, hx-target=${mcpAutoRefresh == true ? 'this' : null}, hx-swap=${mcpAutoRefresh == true ? 'outerMorph' : null}">
         <div class="sys-card-header" style="gap: 12px; flex-wrap: wrap;">
             <div class="sys-card-title">
                 <span>&#x1F916;</span> Model Context Protocol (MCP) &amp; AI Forensics Telemetry

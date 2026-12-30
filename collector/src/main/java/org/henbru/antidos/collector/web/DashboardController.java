@@ -34,6 +34,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 /**
@@ -240,7 +241,10 @@ public class DashboardController {
 			@RequestParam(name = "excludeInternal", required = false) Boolean excludeInternal,
 			@RequestParam(name = "excludeAutomated", required = false) Boolean excludeAutomated,
 			@RequestParam(name = "endpointStatus", defaultValue = "ALL") String endpointStatus,
+			HttpServletRequest request,
+			HttpServletResponse response,
 			Model model) {
+		pushPageUrlIfOnPage(request, response, "/analytics");
 		populateAnalyticsModel(servers, valves, hours, fromTime, toTime, tab, scatterGroupBy, scatterTrafficFilter, scatterAuthFilter, excludeInternal, excludeAutomated, endpointStatus, model);
 		return "fragments/analytics-overview :: analyticsCard";
 	}
@@ -835,7 +839,10 @@ public class DashboardController {
 			@RequestParam(name = "status", required = false) String status,
 			@RequestParam(name = "limit", defaultValue = "50") int limit,
 			@RequestParam(name = "offset", defaultValue = "0") int offset,
+			HttpServletRequest request,
+			HttpServletResponse response,
 			Model model) {
+		pushPageUrlIfOnPage(request, response, "/events");
 		populateEventsModel(servers, valves, fromStr, toStr, clientQuery, clientTypes, asn, status, limit, offset, model);
 		return "fragments/events-table :: eventsTable";
 	}
@@ -878,7 +885,10 @@ public class DashboardController {
 			@RequestParam(name = "minRequests", required = false) Long minRequests,
 			@RequestParam(name = "sortBy", required = false) String sortBy,
 			@RequestParam(name = "limit", defaultValue = "25") int limit,
+			HttpServletRequest request,
+			HttpServletResponse response,
 			Model model) {
+		pushPageUrlIfOnPage(request, response, "/offenders");
 		String effectiveClientQuery = (clientQuery != null && !clientQuery.isBlank()) ? clientQuery : search;
 		populateOffendersModel(servers, valves, fromStr, toStr, effectiveClientQuery, clientTypes, asn, status, groupBy, activityPattern, minRequests, sortBy, limit, model);
 		return "fragments/offenders-table :: offenderTable";
@@ -909,9 +919,44 @@ public class DashboardController {
 			@RequestParam(name = "sortBy", required = false, defaultValue = "SURGE") String sortBy,
 			@RequestParam(name = "limit", defaultValue = "50") int limit,
 			@RequestParam(name = "offset", defaultValue = "0") int offset,
+			HttpServletRequest request,
+			HttpServletResponse response,
 			Model model) {
+		pushPageUrlIfOnPage(request, response, "/profiles");
 		populateProfilesModel(activityPattern, minRequests, clientQuery, asn, clientTypes, sortBy, limit, offset, model);
 		return "fragments/profiles-table :: profilesTable";
+	}
+
+	/**
+	 * Sets {@code HX-Push-Url} to the full-page route (preserving query parameters) instead of
+	 * letting HTMX push a {@code /fragments/...} URL into browser history. Only applies when the
+	 * request originates from {@code pagePath} (checked via {@code HX-Current-URL}), so embedded
+	 * widgets (such as the analytics card on {@code /}) never rewrite another page's URL.
+	 */
+	private static void pushPageUrlIfOnPage(
+			HttpServletRequest request,
+			HttpServletResponse response,
+			String pagePath) {
+		if (request == null || response == null || pagePath == null) {
+			return;
+		}
+		String currentUrl = request.getHeader("HX-Current-URL");
+		if (currentUrl == null || currentUrl.isBlank()) {
+			return;
+		}
+		String contextPath = request.getContextPath() != null ? request.getContextPath() : "";
+		String fullPagePath = contextPath + pagePath;
+		try {
+			String currentPath = java.net.URI.create(currentUrl.trim()).getPath();
+			if (!fullPagePath.equals(currentPath)) {
+				return;
+			}
+		} catch (IllegalArgumentException _) {
+			return;
+		}
+		String qs = request.getQueryString();
+		String target = (qs != null && !qs.isBlank()) ? fullPagePath + "?" + qs : fullPagePath;
+		response.setHeader("HX-Push-Url", target);
 	}
 
 	@org.springframework.web.bind.annotation.PostMapping("/profiles/refresh")

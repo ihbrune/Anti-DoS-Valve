@@ -261,8 +261,8 @@
 
         <!-- Filter & Search Panel -->
         <form id="profiles-filter-form" hx-get="/fragments/profiles-table"
-            hx-trigger="submit, annotationChanged from:body" hx-target="#profiles-table-container" hx-swap="outerHTML"
-            hx-push-url="true" class="filter-panel" style="margin-bottom: 24px;">
+            hx-trigger="submit, annotationChanged from:body" hx-target="#profiles-table-container" hx-swap="outerMorph"
+            class="filter-panel" style="margin-bottom: 24px;">
 
             <div class="filter-grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
                 <!-- 1. Activity Pattern Pills -->
@@ -325,7 +325,7 @@
                                 placeholder="e.g. 198.51.100. or Telekom, LeaseWeb, Cloudflare"
                                 th:value="${clientQuery}" hx-get="/fragments/profiles-table"
                                 hx-trigger="keyup changed delay:350ms, search" hx-target="#profiles-table-container"
-                                hx-swap="outerHTML" hx-include="#profiles-filter-form">
+                                hx-swap="outerMorph" hx-include="#profiles-filter-form">
                         </div>
                         <div>
                             <label class="filter-label" for="asnInput">Autonomous System (ASN)</label>
