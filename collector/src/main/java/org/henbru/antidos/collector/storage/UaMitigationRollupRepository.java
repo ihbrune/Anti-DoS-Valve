@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Gatherers;
 import org.henbru.antidos.collector.model.UaMitigationRollup;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -64,33 +65,30 @@ public class UaMitigationRollupRepository {
 				    created_at = EXCLUDED.created_at
 				""";
 
-		int batchChunkSize = 500;
-		for (int from = 0; from < rollups.size(); from += batchChunkSize) {
-			int to = Math.min(from + batchChunkSize, rollups.size());
-			List<UaMitigationRollup> chunk = rollups.subList(from, to);
-			StorageRetryUtil.executeWithRetry("UaMitigationRollupRepository.batchUpsert", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						UaMitigationRollup r = chunk.get(i);
-						ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
-						ps.setString(2, r.serverId() != null ? r.serverId() : "ALL");
-						ps.setString(3, r.valveName() != null ? r.valveName() : "ALL");
-						ps.setLong(4, r.totalRequests());
-						ps.setLong(5, r.blockedRequests());
-						ps.setLong(6, r.markedRequests());
-						ps.setInt(7, r.distinctUaRules());
-						ps.setTimestamp(8, Timestamp.from(r.createdAt() != null ? r.createdAt() : Instant.now()));
-					}
+		rollups.stream()
+				.gather(Gatherers.windowFixed(500))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("UaMitigationRollupRepository.batchUpsert", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							UaMitigationRollup r = chunk.get(i);
+							ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
+							ps.setString(2, r.serverId() != null ? r.serverId() : "ALL");
+							ps.setString(3, r.valveName() != null ? r.valveName() : "ALL");
+							ps.setLong(4, r.totalRequests());
+							ps.setLong(5, r.blockedRequests());
+							ps.setLong(6, r.markedRequests());
+							ps.setInt(7, r.distinctUaRules());
+							ps.setTimestamp(8, Timestamp.from(r.createdAt() != null ? r.createdAt() : Instant.now()));
+						}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-				return null;
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+					return null;
+				}));
 	}
 
 	/**

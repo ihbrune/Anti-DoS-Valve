@@ -14,6 +14,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Gatherers;
 
 import org.henbru.antidos.collector.model.AsnUserAgentSummary;
 import org.henbru.antidos.collector.model.ClientEvent;
@@ -310,11 +311,10 @@ public class ClientEventRepository {
 				    entity_id = COALESCE(EXCLUDED.entity_id, client_events.entity_id)
 				""";
 
-		for (int from = 0; from < events.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, events.size());
-			List<ClientEvent> chunk = events.subList(from, to);
-			StorageRetryUtil.executeWithRetry("ClientEventRepository.batchUpsert", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+		events.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("ClientEventRepository.batchUpsert", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
 					@Override
 					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
 						ClientEvent e = chunk.get(i);
@@ -400,8 +400,7 @@ public class ClientEventRepository {
 						return chunk.size();
 					}
 				});
-			});
-		}
+			}));
 	}
 
 	public List<TopOffenderSummary> findTopOffenders(Instant since, int limit) {
@@ -914,33 +913,31 @@ public class ClientEventRepository {
 				WHERE id = ?
 				""";
 
-		for (int from = 0; from < events.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, events.size());
-			List<ClientEvent> chunk = events.subList(from, to);
-			StorageRetryUtil.executeWithRetry("ClientEventRepository.batchUpdateEnrichment", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						ClientEvent e = chunk.get(i);
-						if (e.asn() != null) {
-							ps.setLong(1, e.asn());
-						} else {
-							ps.setNull(1, Types.BIGINT);
+		events.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("ClientEventRepository.batchUpdateEnrichment", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							ClientEvent e = chunk.get(i);
+							if (e.asn() != null) {
+								ps.setLong(1, e.asn());
+							} else {
+								ps.setNull(1, Types.BIGINT);
+							}
+							ps.setString(2, e.asOrg());
+							ps.setString(3, e.countryCode());
+							ps.setString(4, e.clientType() != null ? e.clientType().name() : ClientType.UNKNOWN.name());
+							ps.setString(5, e.enrichmentStatus() != null ? e.enrichmentStatus().name() : EnrichmentStatus.ENRICHED.name());
+							ps.setLong(6, e.id());
 						}
-						ps.setString(2, e.asOrg());
-						ps.setString(3, e.countryCode());
-						ps.setString(4, e.clientType() != null ? e.clientType().name() : ClientType.UNKNOWN.name());
-						ps.setString(5, e.enrichmentStatus() != null ? e.enrichmentStatus().name() : EnrichmentStatus.ENRICHED.name());
-						ps.setLong(6, e.id());
-					}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+				}));
 	}
 
 	public int deleteByServerIdAndValveName(String serverId, String valveName) {

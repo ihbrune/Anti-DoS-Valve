@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Gatherers;
 import org.henbru.antidos.collector.model.EndpointRollup;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -83,42 +84,39 @@ public class EndpointRollupRepository {
 				    returning_samples = EXCLUDED.returning_samples
 				""";
 
-		int batchChunkSize = 500;
-		for (int from = 0; from < rollups.size(); from += batchChunkSize) {
-			int to = Math.min(from + batchChunkSize, rollups.size());
-			List<EndpointRollup> chunk = rollups.subList(from, to);
-			StorageRetryUtil.executeWithRetry("EndpointRollupRepository.batchUpsert", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						EndpointRollup r = chunk.get(i);
-						ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
-						ps.setString(2, r.serverId() != null ? r.serverId() : "ALL");
-						ps.setString(3, r.valveName() != null ? r.valveName() : "ALL");
-						ps.setString(4, r.cleanEndpoint());
-						ps.setString(5, r.sampleMethod() != null ? r.sampleMethod() : "GET");
-						ps.setLong(6, r.totalRequests());
-						ps.setLong(7, r.blockedRequests());
-						ps.setLong(8, r.markedRequests());
-						ps.setLong(9, r.activeRequests());
-						ps.setLong(10, r.authenticatedRequests());
-						ps.setLong(11, r.internalRequests());
-						ps.setLong(12, r.crawlerRequests());
-						ps.setInt(13, r.distinctClients());
-						ps.setInt(14, r.distinctSubnets());
-						ps.setInt(15, r.distinctUserAgents());
-						ps.setInt(16, r.authSamples());
-						ps.setInt(17, r.returningSamples());
-					}
+		rollups.stream()
+				.gather(Gatherers.windowFixed(500))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("EndpointRollupRepository.batchUpsert", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							EndpointRollup r = chunk.get(i);
+							ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
+							ps.setString(2, r.serverId() != null ? r.serverId() : "ALL");
+							ps.setString(3, r.valveName() != null ? r.valveName() : "ALL");
+							ps.setString(4, r.cleanEndpoint());
+							ps.setString(5, r.sampleMethod() != null ? r.sampleMethod() : "GET");
+							ps.setLong(6, r.totalRequests());
+							ps.setLong(7, r.blockedRequests());
+							ps.setLong(8, r.markedRequests());
+							ps.setLong(9, r.activeRequests());
+							ps.setLong(10, r.authenticatedRequests());
+							ps.setLong(11, r.internalRequests());
+							ps.setLong(12, r.crawlerRequests());
+							ps.setInt(13, r.distinctClients());
+							ps.setInt(14, r.distinctSubnets());
+							ps.setInt(15, r.distinctUserAgents());
+							ps.setInt(16, r.authSamples());
+							ps.setInt(17, r.returningSamples());
+						}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-				return null;
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+					return null;
+				}));
 	}
 
 	/**

@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Gatherers;
 import org.henbru.antidos.collector.model.ServerResourceRollup;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -225,25 +226,22 @@ public class ServerResourceRollupRepository {
 				    updated_at = EXCLUDED.updated_at
 				""";
 
-		int batchChunkSize = 500;
-		for (int from = 0; from < rollups.size(); from += batchChunkSize) {
-			int to = Math.min(from + batchChunkSize, rollups.size());
-			List<ServerResourceRollup> chunk = rollups.subList(from, to);
-			StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.batchUpsert", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						bindRollupValues(ps, chunk.get(i));
-					}
+		rollups.stream()
+				.gather(Gatherers.windowFixed(500))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("ServerResourceRollupRepository.batchUpsert", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							bindRollupValues(ps, chunk.get(i));
+						}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-				return null;
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+					return null;
+				}));
 	}
 
 	private static void bindRollupValues(PreparedStatement ps, ServerResourceRollup r) throws SQLException {

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Gatherers;
 
 import org.henbru.antidos.collector.model.MitigationAuditEntry;
 import org.henbru.antidos.collector.model.MitigationRule;
@@ -198,22 +199,21 @@ public class MitigationRuleRepository {
 		if (ids == null || ids.isEmpty()) {
 			return 0;
 		}
-		int total = 0;
-		final int chunkSize = 500;
-		for (int start = 0; start < ids.size(); start += chunkSize) {
-			List<Long> chunk = ids.subList(start, Math.min(ids.size(), start + chunkSize));
-			String placeholders = String.join(",", java.util.Collections.nCopies(chunk.size(), "?"));
-			List<Object> params = new java.util.ArrayList<>(chunk.size() + 3);
-			params.add(Timestamp.from(now));
-			params.add(reason);
-			params.add(Timestamp.from(now));
-			params.addAll(chunk);
-			String sql = "UPDATE mitigation_rules SET status = 'REVOKED', revoked_at = ?, revoked_reason = ?, updated_at = ? "
-					+ "WHERE status = 'ACTIVE' AND id IN (" + placeholders + ")";
-			total += StorageRetryUtil.executeWithRetry("MitigationRuleRepository.revokeRulesByIds",
-					() -> jdbcTemplate.update(sql, params.toArray()));
-		}
-		return total;
+		return ids.stream()
+				.gather(Gatherers.windowFixed(500))
+				.mapToInt(chunk -> {
+					String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+					List<Object> params = new ArrayList<>(chunk.size() + 3);
+					params.add(Timestamp.from(now));
+					params.add(reason);
+					params.add(Timestamp.from(now));
+					params.addAll(chunk);
+					String sql = "UPDATE mitigation_rules SET status = 'REVOKED', revoked_at = ?, revoked_reason = ?, updated_at = ? "
+							+ "WHERE status = 'ACTIVE' AND id IN (" + placeholders + ")";
+					return StorageRetryUtil.executeWithRetry("MitigationRuleRepository.revokeRulesByIds",
+							() -> jdbcTemplate.update(sql, params.toArray()));
+				})
+				.sum();
 	}
 
 	public int revokeAllActive(Instant now, String reason) {
@@ -371,26 +371,26 @@ public class MitigationRuleRepository {
 		if (cidrs == null || cidrs.isEmpty() || since == null) {
 			return Set.of();
 		}
-		List<String> list = new ArrayList<>(cidrs);
 		Set<String> result = new HashSet<>();
 		Timestamp sinceTs = Timestamp.from(since);
-		for (int from = 0; from < list.size(); from += 400) {
-			List<String> chunk = list.subList(from, Math.min(from + 400, list.size()));
-			String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-			String sql = "SELECT cidr FROM mitigation_rules WHERE status IN ('EXPIRED', 'REVOKED') AND updated_at >= ? AND cidr IN ("
-					+ placeholders + ")";
-			Object[] args = new Object[chunk.size() + 1];
-			args[0] = sinceTs;
-			for (int i = 0; i < chunk.size(); i++) {
-				args[i + 1] = chunk.get(i);
-			}
-			jdbcTemplate.query(sql, rs -> {
-				String cidr = rs.getString("cidr");
-				if (cidr != null) {
-					result.add(cidr.toLowerCase(Locale.ROOT));
-				}
-			}, args);
-		}
+		cidrs.stream()
+				.gather(Gatherers.windowFixed(400))
+				.forEach(chunk -> {
+					String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+					String sql = "SELECT cidr FROM mitigation_rules WHERE status IN ('EXPIRED', 'REVOKED') AND updated_at >= ? AND cidr IN ("
+							+ placeholders + ")";
+					Object[] args = new Object[chunk.size() + 1];
+					args[0] = sinceTs;
+					for (int i = 0; i < chunk.size(); i++) {
+						args[i + 1] = chunk.get(i);
+					}
+					jdbcTemplate.query(sql, rs -> {
+						String cidr = rs.getString("cidr");
+						if (cidr != null) {
+							result.add(cidr.toLowerCase(Locale.ROOT));
+						}
+					}, args);
+				});
 		return result;
 	}
 

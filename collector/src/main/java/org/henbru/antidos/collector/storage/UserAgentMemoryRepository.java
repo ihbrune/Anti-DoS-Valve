@@ -18,6 +18,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Gatherers;
 import org.henbru.antidos.collector.aggregation.UserAgentPatternUtil;
 import org.henbru.antidos.collector.model.UserAgentAutoVerdict;
 import org.henbru.antidos.collector.model.UserAgentFamily;
@@ -317,62 +318,60 @@ public class UserAgentMemoryRepository {
 				ON CONFLICT (user_agent_hash) DO NOTHING
 				""";
 
-		for (int from = 0; from < seeds.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, seeds.size());
-			List<ProfileSeed> chunk = seeds.subList(from, to);
-			StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.ensureProfilesBatch", () -> {
-				jdbcTemplate.batchUpdate(insertSql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						ProfileSeed s = chunk.get(i);
-						Timestamp ts = Timestamp.from(s.seenAt() != null ? s.seenAt() : Instant.now());
-						OverridePatternRule matched = findMatchingOverridePattern(s.rawUserAgent(), activePatterns);
-						ps.setString(1, s.hash());
-						ps.setInt(2, s.hash32());
-						ps.setString(3, s.rawUserAgent());
-						ps.setString(4, (s.family() != null ? s.family() : UserAgentFamily.UNKNOWN).name());
-						if (s.parsedMajorVersion() != null) {
-							ps.setInt(5, s.parsedMajorVersion());
-						} else {
-							ps.setNull(5, Types.INTEGER);
-						}
-						ps.setBoolean(6, s.family() != null && s.family().isAutomated());
-						ps.setTimestamp(7, ts);
-						ps.setTimestamp(8, ts);
-						ps.setString(9, matched != null ? matched.manualOverride() : UserAgentManualOverride.AUTO.name());
-						if (matched != null) {
-							ps.setString(10, buildInheritedNote(matched));
-							if (matched.updatedBy() != null) {
-								ps.setString(11, matched.updatedBy());
+		seeds.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.ensureProfilesBatch", () -> {
+					jdbcTemplate.batchUpdate(insertSql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							ProfileSeed s = chunk.get(i);
+							Timestamp ts = Timestamp.from(s.seenAt() != null ? s.seenAt() : Instant.now());
+							OverridePatternRule matched = findMatchingOverridePattern(s.rawUserAgent(), activePatterns);
+							ps.setString(1, s.hash());
+							ps.setInt(2, s.hash32());
+							ps.setString(3, s.rawUserAgent());
+							ps.setString(4, (s.family() != null ? s.family() : UserAgentFamily.UNKNOWN).name());
+							if (s.parsedMajorVersion() != null) {
+								ps.setInt(5, s.parsedMajorVersion());
 							} else {
+								ps.setNull(5, Types.INTEGER);
+							}
+							ps.setBoolean(6, s.family() != null && s.family().isAutomated());
+							ps.setTimestamp(7, ts);
+							ps.setTimestamp(8, ts);
+							ps.setString(9, matched != null ? matched.manualOverride() : UserAgentManualOverride.AUTO.name());
+							if (matched != null) {
+								ps.setString(10, buildInheritedNote(matched));
+								if (matched.updatedBy() != null) {
+									ps.setString(11, matched.updatedBy());
+								} else {
+									ps.setNull(11, Types.VARCHAR);
+								}
+							} else {
+								ps.setNull(10, Types.VARCHAR);
 								ps.setNull(11, Types.VARCHAR);
 							}
-						} else {
-							ps.setNull(10, Types.VARCHAR);
-							ps.setNull(11, Types.VARCHAR);
+							ps.setTimestamp(12, ts);
 						}
-						ps.setTimestamp(12, ts);
-					}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+				}));
 
 		Map<String, Long> idByHash = new HashMap<>();
-		for (int from = 0; from < seeds.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, seeds.size());
-			List<ProfileSeed> chunk = seeds.subList(from, to);
-			String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-			String selectSql = "SELECT id, user_agent_hash FROM dim_user_agent WHERE user_agent_hash IN (" + placeholders + ")";
-			Object[] args = chunk.stream().map(ProfileSeed::hash).toArray();
-			jdbcTemplate.query(selectSql, rs -> {
-				idByHash.put(rs.getString("user_agent_hash"), rs.getLong("id"));
-			}, args);
-		}
+		seeds.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> {
+					String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+					String selectSql = "SELECT id, user_agent_hash FROM dim_user_agent WHERE user_agent_hash IN (" + placeholders + ")";
+					Object[] args = chunk.stream().map(ProfileSeed::hash).toArray();
+					jdbcTemplate.query(selectSql, rs -> {
+						idByHash.put(rs.getString("user_agent_hash"), rs.getLong("id"));
+					}, args);
+				});
 		return idByHash;
 	}
 
@@ -420,45 +419,43 @@ public class UserAgentMemoryRepository {
 				    evaluated_reason = EXCLUDED.evaluated_reason
 				""";
 
-		for (int from = 0; from < rows.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, rows.size());
-			List<HourlyRollupWrite> chunk = rows.subList(from, to);
-			StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.batchUpsertHourlyRollups", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						HourlyRollupWrite r = chunk.get(i);
-						ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
-						ps.setTimestamp(2, Timestamp.from(r.bucketEnd()));
-						ps.setLong(3, r.uaId());
-						ps.setLong(4, r.totalRequests());
-						ps.setInt(5, r.eventCount());
-						ps.setLong(6, r.blockedRequests());
-						ps.setLong(7, r.markedRequests());
-						ps.setInt(8, r.incidentEvents());
-						ps.setInt(9, r.authenticatedSamples());
-						ps.setLong(10, r.authenticatedRequests());
-						ps.setLong(11, r.internalRequests());
-						ps.setLong(12, r.crawlerRequests());
-						ps.setLong(13, r.datacenterRequests());
-						ps.setLong(14, r.residentialRequests());
-						ps.setLong(15, r.returningRequests());
-						ps.setLong(16, r.uaMismatchRequests());
-						ps.setInt(17, r.distinctSubnets());
-						ps.setInt(18, r.distinctAsns());
-						UserAgentAutoVerdict v = r.evaluatedVerdict() != null ? r.evaluatedVerdict() : UserAgentAutoVerdict.NEUTRAL;
-						ps.setString(19, v.name());
-						ps.setString(20, r.evaluatedPillar() != null ? r.evaluatedPillar() : v.pillarCode());
-						ps.setString(21, r.evaluatedReason());
-					}
+		rows.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.batchUpsertHourlyRollups", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							HourlyRollupWrite r = chunk.get(i);
+							ps.setTimestamp(1, Timestamp.from(r.bucketStart()));
+							ps.setTimestamp(2, Timestamp.from(r.bucketEnd()));
+							ps.setLong(3, r.uaId());
+							ps.setLong(4, r.totalRequests());
+							ps.setInt(5, r.eventCount());
+							ps.setLong(6, r.blockedRequests());
+							ps.setLong(7, r.markedRequests());
+							ps.setInt(8, r.incidentEvents());
+							ps.setInt(9, r.authenticatedSamples());
+							ps.setLong(10, r.authenticatedRequests());
+							ps.setLong(11, r.internalRequests());
+							ps.setLong(12, r.crawlerRequests());
+							ps.setLong(13, r.datacenterRequests());
+							ps.setLong(14, r.residentialRequests());
+							ps.setLong(15, r.returningRequests());
+							ps.setLong(16, r.uaMismatchRequests());
+							ps.setInt(17, r.distinctSubnets());
+							ps.setInt(18, r.distinctAsns());
+							UserAgentAutoVerdict v = r.evaluatedVerdict() != null ? r.evaluatedVerdict() : UserAgentAutoVerdict.NEUTRAL;
+							ps.setString(19, v.name());
+							ps.setString(20, r.evaluatedPillar() != null ? r.evaluatedPillar() : v.pillarCode());
+							ps.setString(21, r.evaluatedReason());
+						}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+				}));
 	}
 
 	public void batchUpdateProfilesPreservingOverrides(List<UserAgentProfile> profiles) {
@@ -516,38 +513,37 @@ public class UserAgentMemoryRepository {
 				""";
 
 		Instant now = Instant.now();
-		for (int from = 0; from < profiles.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, profiles.size());
-			List<UserAgentProfile> chunk = profiles.subList(from, to);
-			StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.batchUpdateProfiles", () -> {
-				jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
-					@Override
-					public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
-						UserAgentProfile p = chunk.get(i);
-						Timestamp nowTs = Timestamp.from(now);
-						ps.setString(1, p.userAgentHash());
-						ps.setInt(2, p.uaHash32());
-						ps.setString(3, p.rawUserAgent());
-						ps.setString(4, p.browserFamily() != null ? p.browserFamily().name() : UserAgentFamily.UNKNOWN.name());
-						if (p.parsedMajorVersion() != null) {
-							ps.setInt(5, p.parsedMajorVersion());
-						} else {
-							ps.setNull(5, Types.INTEGER);
-						}
-						ps.setBoolean(6, p.bot());
-						ps.setTimestamp(7, Timestamp.from(p.firstSeenAt() != null ? p.firstSeenAt() : now));
-						ps.setTimestamp(8, Timestamp.from(p.lastSeenAt() != null ? p.lastSeenAt() : now));
-						ps.setLong(9, p.totalLifetimeRequests());
-						ps.setLong(10, p.totalBlockedRequests());
-						ps.setLong(11, p.totalMarkedRequests());
-						ps.setLong(12, p.totalAuthenticatedSamples());
-						ps.setLong(13, p.totalAuthenticatedRequests());
-						ps.setLong(14, p.totalInternalRequests());
-						ps.setLong(15, p.totalCrawlerRequests());
-						ps.setLong(16, p.last24hRequests());
-						ps.setInt(17, p.last24hEvents());
-						ps.setLong(18, p.last24hBlockedRequests());
-						ps.setLong(19, p.last24hMarkedRequests());
+		profiles.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> StorageRetryUtil.executeWithRetry("UserAgentMemoryRepository.batchUpdateProfiles", () -> {
+					jdbcTemplate.batchUpdate(sql, new BatchPreparedStatementSetter() {
+						@Override
+						public void setValues(@NonNull PreparedStatement ps, int i) throws SQLException {
+							UserAgentProfile p = chunk.get(i);
+							Timestamp nowTs = Timestamp.from(now);
+							ps.setString(1, p.userAgentHash());
+							ps.setInt(2, p.uaHash32());
+							ps.setString(3, p.rawUserAgent());
+							ps.setString(4, p.browserFamily() != null ? p.browserFamily().name() : UserAgentFamily.UNKNOWN.name());
+							if (p.parsedMajorVersion() != null) {
+								ps.setInt(5, p.parsedMajorVersion());
+							} else {
+								ps.setNull(5, Types.INTEGER);
+							}
+							ps.setBoolean(6, p.bot());
+							ps.setTimestamp(7, Timestamp.from(p.firstSeenAt() != null ? p.firstSeenAt() : now));
+							ps.setTimestamp(8, Timestamp.from(p.lastSeenAt() != null ? p.lastSeenAt() : now));
+							ps.setLong(9, p.totalLifetimeRequests());
+							ps.setLong(10, p.totalBlockedRequests());
+							ps.setLong(11, p.totalMarkedRequests());
+							ps.setLong(12, p.totalAuthenticatedSamples());
+							ps.setLong(13, p.totalAuthenticatedRequests());
+							ps.setLong(14, p.totalInternalRequests());
+							ps.setLong(15, p.totalCrawlerRequests());
+							ps.setLong(16, p.last24hRequests());
+							ps.setInt(17, p.last24hEvents());
+							ps.setLong(18, p.last24hBlockedRequests());
+							ps.setLong(19, p.last24hMarkedRequests());
 						ps.setInt(20, p.last24hDistinctSubnets());
 						ps.setInt(21, p.last24hDistinctAsns());
 						ps.setInt(22, p.last24hAuthSamples());
@@ -566,13 +562,12 @@ public class UserAgentMemoryRepository {
 						ps.setTimestamp(34, nowTs);
 					}
 
-					@Override
-					public int getBatchSize() {
-						return chunk.size();
-					}
-				});
-			});
-		}
+						@Override
+						public int getBatchSize() {
+							return chunk.size();
+						}
+					});
+				}));
 	}
 
 	public void updateManualOverride(
@@ -734,16 +729,16 @@ public class UserAgentMemoryRepository {
 			return Map.of();
 		}
 		Map<String, UserAgentProfile> result = new LinkedHashMap<>();
-		for (int from = 0; from < hashes.size(); from += BATCH_CHUNK_SIZE) {
-			int to = Math.min(from + BATCH_CHUNK_SIZE, hashes.size());
-			List<String> chunk = hashes.subList(from, to);
-			String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
-			String sql = "SELECT * FROM dim_user_agent WHERE user_agent_hash IN (" + placeholders + ")";
-			List<UserAgentProfile> found = jdbcTemplate.query(sql, PROFILE_MAPPER, chunk.toArray());
-			for (UserAgentProfile p : found) {
-				result.put(p.rawUserAgent(), p);
-			}
-		}
+		hashes.stream()
+				.gather(Gatherers.windowFixed(BATCH_CHUNK_SIZE))
+				.forEach(chunk -> {
+					String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+					String sql = "SELECT * FROM dim_user_agent WHERE user_agent_hash IN (" + placeholders + ")";
+					List<UserAgentProfile> found = jdbcTemplate.query(sql, PROFILE_MAPPER, chunk.toArray());
+					for (UserAgentProfile p : found) {
+						result.put(p.rawUserAgent(), p);
+					}
+				});
 		return result;
 	}
 
