@@ -224,4 +224,45 @@ class ForensicSqlPostgresTest {
 					default -> null;
 				});
 	}
+
+	@Test
+	void exposesPostgresSqlTimeTipInSingleTableAndRuntimeEnvironment() {
+		List<String> callLog = new ArrayList<>();
+		Connection proxyConn = createPostgresProxyConnection(callLog, new AtomicBoolean(false));
+		HikariDataSource spyDataSource = new HikariDataSource() {
+			@Override
+			public Connection getConnection() {
+				return proxyConn;
+			}
+		};
+		CollectorProperties props = new CollectorProperties();
+		props.setMode(CollectorMode.FULL);
+		props.getMcp().getDatasource().setIsolatedPoolEnabled(false);
+		ForensicSqlExecutor exec = new ForensicSqlExecutor(spyDataSource, props);
+		try {
+			org.springframework.jdbc.core.JdbcTemplate jdbcTemplate =
+					new org.springframework.jdbc.core.JdbcTemplate(spyDataSource);
+			CollectorKnowledgeProvider provider = new CollectorKnowledgeProvider(
+					new org.henbru.antidos.collector.docs.DocumentationService(),
+					props,
+					exec,
+					jdbcTemplate,
+					null, null, null, null,
+					new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+
+			var tableInfo = provider.describeSingleTable("client_events");
+			assertEquals("TIMESTAMPTZ", tableInfo.get("timestampStorage"));
+			String sqlTimeTip = String.valueOf(tableInfo.get("sqlTimeTip"));
+			assertTrue(sqlTimeTip.contains("TIMESTAMPTZ"));
+			assertTrue(sqlTimeTip.contains("date_trunc('hour', slot_time)"));
+			assertTrue(sqlTimeTip.contains("TRUE/FALSE"));
+
+			String envJson = provider.readResource(CollectorKnowledgeProvider.URI_RUNTIME_ENV).text();
+			assertTrue(envJson.contains("\"postgresSyntaxTip\""));
+			assertTrue(envJson.contains("TRUE/FALSE"));
+		} finally {
+			exec.shutdownWatchdog();
+			spyDataSource.close();
+		}
+	}
 }

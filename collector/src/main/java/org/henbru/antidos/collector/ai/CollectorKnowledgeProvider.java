@@ -937,6 +937,9 @@ public class CollectorKnowledgeProvider {
 			sqlGuidance.put("liveLast24hFilter", "bucket_start >= NOW() - INTERVAL '24 hours'");
 			sqlGuidance.put("snapshotRelative24hFilter",
 					formatSqlTimeWindowPredicate("bucket_start", refMinus24h, ref));
+			sqlGuidance.put("postgresSyntaxTip",
+					"Timestamps use TIMESTAMPTZ (use TIMESTAMPTZ 'YYYY-MM-DDTHH:MM:SSZ', NOW() - INTERVAL '...', and date_trunc('hour', col); do not use SQLite unixepoch() or strftime()). "
+					+ "Boolean columns (e.g. is_active, is_completed, simulation_mode) require TRUE/FALSE instead of 1/0.");
 		} else {
 			boolean epochMs = isSqliteEpochMillisStorage();
 			sqlGuidance.put("sqliteTimestampStorage", epochMs ? "EPOCH_MILLIS" : "ISO_TEXT");
@@ -1069,6 +1072,10 @@ public class CollectorKnowledgeProvider {
 				info.put("sqlTimeTip", "Use unixepoch('YYYY-MM-DDTHH:MM:SSZ') * 1000 for " + bounds.timeColumn()
 						+ " bounds and datetime(" + bounds.timeColumn()
 						+ "/1000, 'unixepoch') in SELECT; avoid computing 13-digit epoch millis manually.");
+			} else if ("TIMESTAMPTZ".equals(bounds.storageFormat())) {
+				info.put("sqlTimeTip", "Columns use PostgreSQL TIMESTAMPTZ: filter with TIMESTAMPTZ 'YYYY-MM-DDTHH:MM:SSZ' (or NOW() - INTERVAL '...') and group with date_trunc('hour', "
+						+ bounds.timeColumn()
+						+ "); do not use SQLite unixepoch() or strftime(). Use TRUE/FALSE (not 1/0) for boolean columns.");
 			}
 		});
 		info.put("columns", TABLE_COLUMNS_REF.getOrDefault(matched, "Consult DB_FORENSICS_GUIDE.md or PRAGMA/information_schema."));
