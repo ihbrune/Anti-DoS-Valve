@@ -1,6 +1,6 @@
 package org.henbru.antidos.collector.enrichment;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -23,7 +23,7 @@ class BrowserVersionSyncServiceTest {
 	@BeforeEach
 	void setUp() {
 		properties = new CollectorProperties();
-		service = new BrowserVersionSyncService(properties, new ObjectMapper());
+		service = new BrowserVersionSyncService(properties, JsonMapper.builder().build());
 		service.init();
 	}
 
@@ -62,7 +62,7 @@ class BrowserVersionSyncServiceTest {
 	@Test
 	void testSafariConfigurableMatrixOverrides() {
 		properties.getBrowserReference().setSafariVersions(List.of("27.0 STP", "26.1", "26.0", "18.2", "17.6"));
-		BrowserVersionSyncService customService = new BrowserVersionSyncService(properties, new ObjectMapper());
+		BrowserVersionSyncService customService = new BrowserVersionSyncService(properties, JsonMapper.builder().build());
 		customService.init();
 
 		BrowserFamilyReference safari = customService.getFamilyReference("Safari");
@@ -92,7 +92,7 @@ class BrowserVersionSyncServiceTest {
 	void testSafariOverrideComputesMinSupportedDynamicallyAndIgnoresInvalidEntries() {
 		// Override without Safari 17 raises minSupportedMajor dynamically to 18
 		properties.getBrowserReference().setSafariVersions(List.of("28.0", "27.3.1", "26.6.1", "18.6"));
-		BrowserVersionSyncService customService = new BrowserVersionSyncService(properties, new ObjectMapper());
+		BrowserVersionSyncService customService = new BrowserVersionSyncService(properties, JsonMapper.builder().build());
 		customService.init();
 
 		BrowserFamilyReference customSafari = customService.getFamilyReference("Safari");
@@ -102,7 +102,7 @@ class BrowserVersionSyncServiceTest {
 
 		// Completely unparseable override keeps the bundled baseline intact
 		properties.getBrowserReference().setSafariVersions(List.of("invalid-version", "   "));
-		BrowserVersionSyncService fallbackService = new BrowserVersionSyncService(properties, new ObjectMapper());
+		BrowserVersionSyncService fallbackService = new BrowserVersionSyncService(properties, JsonMapper.builder().build());
 		fallbackService.init();
 
 		BrowserFamilyReference baselineSafari = fallbackService.getFamilyReference("Safari");
@@ -188,7 +188,7 @@ class BrowserVersionSyncServiceTest {
 	void testBaselineTimeDriftPreventsFalsePositiveFutureVersions() {
 		// Simulate an offline Collector running 6 months after the bundled baseline lastUpdated date (2026-12-07)
 		Clock sixMonthsLater = Clock.fixed(Instant.parse("2027-06-07T00:00:00Z"), ZoneOffset.UTC);
-		BrowserVersionSyncService offlineService = new BrowserVersionSyncService(properties, new ObjectMapper(), sixMonthsLater);
+		BrowserVersionSyncService offlineService = new BrowserVersionSyncService(properties, JsonMapper.builder().build(), sixMonthsLater);
 		offlineService.init();
 
 		assertTrue(offlineService.computeBaselineDriftBuffer("Firefox") >= 15,

@@ -8,7 +8,7 @@ This document serves as an onboarding and development guide for human developers
 
 **Anti-DoS-Valve Project** is a Maven multi-module project consisting of:
 1. **`valve/` (`anti-dos-valve`):** High-performance Apache Tomcat Valve protecting web applications against Denial-of-Service (DoS) and abusive request rates.
-2. **`collector/` (`anti-dos-collector`):** Standalone Spring Boot 3 & HTMX monitoring aggregator, analytics service, and read-only Model Context Protocol (MCP) forensic interface (`/mcp`) collecting status from multiple Valve instances.
+2. **`collector/` (`anti-dos-collector`):** Standalone Spring Boot 4 & HTMX monitoring aggregator, analytics service, and read-only Model Context Protocol (MCP) forensic interface (`/mcp`) collecting status from multiple Valve instances.
 3. **`benchmark/` (`anti-dos-benchmark`):** Standalone JMH performance harness and deterministic traffic load simulator evaluating Valve monitor concurrency.
 4. **`docker/`:** Standalone demo Tomcat environment and integration test assets.
 

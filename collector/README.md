@@ -529,7 +529,7 @@ flowchart LR
 ## 🛠️ Technology Stack & Concurrency Model
 
 * **Edge Valve:** Java 17 / 21, Apache Tomcat Catalina API, Zero 3rd-party dependencies, Shaded dual-build (Tomcat 10 `jakarta.servlet` & Tomcat 9 `javax.servlet`).
-* **Collector Core:** Java 25, Spring Boot 3.5, Project Loom Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`).
+* **Collector Core:** Java 25, Spring Boot 4.2, Project Loom Virtual Threads (`Executors.newVirtualThreadPerTaskExecutor()`).
 * **Persistence & Schema:** SQLite with Write-Ahead Logging (`WAL`) mode or Enterprise PostgreSQL, automated schema versioning with Flyway.
 * **Frontend Cockpit:** Server-rendered Thymeleaf 3, Reactive HTMX, Chart.js for canvas visualizations, 100% self-contained air-gapped styling with zero Node.js/npm runtime dependencies.
 * **IP Intelligence:** MaxMind GeoLite2 / DB-IP offline database readers (`.mmdb`), asynchronous crawler IP feed synchronizers.

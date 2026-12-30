@@ -437,7 +437,7 @@ class AnalyticsServiceTest {
 		org.henbru.antidos.collector.config.CollectorProperties properties =
 				new org.henbru.antidos.collector.config.CollectorProperties();
 		org.henbru.antidos.collector.enrichment.BrowserVersionSyncService versionService =
-				new org.henbru.antidos.collector.enrichment.BrowserVersionSyncService(properties, new com.fasterxml.jackson.databind.ObjectMapper());
+				new org.henbru.antidos.collector.enrichment.BrowserVersionSyncService(properties, tools.jackson.databind.json.JsonMapper.builder().build());
 		versionService.init();
 
 		AnalyticsService service = new AnalyticsService(

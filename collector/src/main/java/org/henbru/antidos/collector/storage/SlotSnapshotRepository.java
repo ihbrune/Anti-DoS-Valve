@@ -8,7 +8,7 @@ import java.util.Optional;
 import org.henbru.antidos.collector.model.SlotSnapshot;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -100,7 +100,7 @@ public class SlotSnapshotRepository {
 		StorageRetryUtil.executeWithRetry("SlotSnapshotRepository.batchUpsert", () -> {
 			jdbcTemplate.batchUpdate(sql, new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
 				@Override
-				public void setValues(@NonNull java.sql.PreparedStatement ps, int i) throws java.sql.SQLException {
+				public void setValues(java.sql.@NonNull PreparedStatement ps, int i) throws java.sql.SQLException {
 					SlotSnapshot s = snapshots.get(i);
 					ps.setString(1, s.serverId());
 					ps.setString(2, s.valveName());

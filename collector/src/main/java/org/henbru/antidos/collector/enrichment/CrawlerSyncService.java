@@ -1,7 +1,8 @@
 package org.henbru.antidos.collector.enrichment;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -439,7 +440,7 @@ public class CrawlerSyncService {
 			try {
 				JsonNode root = objectMapper.readTree(trimmed);
 				findCidrsInJson(root, result);
-			} catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+			} catch (JacksonException e) {
 				log.warn("Could not parse crawler feed as JSON, attempting plaintext fallback: {}", e.getMessage());
 				parsePlaintextLines(trimmed, result);
 			}
@@ -460,22 +461,22 @@ public class CrawlerSyncService {
 
 	private void findCidrsInJson(JsonNode node, Set<String> result) {
 		if (node.isObject()) {
-			node.fields().forEachRemaining(entry -> {
+			for (var entry : node.properties()) {
 				String key = entry.getKey().toLowerCase();
 				JsonNode val = entry.getValue();
-				if ((key.contains("prefix") || key.contains("cidr") || key.contains("ip")) && val.isTextual()) {
-					String text = val.asText().trim();
+				if ((key.contains("prefix") || key.contains("cidr") || key.contains("ip")) && val.isString()) {
+					String text = val.asString().trim();
 					if (isValidCidrOrIp(text)) {
 						result.add(canonicalCidr(text));
 					}
 				} else {
 					findCidrsInJson(val, result);
 				}
-			});
+			}
 		} else if (node.isArray()) {
 			for (JsonNode child : node) {
-				if (child.isTextual()) {
-					String text = child.asText().trim();
+				if (child.isString()) {
+					String text = child.asString().trim();
 					if (isValidCidrOrIp(text)) {
 						result.add(canonicalCidr(text));
 					}

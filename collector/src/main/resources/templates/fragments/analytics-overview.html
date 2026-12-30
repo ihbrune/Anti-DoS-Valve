@@ -426,9 +426,9 @@
                                      data-total=${pt.totalRequests},
                                      data-hasnote=${pt.hasNote},
                                      data-auth=${pt.authenticatedRequests},
-                                     data-clienttype=${pt.clientType},
-                                     onmouseenter=|if(window.AntiDoSCharts) AntiDoSCharts.highlightScatterPoint('scatterChart', '${pt.subnetGroup}')|,
-                                     onmouseleave=|if(window.AntiDoSCharts) AntiDoSCharts.clearScatterHighlight('scatterChart')|">
+                                     data-clienttype=${pt.clientType}"
+                                onmouseenter="if(window.AntiDoSCharts) AntiDoSCharts.highlightScatterPoint('scatterChart', this.dataset.subnet)"
+                                onmouseleave="if(window.AntiDoSCharts) AntiDoSCharts.clearScatterHighlight('scatterChart')">
                                 <!-- Subnet / ASN & Notes -->
                                 <td>
                                     <div style="display: flex; align-items: center; gap: 6px;">
@@ -815,7 +815,8 @@
                             <span style="font-size: 11.5px; font-weight: 600; color: var(--text-muted);">Suggested
                                 Tomcat server.xml Configuration:</span>
                             <button type="button" class="btn btn-primary" style="padding: 4px 12px; font-size: 11.5px;"
-                                th:attr="onclick='copyAdvisorCode(\'code-' + ${f.id} + '\', this)'">
+                                th:attr="data-copy-target='code-' + ${f.id}"
+                                onclick="copyAdvisorCode(this.dataset.copyTarget, this)">
                                 <span>&#x1F4CB;</span> Copy XML Snippet
                             </button>
                         </div>
@@ -1387,7 +1388,8 @@
                                             <code class="ua-code-clamp" th:text="${item.userAgent()}"
                                                 th:title="${item.userAgent()}">Mozilla/5.0...</code>
                                             <button type="button" class="btn-copy-sm"
-                                                th:attr="onclick='copyText(\'' + ${#strings.escapeJavaScript(item.userAgent())} + '\', this)'"
+                                                th:attr="data-copy-text=${item.userAgent()}"
+                                                onclick="copyText(this.dataset.copyText, this)"
                                                 title="Copy User-Agent string to clipboard">
                                                 <span>&#x1F4CB;</span>
                                             </button>

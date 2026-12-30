@@ -31,8 +31,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.nio.file.Path;
 
@@ -63,7 +63,7 @@ class NotificationDispatcherServiceTest {
 		JdbcTemplate jdbc = new JdbcTemplate(ds);
 		repository = new NotificationRepository(jdbc);
 		heartbeatRepository = new HeartbeatRepository(jdbc);
-		objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+		objectMapper = JsonMapper.builder().build();
 
 		mockHttpClient = mock(HttpClient.class);
 		mockResponse = mock(HttpResponse.class);

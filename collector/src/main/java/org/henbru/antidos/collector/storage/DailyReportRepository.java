@@ -7,7 +7,7 @@ import java.util.Optional;
 import org.henbru.antidos.collector.model.DailyReport;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
 /**

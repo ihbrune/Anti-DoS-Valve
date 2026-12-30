@@ -73,7 +73,7 @@ class AutoMitigationServiceTest {
 				properties,
 				ruleRepository,
 				valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null,
 				jdbcTemplate
 		);

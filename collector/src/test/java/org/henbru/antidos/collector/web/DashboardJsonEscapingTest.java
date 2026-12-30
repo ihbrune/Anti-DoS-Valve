@@ -5,14 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class DashboardJsonEscapingTest {
 
-	private final ObjectMapper mapper = new ObjectMapper();
+	private final ObjectMapper mapper = JsonMapper.builder().build();
 
 	@Test
 	void scriptBreakoutSequencesAreEscapedButJsonRoundTripsUnchanged() throws Exception {
@@ -28,7 +29,7 @@ class DashboardJsonEscapingTest {
 		assertTrue(json.contains("\\u003c/script\\u003e"), json);
 
 		JsonNode parsed = mapper.readTree(json);
-		assertEquals(maliciousUa, parsed.get("userAgent").asText());
+		assertEquals(maliciousUa, parsed.get("userAgent").asString());
 	}
 
 	@Test

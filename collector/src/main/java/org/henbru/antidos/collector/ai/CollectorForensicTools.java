@@ -1,7 +1,8 @@
 package org.henbru.antidos.collector.ai;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -76,7 +77,7 @@ public class CollectorForensicTools {
 	private static final int SUMMARY_DIAGNOSIS_EVENT_SAMPLES = 5;
 	private static final DateTimeFormatter FALLBACK_UTC_FMT =
 			DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-	private static final ObjectMapper JSON_PARSER = new ObjectMapper();
+	private static final ObjectMapper JSON_PARSER = JsonMapper.builder().build();
 
 	private static final List<String> CLIENT_TYPES = List.of(
 			"DATACENTER", "RESIDENTIAL", "MOBILE", "SEARCH_ENGINE",
@@ -2999,10 +3000,10 @@ public class CollectorForensicTools {
 				if (item == null || item.isNull()) {
 					continue;
 				}
-				if (item.isContainerNode()) {
+				if (item.isContainer()) {
 					throw new IllegalArgumentException("Array argument elements must be scalar strings, got: " + item);
 				}
-				String s = item.asText().trim();
+				String s = item.asString().trim();
 				if (!s.isEmpty()) {
 					list.add(s);
 				}

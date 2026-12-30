@@ -11,8 +11,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import java.nio.file.Path;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -48,7 +48,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -242,7 +242,7 @@ class McpServerIntegrationTest {
 				.path("result").path("resources");
 		String firstGuideSectionUri = null;
 		for (JsonNode r : resourcesNode) {
-			String uri = r.path("uri").asText();
+			String uri = r.path("uri").asString();
 			if (uri.startsWith(CollectorKnowledgeProvider.URI_FORENSICS_SECTION_PREFIX)
 					&& !uri.equals(CollectorKnowledgeProvider.URI_FORENSICS_FULL)
 					&& !uri.equals(CollectorKnowledgeProvider.URI_FORENSICS_TOC)) {
@@ -274,7 +274,7 @@ class McpServerIntegrationTest {
 				.andReturn();
 
 		String sectionText = objectMapper.readTree(sectionRead.getResponse().getContentAsString())
-				.path("result").path("contents").get(0).path("text").asText();
+				.path("result").path("contents").get(0).path("text").asString();
 		assertTrue(sectionText.startsWith("## "));
 		assertFalse(sectionText.contains("<h2"));
 
@@ -314,7 +314,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.isError").value(false))
 				.andReturn();
 		String overviewText = objectMapper.readTree(overviewCall.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(overviewText.contains("2500"));
 
 		mockMvc.perform(post("/mcp")
@@ -378,7 +378,7 @@ class McpServerIntegrationTest {
 				.andReturn();
 
 		String bodyText = objectMapper.readTree(rollupRes.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		JsonNode toolJson = objectMapper.readTree(bodyText);
 		assertTrue(toolJson.path("analysisWindow").path("anchoredToSnapshotHorizon").asBoolean());
 		assertEquals(1, toolJson.path("totalCount").asInt());
@@ -392,7 +392,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		String overviewText = objectMapper.readTree(overviewRes.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		JsonNode overviewJson = objectMapper.readTree(overviewText);
 		assertTrue(overviewJson.path("datasetHorizon").path("historicalSnapshot").asBoolean());
 		assertEquals(4200L, overviewJson.path("windowMetrics").path("totalRequests").asLong());
@@ -622,7 +622,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		String overviewText = objectMapper.readTree(overviewRes.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertFalse(overviewText.contains("\n  \""), "Expected compact JSON without pretty-print indentation");
 		JsonNode overviewJson = objectMapper.readTree(overviewText);
 		assertTrue(overviewJson.hasNonNull("summary"));
@@ -646,7 +646,7 @@ class McpServerIntegrationTest {
 		boolean checkedProfileSchema = false;
 		for (JsonNode t : toolsNode) {
 			assertFalse(t.path("inputSchema").path("additionalProperties").asBoolean(true));
-			if ("query_subnet_profiles".equals(t.path("name").asText())) {
+			if ("query_subnet_profiles".equals(t.path("name").asString())) {
 				assertTrue(t.path("inputSchema").path("properties").path("pattern").path("enum").isArray());
 				checkedProfileSchema = true;
 			}
@@ -661,7 +661,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.isError").value(false))
 				.andReturn();
 		String tableText = objectMapper.readTree(tableSchemaRes.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(tableText.contains("client_events"));
 		assertFalse(tableText.contains("mitigation_audit_log"));
 
@@ -697,7 +697,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		String guideText = objectMapper.readTree(guideRes.getResponse().getContentAsString())
-				.path("result").path("contents").get(0).path("text").asText();
+				.path("result").path("contents").get(0).path("text").asString();
 		assertFalse(guideText.contains("Cloudflare"));
 		assertFalse(guideText.contains("13335"));
 		assertFalse(guideText.contains("iCloud"));
@@ -958,7 +958,7 @@ class McpServerIntegrationTest {
 				.andReturn();
 
 		String generatedSql = objectMapper.readTree(predRes.getResponse().getContentAsString())
-				.path("result").path("structuredContent").path("exampleSubnetRollupsQuery").asText();
+				.path("result").path("structuredContent").path("exampleSubnetRollupsQuery").asString();
 		assertFalse(generatedSql.isBlank());
 
 		mockMvc.perform(post("/mcp")
@@ -1067,8 +1067,8 @@ class McpServerIntegrationTest {
 				.path("result").path("structuredContent").path("sections");
 		String hourlyAnchor = null;
 		for (JsonNode s : sections) {
-			if (s.path("anchor").asText().startsWith("3-hourly")) {
-				hourlyAnchor = s.path("anchor").asText();
+			if (s.path("anchor").asString().startsWith("3-hourly")) {
+				hourlyAnchor = s.path("anchor").asString();
 				assertTrue(s.path("reads").asInt() >= 2, "The long section needs several reads");
 			}
 		}
@@ -1105,7 +1105,7 @@ class McpServerIntegrationTest {
 					.path("result").path("structuredContent");
 			int returned = sc.path("returnedChars").asInt();
 			assertTrue(returned <= CollectorKnowledgeProvider.REPORT_SECTION_MAX_CHARS, "Page exceeds the cap: " + returned);
-			assertEquals(returned, sc.path("markdown").asText().length());
+			assertEquals(returned, sc.path("markdown").asString().length());
 			collected += returned;
 			totalChars = sc.path("totalChars").asInt();
 			pages++;
@@ -2167,7 +2167,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.monitoredValvesCount").value(32))
 				.andReturn();
 		String overviewText = objectMapper.readTree(overviewFull.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(overviewText.length() < 16_000,
 				"Expected compact full overview JSON < 16000 chars for 32 valves, got " + overviewText.length());
 
@@ -2186,7 +2186,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.consolidatedServerXmlSnippet", containsString("alwaysAllowedIPs")))
 				.andReturn();
 		String advisorSummaryText = objectMapper.readTree(advisorSummary.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(advisorSummaryText.length() < 16_000,
 				"Expected summary advisor JSON < 16000 chars for 15 findings, got " + advisorSummaryText.length());
 
@@ -2272,7 +2272,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.correlation.preTelemetryTrafficSummary.daysCount").isNumber())
 				.andReturn();
 		String resCorrText = objectMapper.readTree(resCorr.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(resCorrText.length() < 12_000, "Compacted multi-day resource response must be small, got " + resCorrText.length());
 
 		// 1b. Fine-grained (5m) query_server_resources explains why hourly traffic attaches to :00 buckets
@@ -2318,7 +2318,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.maxResponseCharsApplied").value(3000))
 				.andReturn();
 		String cappedText = objectMapper.readTree(cappedOverview.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(cappedText.length() <= 3000, "Expected capped overview <= 3000 chars, got " + cappedText.length());
 		assertTrue(objectMapper.readTree(cappedText).isObject(), "Capped overview must remain valid JSON");
 
@@ -2333,7 +2333,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.truncated").value(true))
 				.andReturn();
 		String sqlCappedText = objectMapper.readTree(headerCappedSql.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(sqlCappedText.length() <= 2500, "Expected header-capped SQL <= 2500 chars, got " + sqlCappedText.length());
 		assertTrue(objectMapper.readTree(sqlCappedText).isObject(), "Header-capped SQL must remain valid JSON");
 
@@ -2352,7 +2352,7 @@ class McpServerIntegrationTest {
 					.andExpect(jsonPath("$.result.structuredContent.truncated").doesNotExist())
 					.andReturn();
 			String uncappedText = objectMapper.readTree(uncappedForClient.getResponse().getContentAsString())
-					.path("result").path("content").get(0).path("text").asText();
+					.path("result").path("content").get(0).path("text").asString();
 			assertTrue(uncappedText.length() > 2200, "Expected ?maxResponseChars=0 to bypass global 2200 cap");
 		} finally {
 			properties.getMcp().setMaxResponseChars(previousGlobalCap);
@@ -2474,7 +2474,7 @@ class McpServerIntegrationTest {
 				.andExpect(jsonPath("$.result.structuredContent.truncated").doesNotExist())
 				.andReturn();
 		String uaSummaryText = objectMapper.readTree(compactUaSummary.getResponse().getContentAsString())
-				.path("result").path("content").get(0).path("text").asText();
+				.path("result").path("content").get(0).path("text").asString();
 		assertTrue(uaSummaryText.length() < 12_000, "21 summary UAs should fit easily under 12 KB, got " + uaSummaryText.length());
 
 		// 4. Daily report TOC & sections clearly mark fleet-wide scope
@@ -2504,7 +2504,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		String page1Text = objectMapper.readTree(resPage1.getResponse().getContentAsString())
-				.path("result").path("contents").get(0).path("text").asText();
+				.path("result").path("contents").get(0).path("text").asString();
 		assertTrue(page1Text.length() <= 8000, "Expected paged resource <= 8000 chars, got " + page1Text.length());
 		assertTrue(page1Text.contains("antidos://docs/forensics/full?offset="), "Expected ?offset= continuation link");
 
@@ -2519,7 +2519,7 @@ class McpServerIntegrationTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		String page2Text = objectMapper.readTree(resPage2.getResponse().getContentAsString())
-				.path("result").path("contents").get(0).path("text").asText();
+				.path("result").path("contents").get(0).path("text").asString();
 		assertFalse(page2Text.isBlank());
 		assertTrue(page2Text.length() <= 8000);
 		assertNotEquals(page1Text, page2Text);
@@ -2730,7 +2730,7 @@ class McpServerIntegrationTest {
 					.andExpect(status().isOk())
 					.andReturn();
 			String envText = objectMapper.readTree(envRes.getResponse().getContentAsString())
-					.path("result").path("contents").get(0).path("text").asText();
+					.path("result").path("contents").get(0).path("text").asString();
 			assertTrue(envText.contains("\"serverGroups\""), "Expected serverGroups in runtime environment");
 			assertTrue(envText.contains("VIEWER snapshot mode"), "Expected VIEWER snapshot caveat in runtime environment");
 

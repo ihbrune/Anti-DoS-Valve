@@ -38,6 +38,10 @@ spring:
     mode: HTML
     encoding: UTF-8
 
+  jackson:
+    deserialization:
+      fail-on-null-for-primitives: false
+
 collector:
   config-file: ${COLLECTOR_CONFIG_FILE:collector-config.yaml}
   mode: ${COLLECTOR_MODE:FULL}

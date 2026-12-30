@@ -1,6 +1,6 @@
 package org.henbru.antidos.collector.enrichment;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import java.util.List;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CrawlerFeedConfig;
@@ -30,7 +30,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				mock(CrawlerFeedRepository.class),
 				mock(BotIpRangeRepository.class),
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<String> cidrs = service.extractCidrs(json);
@@ -55,7 +55,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				mock(CrawlerFeedRepository.class),
 				mock(BotIpRangeRepository.class),
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<String> cidrs = service.extractCidrs(plaintext);
@@ -74,7 +74,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				feedRepo,
 				rangeRepo,
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<CrawlerFeedConfig> activeConfigs = List.of(
@@ -101,7 +101,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				mock(CrawlerFeedRepository.class),
 				mock(BotIpRangeRepository.class),
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<String> cidrs = service.extractCidrs(torPlaintext);
@@ -120,7 +120,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				feedRepo,
 				rangeRepo,
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		CrawlerFeedConfig badConfig = new CrawlerFeedConfig("bad-feed", "Bad Feed", "INVALID_CAT", "http://example.com/feed.txt");
@@ -143,7 +143,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				feedRepo,
 				rangeRepo,
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		CrawlerFeedConfig disabledConfig = new CrawlerFeedConfig("disabled-feed", "Disabled Feed", "SEARCH_ENGINE", "http://example.com/feed.txt", false);
@@ -171,7 +171,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				mock(CrawlerFeedRepository.class),
 				mock(BotIpRangeRepository.class),
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<String> cidrs = service.extractCidrs(appleJson);
@@ -228,7 +228,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				mock(CrawlerFeedRepository.class),
 				mock(BotIpRangeRepository.class),
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 
 		List<String> cidrs = service.extractCidrs(csv);
@@ -268,7 +268,7 @@ class CrawlerSyncServiceTest {
 				new CollectorProperties(),
 				feedRepo,
 				rangeRepo,
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 		// Configure fast retry for unit test
 		service.configureRetry(2, 1L);
@@ -310,7 +310,7 @@ class CrawlerSyncServiceTest {
 				props,
 				feedRepo,
 				rangeRepo,
-				new ObjectMapper()
+				JsonMapper.builder().build()
 		);
 		service.configureRetry(1, 1L);
 

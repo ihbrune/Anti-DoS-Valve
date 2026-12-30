@@ -71,7 +71,7 @@ class MitigationServiceTest {
 				props,
 				ruleRepository,
 				valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null,
 				jdbcTemplate
 		);
@@ -733,7 +733,7 @@ class MitigationServiceTest {
 		props.setDefaultMitigationTtlMinutes(60);
 		MitigationService svc = new MitigationService(
 				props, ruleRepository, valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null, null, jdbcTemplate, uaRuleRepo, uaMemRepo, settingsRepo);
 
 		Instant now = Instant.now();
@@ -913,7 +913,7 @@ class MitigationServiceTest {
 		CollectorProperties props = new CollectorProperties();
 		MitigationService svc = new MitigationService(
 				props, ruleRepository, valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null, null, jdbcTemplate, uaRuleRepo, uaMemRepo, settingsRepo);
 
 		Instant now = Instant.now();
@@ -1012,7 +1012,7 @@ class MitigationServiceTest {
 		props.setMitigationToken("secret-mitigation-token");
 		MitigationService svc = new MitigationService(
 				props, ruleRepository, valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null, null, jdbcTemplate, uaRuleRepo, uaMemRepo, settingsRepo);
 
 		String botUa = "Mozilla/5.0 Chrome/154.0.0.0 SyntheticCounterBot";
@@ -1075,7 +1075,7 @@ class MitigationServiceTest {
 				props,
 				ruleRepository,
 				valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null,
 				null,
 				jdbcTemplate,
@@ -1154,7 +1154,7 @@ class MitigationServiceTest {
 		props.setMitigationToken("secret-mitigation-token");
 		MitigationService svc = new MitigationService(
 				props, ruleRepository, valveRepository,
-				new ValveStatusClient(new com.fasterxml.jackson.databind.ObjectMapper()),
+				new ValveStatusClient(ValveStatusClient.createDefaultObjectMapper()),
 				null, null, jdbcTemplate, uaRuleRepo, uaMemRepo, settingsRepo);
 
 		Instant now = Instant.now();

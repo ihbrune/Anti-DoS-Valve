@@ -7,8 +7,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.Cookie;
 import java.nio.file.Path;
 import java.sql.Timestamp;
@@ -27,11 +27,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.boot.web.embedded.tomcat.TomcatWebServer;
-import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.boot.tomcat.TomcatWebServer;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -562,7 +562,7 @@ class CollectorSecurityAndApiTest {
 				.andExpect(jsonPath("$.note.verdict").value("LEGITIMATE"))
 				.andReturn();
 		String mergedMarkdown = objectMapper.readTree(appendedRes.getResponse().getContentAsString())
-				.path("note").path("noteMarkdown").asText();
+				.path("note").path("noteMarkdown").asString();
 		assertTrue(mergedMarkdown.contains("Partner webhook egress range"));
 		assertTrue(mergedMarkdown.contains("[AI_AGENT: triage-bot"));
 		assertTrue(mergedMarkdown.contains("Observed temporary burst from partner worker #3"));
@@ -587,7 +587,7 @@ class CollectorSecurityAndApiTest {
 				.andExpect(status().isOk())
 				.andReturn();
 		JsonNode reportNoteJson = objectMapper.readTree(aiReportNoteRes.getResponse().getContentAsString());
-		String reportMd = reportNoteJson.path("operatorNote").path("noteMarkdown").asText();
+		String reportMd = reportNoteJson.path("operatorNote").path("noteMarkdown").asString();
 		assertTrue(reportMd.contains("Human analyst initial triage."));
 		assertTrue(reportMd.contains("[AI_AGENT: triage-bot"));
 

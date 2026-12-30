@@ -1,6 +1,6 @@
 package org.henbru.antidos.collector;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import org.henbru.antidos.collector.model.ValveDetailsDto;
 import org.henbru.antidos.collector.model.ValveOverviewDto;
 import org.henbru.antidos.collector.poller.ValveStatusClient;
@@ -10,7 +10,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ValveStatusClientTest {
 
-	private final ObjectMapper objectMapper = new ObjectMapper();
+	private final ObjectMapper objectMapper = ValveStatusClient.createDefaultObjectMapper();
 
 	@Test
 	void testParseOverviewJson() throws Exception {

@@ -11,7 +11,7 @@ import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 
 /**
  * Ensures that parent directories for file-based databases (such as SQLite)
@@ -133,7 +133,7 @@ public class DatabaseDirectoryInitializer implements BeanFactoryPostProcessor {
 	}
 
 	@org.springframework.context.annotation.Bean
-	public org.springframework.boot.autoconfigure.flyway.FlywayConfigurationCustomizer flywayVendorCustomizer(
+	public org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer flywayVendorCustomizer(
 			@org.springframework.beans.factory.annotation.Value("${spring.datasource.url:}") String url) {
 		return configuration -> {
 			if (url != null && url.startsWith("jdbc:postgresql")) {

@@ -13,7 +13,7 @@ import org.henbru.antidos.collector.model.AnnotationVerdict;
 import org.henbru.antidos.collector.model.NetworkAnnotation;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
 /**

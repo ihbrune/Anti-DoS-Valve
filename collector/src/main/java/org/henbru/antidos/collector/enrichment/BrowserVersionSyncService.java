@@ -1,7 +1,8 @@
 package org.henbru.antidos.collector.enrichment;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import jakarta.annotation.PostConstruct;
 import java.io.InputStream;
 import java.net.URI;
@@ -67,7 +68,7 @@ public class BrowserVersionSyncService {
 
 	BrowserVersionSyncService(CollectorProperties properties, ObjectMapper objectMapper, Clock clock) {
 		this.properties = properties;
-		this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+		this.objectMapper = objectMapper != null ? objectMapper : JsonMapper.builder().build();
 		this.clock = clock != null ? clock : Clock.systemUTC();
 		this.httpClient = org.henbru.antidos.collector.config.OutboundHttpClientFactory
 				.newBuilder(properties, Duration.ofSeconds(8))
@@ -173,8 +174,8 @@ public class BrowserVersionSyncService {
 		String extendedFull = null;
 
 		for (JsonNode item : versionsNode) {
-			String name = item.has("name") ? item.get("name").asText("") : "";
-			String version = item.has("version") ? item.get("version").asText("") : "";
+			String name = item.has("name") ? item.get("name").asString("") : "";
+			String version = item.has("version") ? item.get("version").asString("") : "";
 			if (version.isBlank()) continue;
 
 			int major = parseMajorFromVersionString(version);
@@ -258,10 +259,10 @@ public class BrowserVersionSyncService {
 			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 			if (response.statusCode() >= 200 && response.statusCode() < 300) {
 				JsonNode root = objectMapper.readTree(response.body());
-				String stableStr = root.has("LATEST_FIREFOX_VERSION") ? root.get("LATEST_FIREFOX_VERSION").asText("") : "";
-				String betaStr = root.has("LATEST_FIREFOX_DEVEL_VERSION") ? root.get("LATEST_FIREFOX_DEVEL_VERSION").asText("") : "";
-				String nightlyStr = root.has("LATEST_FIREFOX_NIGHTLY_VERSION") ? root.get("LATEST_FIREFOX_NIGHTLY_VERSION").asText("") : "";
-				String esrStr = root.has("FIREFOX_ESR") ? root.get("FIREFOX_ESR").asText("") : "";
+				String stableStr = root.has("LATEST_FIREFOX_VERSION") ? root.get("LATEST_FIREFOX_VERSION").asString("") : "";
+				String betaStr = root.has("LATEST_FIREFOX_DEVEL_VERSION") ? root.get("LATEST_FIREFOX_DEVEL_VERSION").asString("") : "";
+				String nightlyStr = root.has("LATEST_FIREFOX_NIGHTLY_VERSION") ? root.get("LATEST_FIREFOX_NIGHTLY_VERSION").asString("") : "";
+				String esrStr = root.has("FIREFOX_ESR") ? root.get("FIREFOX_ESR").asString("") : "";
 
 				int stableMajor = parseMajorFromVersionString(stableStr);
 				if (stableMajor > 0) {
@@ -383,7 +384,7 @@ public class BrowserVersionSyncService {
 		try (InputStream is = getClass().getResourceAsStream("/browser-versions-baseline.json")) {
 			if (is != null) {
 				JsonNode root = objectMapper.readTree(is);
-				String updatedStr = root.path("lastUpdated").asText("");
+				String updatedStr = root.path("lastUpdated").asString("");
 				if (!updatedStr.isBlank()) {
 					try {
 						this.baselineLastUpdated = Instant.parse(updatedStr);
@@ -394,26 +395,26 @@ public class BrowserVersionSyncService {
 				JsonNode familiesNode = root.get("families");
 				if (familiesNode != null && familiesNode.isArray()) {
 					for (JsonNode famNode : familiesNode) {
-						String familyName = famNode.path("familyName").asText("");
-						String icon = famNode.path("icon").asText("&#x1F310;");
+						String familyName = famNode.path("familyName").asString("");
+						String icon = famNode.path("icon").asString("&#x1F310;");
 						int latestStable = famNode.path("latestStableMajor").asInt(100);
 						int maxPreview = famNode.path("maxPreviewMajor").asInt(latestStable + 2);
 						int minSupported = famNode.path("minSupportedMajor").asInt(latestStable - 15);
-						String sourceName = famNode.path("sourceName").asText("Bundled Baseline");
+						String sourceName = famNode.path("sourceName").asString("Bundled Baseline");
 						boolean autoSync = famNode.path("automatedSync").asBoolean(true);
-						String sourceNotice = famNode.path("sourceNotice").asText("");
+						String sourceNotice = famNode.path("sourceNotice").asString("");
 
 						List<BrowserVersionEntry> versions = new ArrayList<>();
 						JsonNode versionsArr = famNode.get("topVersions");
 						if (versionsArr != null && versionsArr.isArray()) {
 							for (JsonNode vNode : versionsArr) {
 								versions.add(new BrowserVersionEntry(
-										vNode.path("family").asText(familyName),
+										vNode.path("family").asString(familyName),
 										vNode.path("majorVersion").asInt(),
-										vNode.path("fullVersion").asText(""),
-										vNode.path("channel").asText("STABLE"),
-										vNode.path("releaseDate").asText(null),
-										vNode.path("source").asText("BASELINE"),
+										vNode.path("fullVersion").asString(""),
+										vNode.path("channel").asString("STABLE"),
+										vNode.path("releaseDate").asString(null),
+										vNode.path("source").asString("BASELINE"),
 										vNode.path("isPreview").asBoolean(false),
 										vNode.path("isSupportedLegacy").asBoolean(false)
 								));

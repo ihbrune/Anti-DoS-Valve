@@ -32,7 +32,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
+import tools.jackson.core.JacksonException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -57,7 +57,7 @@ public class DashboardController {
 	private final org.henbru.antidos.collector.config.ValveRuleResolver valveRuleResolver;
 	private final org.henbru.antidos.collector.storage.MonitoredValveRepository monitoredValveRepository;
 	private final org.henbru.antidos.collector.aggregation.AnalyticsService analyticsService;
-	private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+	private final tools.jackson.databind.ObjectMapper objectMapper;
 	private final org.henbru.antidos.collector.annotation.NetworkAnnotationService annotationService;
 	private final org.henbru.antidos.collector.aggregation.SubnetProfileService subnetProfileService;
 	private final org.henbru.antidos.collector.poller.CollectorPollerService collectorPollerService;
@@ -87,7 +87,7 @@ public class DashboardController {
 			@org.springframework.beans.factory.annotation.Autowired(required = false)
 			org.henbru.antidos.collector.aggregation.AnalyticsService analyticsService,
 			@org.springframework.beans.factory.annotation.Autowired(required = false)
-			com.fasterxml.jackson.databind.ObjectMapper objectMapper,
+			tools.jackson.databind.ObjectMapper objectMapper,
 			@org.springframework.beans.factory.annotation.Autowired(required = false)
 			org.henbru.antidos.collector.annotation.NetworkAnnotationService annotationService,
 			@org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -112,7 +112,7 @@ public class DashboardController {
 		this.valveRuleResolver = valveRuleResolver != null ? valveRuleResolver : new org.henbru.antidos.collector.config.ValveRuleResolver(properties);
 		this.monitoredValveRepository = monitoredValveRepository;
 		this.analyticsService = analyticsService;
-		this.objectMapper = objectMapper != null ? objectMapper : new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules();
+		this.objectMapper = objectMapper != null ? objectMapper : tools.jackson.databind.json.JsonMapper.builder().build();
 		this.annotationService = annotationService;
 		this.subnetProfileService = subnetProfileService;
 		this.collectorPollerService = collectorPollerService;
@@ -1572,7 +1572,7 @@ public class DashboardController {
 		if (obj == null) return "{}";
 		try {
 			return escapeJsonForHtmlScript(objectMapper.writeValueAsString(obj));
-		} catch (JsonProcessingException e) {
+		} catch (JacksonException e) {
 			return "{}";
 		}
 	}

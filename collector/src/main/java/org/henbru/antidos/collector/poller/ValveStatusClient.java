@@ -21,7 +21,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * HTTP client for fetching JSON status telemetry from AntiDoSValve endpoints.
@@ -46,6 +48,16 @@ public class ValveStatusClient {
 
 	public ValveStatusClient(ObjectMapper objectMapper) {
 		this(objectMapper, null);
+	}
+
+	/**
+	 * Creates a Jackson 3 {@link ObjectMapper} configured for backwards-compatible deserialization
+	 * of Valve JSON payloads where older Valve versions may omit optional primitive fields.
+	 */
+	public static ObjectMapper createDefaultObjectMapper() {
+		return JsonMapper.builder()
+				.disable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+				.build();
 	}
 
 	public ValveOverviewDto fetchOverview(EndpointConfig endpoint) throws IOException, InterruptedException {

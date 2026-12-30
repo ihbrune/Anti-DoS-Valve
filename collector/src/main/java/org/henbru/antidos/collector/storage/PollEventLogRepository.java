@@ -7,7 +7,7 @@ import java.util.List;
 import org.henbru.antidos.collector.model.PollEventLog;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -150,7 +150,7 @@ public class PollEventLogRepository {
 		StorageRetryUtil.executeWithRetry("PollEventLogRepository.batchInsert", () -> {
 			jdbcTemplate.batchUpdate(sql, new org.springframework.jdbc.core.BatchPreparedStatementSetter() {
 				@Override
-				public void setValues(@NonNull java.sql.PreparedStatement ps, int i) throws java.sql.SQLException {
+				public void setValues(java.sql.@NonNull PreparedStatement ps, int i) throws java.sql.SQLException {
 					PollEventLog log = logs.get(i);
 					ps.setString(1, log.serverId());
 					ps.setString(2, log.url());

@@ -1,6 +1,6 @@
 package org.henbru.antidos.collector.cli;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import java.security.SecureRandom;
 import java.util.HashMap;
 import java.util.Locale;
@@ -55,7 +55,7 @@ public class CollectorCliRunner {
 	}
 
 	public static int runCli(String... args) {
-		ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+		ObjectMapper objectMapper = ValveStatusClient.createDefaultObjectMapper();
 		ValveStatusClient client = new ValveStatusClient(objectMapper);
 		CollectorCliRunner runner = new CollectorCliRunner(client);
 		return runner.execute(args);

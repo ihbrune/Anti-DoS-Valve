@@ -1,11 +1,11 @@
 package org.henbru.antidos.collector.ai;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -279,8 +279,8 @@ public class McpServerController {
 				Optional<Map<String, Object>> headerError = validateTransportHeaders(
 						root, topLevelId, trimmedHeaderVer, trimmedHeaderMethod, trimmedHeaderName, headersHolder);
 				if (headerError.isPresent()) {
-					String reqMethod = root.has("method") && root.get("method").isTextual()
-							? root.get("method").asText().trim()
+					String reqMethod = root.has("method") && root.get("method").isString()
+							? root.get("method").asString().trim()
 							: (trimmedHeaderMethod != null ? trimmedHeaderMethod : "http/post");
 					String errMsg = extractJsonRpcErrorMessage(headerError.get());
 					recordTransportRejection(headersHolder.actor, headersHolder.clientName, reqMethod,
@@ -349,20 +349,20 @@ public class McpServerController {
 		boolean hasId = msg.has("id");
 		Object idValue = hasId ? extractId(msg.get("id")) : null;
 
-		if (jsonrpcNode == null || !"2.0".equals(jsonrpcNode.asText())) {
+		if (jsonrpcNode == null || !"2.0".equals(jsonrpcNode.asString())) {
 			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "rpc", "-", "INVALID_REQUEST",
 					"Missing or unsupported jsonrpc version (expected '2.0').");
 			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing or unsupported jsonrpc version (expected '2.0')."));
 		}
 
 		JsonNode methodNode = msg.get("method");
-		if (methodNode == null || !methodNode.isTextual() || methodNode.asText().isBlank()) {
+		if (methodNode == null || !methodNode.isString() || methodNode.asString().isBlank()) {
 			recordTransportRejection(headersHolder.actor, headersHolder.clientName, "rpc", "-", "INVALID_REQUEST",
 					"Missing JSON-RPC 'method' string.");
 			return Optional.of(jsonRpcError(idValue, ERR_INVALID_REQUEST, "Missing JSON-RPC 'method' string."));
 		}
 
-		String method = methodNode.asText().trim();
+		String method = methodNode.asString().trim();
 		JsonNode paramsNode = msg.get("params");
 
 		if (telemetryService != null) {
@@ -477,22 +477,22 @@ public class McpServerController {
 			String headerName,
 			ResponseHeadersHolder headersHolder) {
 
-		String method = msg.has("method") && msg.get("method").isTextual()
-				? msg.get("method").asText().trim()
+		String method = msg.has("method") && msg.get("method").isString()
+				? msg.get("method").asString().trim()
 				: null;
 		JsonNode paramsNode = msg.get("params");
 
 		String metaVer = null;
 		if (paramsNode != null && paramsNode.isObject()) {
 			JsonNode metaVerNode = paramsNode.path("_meta").path(META_PROTOCOL_VERSION);
-			if (metaVerNode.isTextual() && !metaVerNode.asText().isBlank()) {
-				metaVer = metaVerNode.asText().trim();
+			if (metaVerNode.isString() && !metaVerNode.asString().isBlank()) {
+				metaVer = metaVerNode.asString().trim();
 			}
 		}
 		if (metaVer == null) {
 			JsonNode topMetaVer = msg.path("_meta").path(META_PROTOCOL_VERSION);
-			if (topMetaVer.isTextual() && !topMetaVer.asText().isBlank()) {
-				metaVer = topMetaVer.asText().trim();
+			if (topMetaVer.isString() && !topMetaVer.asString().isBlank()) {
+				metaVer = topMetaVer.asString().trim();
 			}
 		}
 
@@ -524,10 +524,10 @@ public class McpServerController {
 		if (paramsNode != null && paramsNode.isObject()) {
 			if ("tools/call".equals(method) || "prompts/get".equals(method)) {
 				JsonNode n = paramsNode.get("name");
-				expectedTargetName = (n != null && n.isTextual()) ? n.asText().trim() : null;
+				expectedTargetName = (n != null && n.isString()) ? n.asString().trim() : null;
 			} else if ("resources/read".equals(method)) {
 				JsonNode u = paramsNode.get("uri");
-				expectedTargetName = (u != null && u.isTextual()) ? u.asText().trim() : null;
+				expectedTargetName = (u != null && u.isString()) ? u.asString().trim() : null;
 			}
 		}
 
@@ -592,7 +592,7 @@ public class McpServerController {
 
 	private Map<String, Object> handleInitialize(JsonNode params, ResponseHeadersHolder headersHolder) {
 		String requestedVersion = params != null && params.hasNonNull("protocolVersion")
-				? params.get("protocolVersion").asText().trim()
+				? params.get("protocolVersion").asString().trim()
 				: "2025-11-25";
 		String negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.contains(requestedVersion)
 				? requestedVersion
@@ -664,10 +664,10 @@ public class McpServerController {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "tools/call requires a JSON object in 'params'.");
 		}
 		JsonNode nameNode = params.get("name");
-		if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
+		if (nameNode == null || !nameNode.isString() || nameNode.asString().isBlank()) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "tools/call requires a non-empty tool 'name'.");
 		}
-		String toolName = nameNode.asText().trim();
+		String toolName = nameNode.asString().trim();
 		ToolSpec spec = forensicTools.findTool(toolName)
 				.orElseThrow(() -> new McpRpcException(ERR_INVALID_PARAMS, "Unknown MCP tool: " + toolName));
 
@@ -824,7 +824,7 @@ public class McpServerController {
 		if (params == null || !params.isObject() || !params.hasNonNull("uri")) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "resources/read requires a 'uri' string parameter.");
 		}
-		String uri = params.get("uri").asText();
+		String uri = params.get("uri").asString();
 		if (!tryAcquireConcurrencySlot()) {
 			if (telemetryService != null) {
 				telemetryService.recordBusyRejection();
@@ -885,7 +885,7 @@ public class McpServerController {
 		if (params == null || !params.isObject() || !params.hasNonNull("name")) {
 			throw new McpRpcException(ERR_INVALID_PARAMS, "prompts/get requires a 'name' string parameter.");
 		}
-		String name = params.get("name").asText();
+		String name = params.get("name").asString();
 		Map<String, Object> args = extractArgumentsObject(params.get("arguments"), "Prompt");
 		try {
 			RenderedPrompt rendered = knowledgeProvider.renderPrompt(name, args);
@@ -912,8 +912,8 @@ public class McpServerController {
 		if (argsNode.isObject()) {
 			return objectMapper.convertValue(argsNode, new TypeReference<>() {});
 		}
-		if (argsNode.isTextual()) {
-			String trimmed = argsNode.asText().trim();
+		if (argsNode.isString()) {
+			String trimmed = argsNode.asString().trim();
 			if (trimmed.isEmpty()) {
 				return Map.of();
 			}
@@ -999,8 +999,8 @@ public class McpServerController {
 		if (idNode.isFloatingPointNumber()) {
 			return idNode.doubleValue();
 		}
-		if (idNode.isTextual()) {
-			return idNode.asText();
+		if (idNode.isString()) {
+			return idNode.asString();
 		}
 		return idNode.toString();
 	}
@@ -1114,8 +1114,8 @@ public class McpServerController {
 		if (capNode.isIntegralNumber()) {
 			return McpRequestContext.normalizeBudget(capNode.asInt());
 		}
-		if (capNode.isTextual() && !capNode.asText().isBlank()) {
-			return parseMaxResponseCharsValue(capNode.asText().trim(), "capabilities.experimental.maxResponseChars");
+		if (capNode.isString() && !capNode.asString().isBlank()) {
+			return parseMaxResponseCharsValue(capNode.asString().trim(), "capabilities.experimental.maxResponseChars");
 		}
 		return null;
 	}
@@ -1189,9 +1189,7 @@ public class McpServerController {
 	private ArrayNode findLargestArrayNode(ObjectNode rootObj) {
 		ArrayNode best = null;
 		int bestScore = 0;
-		var it = rootObj.fields();
-		while (it.hasNext()) {
-			var entry = it.next();
+		for (var entry : rootObj.properties()) {
 			JsonNode val = entry.getValue();
 			if (val instanceof ArrayNode arr && !arr.isEmpty()) {
 				int len = jsonLength(arr);
@@ -1200,9 +1198,7 @@ public class McpServerController {
 					best = arr;
 				}
 			} else if (val instanceof ObjectNode nested) {
-				var nestedIt = nested.fields();
-				while (nestedIt.hasNext()) {
-					var ne = nestedIt.next();
+				for (var ne : nested.properties()) {
 					if (ne.getValue() instanceof ArrayNode arr && !arr.isEmpty()) {
 						int len = jsonLength(arr);
 						if (len > bestScore) {
@@ -1220,22 +1216,18 @@ public class McpServerController {
 		ObjectNode bestParent = null;
 		String bestKey = null;
 		int bestLen = 120;
-		var it = rootObj.fields();
-		while (it.hasNext()) {
-			var entry = it.next();
-			if (entry.getValue() instanceof TextNode tn) {
-				int len = tn.asText().length();
+		for (var entry : rootObj.properties()) {
+			if (entry.getValue() instanceof StringNode tn) {
+				int len = tn.asString().length();
 				if (len > bestLen) {
 					bestLen = len;
 					bestParent = rootObj;
 					bestKey = entry.getKey();
 				}
 			} else if (entry.getValue() instanceof ObjectNode nested) {
-				var nestedIt = nested.fields();
-				while (nestedIt.hasNext()) {
-					var ne = nestedIt.next();
-					if (ne.getValue() instanceof TextNode tn) {
-						int len = tn.asText().length();
+				for (var ne : nested.properties()) {
+					if (ne.getValue() instanceof StringNode tn) {
+						int len = tn.asString().length();
 						if (len > bestLen) {
 							bestLen = len;
 							bestParent = nested;
@@ -1248,7 +1240,7 @@ public class McpServerController {
 		if (bestParent == null || bestKey == null) {
 			return false;
 		}
-		String raw = bestParent.get(bestKey).asText();
+		String raw = bestParent.get(bestKey).asString();
 		int nextLen = Math.max(80, Math.min(raw.length() / 2, maxChars / 3));
 		String suffix = "… [truncated]";
 		if (nextLen >= raw.length()) {
@@ -1345,13 +1337,13 @@ public class McpServerController {
 			return null;
 		}
 		JsonNode nameNode = clientInfo.get("name");
-		if (nameNode == null || !nameNode.isTextual() || nameNode.asText().isBlank()) {
+		if (nameNode == null || !nameNode.isString() || nameNode.asString().isBlank()) {
 			return null;
 		}
-		String name = nameNode.asText().trim();
+		String name = nameNode.asString().trim();
 		JsonNode verNode = clientInfo.get("version");
-		if (verNode != null && verNode.isTextual() && !verNode.asText().isBlank()) {
-			name = name + "/" + verNode.asText().trim();
+		if (verNode != null && verNode.isString() && !verNode.asString().isBlank()) {
+			name = name + "/" + verNode.asString().trim();
 		}
 		return McpTelemetryService.sanitizeSingleLine(name, 80);
 	}
@@ -1360,13 +1352,13 @@ public class McpServerController {
 		if (paramsNode != null && paramsNode.isObject()) {
 			if ("tools/call".equals(method) || "prompts/get".equals(method)) {
 				JsonNode n = paramsNode.get("name");
-				if (n != null && n.isTextual() && !n.asText().isBlank()) {
-					return n.asText().trim();
+				if (n != null && n.isString() && !n.asString().isBlank()) {
+					return n.asString().trim();
 				}
 			} else if ("resources/read".equals(method)) {
 				JsonNode u = paramsNode.get("uri");
-				if (u != null && u.isTextual() && !u.asText().isBlank()) {
-					return u.asText().trim();
+				if (u != null && u.isString() && !u.asString().isBlank()) {
+					return u.asString().trim();
 				}
 			}
 		}
@@ -1384,8 +1376,8 @@ public class McpServerController {
 			}
 		} else if ("initialize".equals(method)) {
 			JsonNode pv = paramsNode.get("protocolVersion");
-			if (pv != null && pv.isTextual()) {
-				return "{\"protocolVersion\":\"" + pv.asText() + "\"}";
+			if (pv != null && pv.isString()) {
+				return "{\"protocolVersion\":\"" + pv.asString() + "\"}";
 			}
 		}
 		return "{}";

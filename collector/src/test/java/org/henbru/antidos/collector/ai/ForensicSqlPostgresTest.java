@@ -248,7 +248,7 @@ class ForensicSqlPostgresTest {
 					exec,
 					jdbcTemplate,
 					null, null, null, null,
-					new com.fasterxml.jackson.databind.ObjectMapper().findAndRegisterModules());
+					tools.jackson.databind.json.JsonMapper.builder().build());
 
 			var tableInfo = provider.describeSingleTable("client_events");
 			assertEquals("TIMESTAMPTZ", tableInfo.get("timestampStorage"));

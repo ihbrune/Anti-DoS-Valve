@@ -20,7 +20,7 @@ import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -34,7 +34,7 @@ public class SubnetProfileRepository {
 	private final CollectorProperties properties;
 
 	@org.springframework.beans.factory.annotation.Autowired
-	public SubnetProfileRepository(JdbcTemplate jdbcTemplate, @org.springframework.lang.Nullable CollectorProperties properties) {
+	public SubnetProfileRepository(JdbcTemplate jdbcTemplate, @org.jspecify.annotations.Nullable CollectorProperties properties) {
 		this.jdbcTemplate = jdbcTemplate;
 		this.properties = properties != null ? properties : new CollectorProperties();
 	}

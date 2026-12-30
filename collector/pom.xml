@@ -17,8 +17,7 @@
 
 	<properties>
 		<maven.compiler.release>25</maven.compiler.release>
-		<spring.boot.version>3.5.16</spring.boot.version>
-		<tomcat.version>10.1.63</tomcat.version>
+		<spring.boot.version>4.2.1</spring.boot.version>
 		<jackson-bom.version>2.23.1</jackson-bom.version>
 		<log4j2.version>2.26.1</log4j2.version>
 		<sqlite-jdbc.version>3.55.0.0</sqlite-jdbc.version>
@@ -29,21 +28,6 @@
 
 	<dependencyManagement>
 		<dependencies>
-			<dependency>
-				<groupId>org.apache.tomcat.embed</groupId>
-				<artifactId>tomcat-embed-core</artifactId>
-				<version>${tomcat.version}</version>
-			</dependency>
-			<dependency>
-				<groupId>org.apache.tomcat.embed</groupId>
-				<artifactId>tomcat-embed-el</artifactId>
-				<version>${tomcat.version}</version>
-			</dependency>
-			<dependency>
-				<groupId>org.apache.tomcat.embed</groupId>
-				<artifactId>tomcat-embed-websocket</artifactId>
-				<version>${tomcat.version}</version>
-			</dependency>
 			<dependency>
 				<groupId>com.fasterxml.jackson</groupId>
 				<artifactId>jackson-bom</artifactId>
@@ -89,7 +73,7 @@
 		<!-- Spring Boot Starters -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
-			<artifactId>spring-boot-starter-web</artifactId>
+			<artifactId>spring-boot-starter-webmvc</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -115,10 +99,10 @@
 			<scope>runtime</scope>
 		</dependency>
 
-		<!-- Flyway Migrations (SQLite is built-in; PostgreSQL modularized) -->
+		<!-- Flyway Migrations (Starter required in Spring Boot 4 for auto-configuration) -->
 		<dependency>
-			<groupId>org.flywaydb</groupId>
-			<artifactId>flyway-core</artifactId>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-flyway</artifactId>
 		</dependency>
 		<dependency>
 			<groupId>org.flywaydb</groupId>
@@ -163,6 +147,11 @@
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-test</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-webmvc-test</artifactId>
 			<scope>test</scope>
 		</dependency>
 		<dependency>
@@ -213,6 +202,7 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-jar-plugin</artifactId>
+				<version>3.5.1</version>
 				<configuration>
 					<archive>
 						<manifestEntries>

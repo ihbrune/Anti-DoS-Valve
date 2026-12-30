@@ -10,7 +10,7 @@ import org.henbru.antidos.collector.model.IpNetworkInfo;
 import org.henbru.antidos.collector.util.IpNetworkUtil;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.lang.NonNull;
+import org.jspecify.annotations.NonNull;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 
