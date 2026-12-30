@@ -307,8 +307,10 @@ collector:
   # Used in /analytics?tab=useragents to detect frozen scraper stacks, obsolete tools,
   # and synthetic future versions while recognizing legitimate preview/canary builds.
   # Chrome, Edge, and Firefox versions are automatically synced online via vendor APIs.
-  # Safari releases are tied to macOS/iOS generations; you can configure the latest
-  # supported Safari versions below without modifying Java code or rebuilding:
+  # Safari releases are tied to macOS/iOS generations and default to the bundled
+  # browser-versions-baseline.json (updated with each Collector release).
+  # Leave safari-versions omitted to receive baseline updates automatically on upgrade,
+  # or uncomment it only when you want to override Safari versions ahead of a Collector release:
   browser-reference:
     enabled: true
     # Automated background sync frequency in hours (default: 24)
@@ -316,13 +318,13 @@ collector:
     # Vendor feed API endpoints:
     # chrome-api-url: "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions"
     # firefox-api-url: "https://product-details.mozilla.org/1.0/firefox_versions.json"
-    # Configurable Safari version matrix (top 5 most recent versions):
-    safari-versions:
-      - "27.3.1"
-      - "27.2"
-      - "26.6.1"
-      - "18.6"
-      - "17.6"
+    # Optional Safari version matrix override (top 5 most recent versions; omit to use bundled baseline):
+    # safari-versions:
+    #   - "27.3.1"
+    #   - "27.2"
+    #   - "26.6.1"
+    #   - "18.6"
+    #   - "17.6"
 
   # ---------------------------------------------------------------------------
   # User-Agent 3-Pillar Heuristic & Immunity Thresholds

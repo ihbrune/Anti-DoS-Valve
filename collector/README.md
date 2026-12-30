@@ -418,15 +418,17 @@ collector:
       valves:
         - "Production-Web-Valve"
 
-  # 5. Authoritative Browser Release Intelligence (Safari Matrix Override)
+  # 5. Authoritative Browser Release Intelligence
+  # Chrome, Edge, and Firefox sync live via vendor APIs; Safari uses the bundled baseline automatically.
   browser-reference:
     enabled: true
-    safari-versions:
-      - "27.3.1"
-      - "27.2"
-      - "26.6.1"
-      - "18.6"
-      - "17.6"
+    # Optional override only when needed between Collector releases (omit to use bundled baseline):
+    # safari-versions:
+    #   - "27.3.1"
+    #   - "27.2"
+    #   - "26.6.1"
+    #   - "18.6"
+    #   - "17.6"
 ```
 
 ---

@@ -339,7 +339,7 @@ The **User-Agents** focus tab cross-correlates request header samples captured b
      * **Google Chrome & Chromium Core:** Live automated sync via Google Version History API (Canary, Beta, Stable, Extended, Previous).
      * **Microsoft Edge:** Synchronized with Chromium release channels.
      * **Mozilla Firefox:** Live automated sync via Mozilla Product Details API (Nightly, Beta, Stable, Previous, ESR).
-     * **Apple Safari (Configurable OS Matrix):** Static OS-bound matrix reflecting macOS/iOS generations, configurable via `collector.browser-reference.safari-versions` without rebuilding Java code.
+     * **Apple Safari (Bundled OS Matrix + Optional Override):** Uses the bundled OS-bound matrix in `browser-versions-baseline.json` by default (updated with each Collector release) and can optionally be overridden via `collector.browser-reference.safari-versions` without rebuilding Java code.
 
    * **Heuristic Risk Indicators & Signal Distribution Mini-Display:**
      Directly above the User-Agent forensics table, summary pills display live tallies for **Suspicious (3-Pillar / Auto)**, **Immune (Internal / Crawler / Auth)**, **Manual Overrides**, **Protected Legacy / Internal**, **Pillar 1 (Ultra-Spread)**, **Pillar 2 (Mitigation Correlated)**, **Pillar 3 (Datacenter)**, **Tool Signatures**, and **Verified Auth**.
@@ -847,10 +847,11 @@ The browser intelligence section surfaces live release versions directly from of
 * **Google Chrome & Chromium:** Automatically pulled from Google Version History API (`https://versionhistory.googleapis.com`), tracking Stable, Beta, Dev, and Canary channels.
 * **Microsoft Edge:** Synchronized with Chromium release channels.
 * **Mozilla Firefox:** Automatically pulled from Mozilla Product Details API (`https://product-details.mozilla.org`), tracking Stable, Beta, Nightly, and ESR.
-* **Apple Safari (Configurable OS-Bound Matrix):** Because Safari releases are tied to Apple macOS/iOS generation upgrades, Safari versions are maintained via an administrative matrix. A prominent badge (*"Configurable Matrix"*) clearly indicates this. Operators can add or update Safari versions without rebuilding Java code by setting the following in `collector-config.yaml` or `application.properties`:
+* **Apple Safari (Bundled OS-Bound Matrix + Optional Override):** Because Safari releases are tied to Apple macOS/iOS generation upgrades, Safari uses the bundled baseline matrix (`browser-versions-baseline.json`) automatically out of the box—so keeping `safari-versions` unset ensures you receive updated Safari baselines with every Collector upgrade. A prominent badge (*"Configurable Matrix"*) indicates this non-API source. Only when you need to add a newly released Safari version ahead of a Collector release should you override it in `collector-config.yaml` (or via `COLLECTOR_BROWSER_SAFARI_VERSIONS`):
   ```yaml
   collector:
     browser-reference:
+      # Optional override — omit this block to automatically use the bundled Collector baseline:
       safari-versions:
         - "27.3.1"
         - "27.2"

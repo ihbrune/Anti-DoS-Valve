@@ -523,7 +523,11 @@ public class CollectorProperties {
 		private boolean enabled = true;
 		private String chromeApiUrl = "https://versionhistory.googleapis.com/v1/chrome/platforms/all/channels/all/versions";
 		private String firefoxApiUrl = "https://product-details.mozilla.org/1.0/firefox_versions.json";
-		private List<String> safariVersions = new ArrayList<>(List.of("27.3.1", "27.2", "26.6.1", "18.6", "17.6"));
+		/**
+		 * Optional override list for OS-bound Apple Safari versions.
+		 * When empty (default), the bundled {@code browser-versions-baseline.json} matrix is used automatically.
+		 */
+		private List<String> safariVersions = new ArrayList<>();
 		private int syncIntervalHours = 24;
 
 		public boolean isEnabled() { return enabled; }
@@ -534,9 +538,7 @@ public class CollectorProperties {
 		public void setFirefoxApiUrl(String firefoxApiUrl) { this.firefoxApiUrl = firefoxApiUrl; }
 		public List<String> getSafariVersions() { return safariVersions; }
 		public void setSafariVersions(List<String> safariVersions) {
-			if (safariVersions != null && !safariVersions.isEmpty()) {
-				this.safariVersions = new ArrayList<>(safariVersions);
-			}
+			this.safariVersions = safariVersions != null ? new ArrayList<>(safariVersions) : new ArrayList<>();
 		}
 		public int getSyncIntervalHours() { return syncIntervalHours; }
 		public void setSyncIntervalHours(int syncIntervalHours) { this.syncIntervalHours = Math.max(1, syncIntervalHours); }

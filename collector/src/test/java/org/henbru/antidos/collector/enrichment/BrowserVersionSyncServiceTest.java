@@ -42,15 +42,20 @@ class BrowserVersionSyncServiceTest {
 
 		BrowserFamilyReference safari = service.getFamilyReference("Safari");
 		assertNotNull(safari);
-		assertFalse(safari.automatedSync(), "Safari must use configurable matrix, not automated sync");
+		assertTrue(properties.getBrowserReference().getSafariVersions().isEmpty(),
+				"Default safariVersions property should be empty so browser-versions-baseline.json is authoritative");
+		assertFalse(safari.automatedSync(), "Safari must use bundled/configurable matrix, not automated sync");
 		assertTrue(safari.sourceNotice().contains("collector.browser-reference.safari-versions"));
+		assertEquals("Bundled OS Matrix", safari.sourceName());
 		assertEquals(27, safari.latestStableMajor());
 		assertEquals(17, safari.minSupportedMajor());
 		assertEquals("27.3.1", safari.topVersions().get(0).displayVersion());
 		assertEquals("STABLE", safari.topVersions().get(0).channel());
+		assertEquals("BASELINE", safari.topVersions().get(0).source());
 		assertEquals("27.2", safari.topVersions().get(1).displayVersion());
 		assertEquals("PREVIOUS", safari.topVersions().get(1).channel());
 		assertEquals("26.6.1", safari.topVersions().get(2).displayVersion());
+		assertEquals("26.6.1 Tahoe", safari.topVersions().get(2).fullVersion());
 		assertEquals("SUPPORTED_LEGACY", safari.topVersions().get(2).channel());
 	}
 
@@ -62,13 +67,16 @@ class BrowserVersionSyncServiceTest {
 
 		BrowserFamilyReference safari = customService.getFamilyReference("Safari");
 		assertNotNull(safari);
+		assertEquals("Configurable OS Matrix", safari.sourceName());
 		assertEquals(5, safari.topVersions().size());
 		assertEquals(26, safari.latestStableMajor());
 		assertEquals(27, safari.maxPreviewMajor());
+		assertEquals(17, safari.minSupportedMajor());
 		assertEquals("27.0 STP", safari.topVersions().get(0).fullVersion());
 		assertEquals("27.0 STP", safari.topVersions().get(0).displayVersion());
 		assertTrue(safari.topVersions().get(0).isPreview());
 		assertEquals("PREVIEW", safari.topVersions().get(0).channel());
+		assertEquals("CONFIGURED_MATRIX", safari.topVersions().get(0).source());
 
 		assertEquals("26.1", safari.topVersions().get(1).displayVersion());
 		assertEquals("STABLE", safari.topVersions().get(1).channel());
@@ -78,6 +86,30 @@ class BrowserVersionSyncServiceTest {
 
 		assertEquals("18.2", safari.topVersions().get(3).displayVersion());
 		assertEquals("SUPPORTED_LEGACY", safari.topVersions().get(3).channel());
+	}
+
+	@Test
+	void testSafariOverrideComputesMinSupportedDynamicallyAndIgnoresInvalidEntries() {
+		// Override without Safari 17 raises minSupportedMajor dynamically to 18
+		properties.getBrowserReference().setSafariVersions(List.of("28.0", "27.3.1", "26.6.1", "18.6"));
+		BrowserVersionSyncService customService = new BrowserVersionSyncService(properties, new ObjectMapper());
+		customService.init();
+
+		BrowserFamilyReference customSafari = customService.getFamilyReference("Safari");
+		assertNotNull(customSafari);
+		assertEquals(28, customSafari.latestStableMajor());
+		assertEquals(18, customSafari.minSupportedMajor());
+
+		// Completely unparseable override keeps the bundled baseline intact
+		properties.getBrowserReference().setSafariVersions(List.of("invalid-version", "   "));
+		BrowserVersionSyncService fallbackService = new BrowserVersionSyncService(properties, new ObjectMapper());
+		fallbackService.init();
+
+		BrowserFamilyReference baselineSafari = fallbackService.getFamilyReference("Safari");
+		assertNotNull(baselineSafari);
+		assertEquals("Bundled OS Matrix", baselineSafari.sourceName());
+		assertEquals(27, baselineSafari.latestStableMajor());
+		assertEquals("27.3.1", baselineSafari.topVersions().get(0).displayVersion());
 	}
 
 	@Test

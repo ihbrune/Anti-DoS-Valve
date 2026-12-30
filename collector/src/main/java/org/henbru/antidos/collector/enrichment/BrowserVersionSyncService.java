@@ -296,20 +296,30 @@ public class BrowserVersionSyncService {
 		return false;
 	}
 
+	/**
+	 * Applies an explicit operator-configured Safari version matrix override from
+	 * {@code collector.browser-reference.safari-versions}. When no override is configured,
+	 * the Safari entry loaded from {@code browser-versions-baseline.json} remains authoritative.
+	 */
 	private void applyConfiguredSafariMatrix() {
 		List<String> configured = properties != null ? properties.getBrowserReference().getSafariVersions() : null;
 		if (configured == null || configured.isEmpty()) {
-			configured = List.of("27.3.1", "27.2", "26.6.1", "18.6", "17.6");
+			if (!familyReferences.containsKey("Safari")) {
+				log.warn("No Safari reference loaded from browser-versions-baseline.json and no safari-versions override configured");
+			}
+			return;
 		}
 
 		List<BrowserVersionEntry> versions = new ArrayList<>();
-		int latestStable = 27;
-		int maxPreview = 27;
-		int minSupported = 17;
+		int latestStable = 0;
+		int maxPreview = 0;
+		int minSupported = Integer.MAX_VALUE;
 
 		boolean foundStable = false;
-		for (int i = 0; i < configured.size() && i < 5; i++) {
-			String verStr = configured.get(i).trim();
+		for (String rawEntry : configured) {
+			if (versions.size() >= 5) break;
+			if (rawEntry == null || rawEntry.isBlank()) continue;
+			String verStr = rawEntry.trim();
 			int major = parseMajorFromVersionString(verStr);
 			if (major <= 0) continue;
 
@@ -349,13 +359,21 @@ public class BrowserVersionSyncService {
 		}
 
 		if (versions.isEmpty()) {
-			versions.add(new BrowserVersionEntry("Safari", 27, "27.3.1", "STABLE", null, "CONFIGURED_MATRIX", false, false));
+			log.warn("Ignoring collector.browser-reference.safari-versions override because no valid major versions could be parsed; keeping bundled baseline");
+			return;
+		}
+
+		if (latestStable == 0) {
+			latestStable = maxPreview;
+		}
+		if (maxPreview < latestStable) {
+			maxPreview = latestStable;
 		}
 
 		BrowserFamilyReference safariRef = new BrowserFamilyReference(
 				"Safari", "&#x1F9ED;", latestStable, maxPreview, minSupported,
 				"Configurable OS Matrix", false,
-				"Static OS-bound matrix. Configurable via collector.browser-reference.safari-versions without code changes.",
+				"Custom override active via collector.browser-reference.safari-versions (overrides bundled baseline).",
 				Instant.now(), versions
 		);
 		familyReferences.put("Safari", safariRef);
