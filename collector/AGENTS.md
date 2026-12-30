@@ -94,3 +94,15 @@ For in-depth analytical recipes, storage capacity guidelines, false-positive tro
    * `authenticated_requests > 0` with `blocked_requests > 0` indicates critical business impact on logged-in customers.
    * High unauthenticated traffic on auth endpoints indicates credential stuffing.
    * High `returning_requests` indicates legitimate human audience retention vs. throwaway rotating residential proxies.
+
+---
+
+## 5. Checklist for New or Changed Collector Configuration Parameters
+
+Whenever a Collector configuration property is added, renamed, removed, or has its default value changed (in `CollectorProperties`, `EndpointConfig`, `ValveRuleConfig`, `EnrichmentConfig`, `InternalNetworkConfig`, or `@Scheduled`/`@Value` bindings), keep all of the following in sync:
+1. **Java Configuration Class & Defaults:** Property field, getter/setter, validation/clamping, and default value in `collector/src/main/java/org/henbru/antidos/collector/config/`.
+2. **Application Defaults & Env Bindings:** Entry and `${COLLECTOR_...:default}` binding in [application.yaml](src/main/resources/application.yaml) (when overridable via environment variables or scheduled cron).
+3. **Example Configuration:** Documented example entry with accurate default value and English comment in [collector-config.example.yaml](src/main/resources/collector-config.example.yaml).
+4. **Setup Guide Reference:** Corresponding row in the `Configuration Reference` tables of [SETUP_GUIDE.md](SETUP_GUIDE.md) — including exact YAML key, environment variable name (if any), code-accurate default value, and English description — plus any prose or YAML snippets in `SETUP_GUIDE.md` that reference the same default or property.
+5. **Collector Architecture Guide:** Verify and update example YAML blocks in [README.md](README.md) whenever endpoint, rule, or top-level configuration schemas change.
+6. **Unit Tests:** Cover binding, defaults, clamping, and fallback behavior in the relevant collector tests (`mvn test -pl collector`).

@@ -370,6 +370,9 @@ Add the Valve inside your Tomcat `<Host>` element. For optimal fleet telemetry, 
 />
 ```
 
+> [!TIP]
+> **Looking for a Multi-Valve Production Setup?** The snippet above illustrates a single-valve baseline. For larger production servers combining dynamic fleet mitigation, non-blocking `/24` & `/64` subnet telemetry, separate limits for anonymous vs. authenticated traffic, and a global last-resort surge cap, see the full 5-valve **[Production Reference: Multi-Valve Defense-in-Depth Pipeline](SETUP_GUIDE.md#d-production-reference-multi-valve-defense-in-depth-pipeline)** in the Setup Guide.
+
 ---
 
 ## 3.2 Recommended Collector Configuration (`collector-config.yaml`)
@@ -400,31 +403,29 @@ collector:
     active-limit: 1000          # Safety cap per slot to guard collector memory
 
   # 4. Fleet Endpoint Inventory
-  servers:
-    - id: "tomcat-prod-01"
-      name: "Tomcat Production 01"
-      base-url: "https://web1.internal.corp:8443"
+  endpoints:
+    - name: "Tomcat-Prod-01"
+      group: "public-web"
+      url: "https://web1.internal.example.com:8443/antidos-status"
+      token: "${VALVE_SECRET_TOKEN}"
       valves:
-        - name: "Production-Web-Valve"
-          status-path: "/antidos-status"
-          auth-token: "${VALVE_SECRET_TOKEN}"
+        - "Production-Web-Valve"
 
-    - id: "tomcat-prod-02"
-      name: "Tomcat Production 02"
-      base-url: "https://web2.internal.corp:8443"
+    - name: "Tomcat-Prod-02"
+      group: "public-web"
+      url: "https://web2.internal.example.com:8443/antidos-status"
+      token: "${VALVE_SECRET_TOKEN}"
       valves:
-        - name: "Production-Web-Valve"
-          status-path: "/antidos-status"
-          auth-token: "${VALVE_SECRET_TOKEN}"
+        - "Production-Web-Valve"
 
   # 5. Authoritative Browser Release Intelligence (Safari Matrix Override)
   browser-reference:
     enabled: true
     safari-versions:
-      - "26.2 STP"
+      - "27.2"
+      - "26.6"
       - "26.1"
-      - "26.0"
-      - "18.2"
+      - "18.6"
       - "17.6"
 ```
 

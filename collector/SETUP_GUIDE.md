@@ -474,27 +474,28 @@ To enable dynamic mitigation on a Tomcat Valve, configure `mitigationPassword` (
 
 ```xml
 <Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="STATUS-AND-MITIGATION"
        statusUri="/antidos-status"
-       statusSecretToken="statusSecretToken1"
+       statusPassword="statusSecretToken1"
        mitigationUri="/antidos-mitigate"
        mitigationPassword="strongMitigationSecretToken123"
        mitigationMinPrefixV4="16"
        mitigationMinPrefixV6="32"
        mitigationMaxTtlSeconds="86400"
-       mitigationMaxActiveBlocks="500"
-       alwaysAllowedIPs="127.0.0.1,10.0.0.0/8,192.168.1.0/24"
-       defaultPeriodSeconds="60"
-       defaultAllowedRequests="100" />
+       mitigationMaxActiveBlocks="5000"
+       alwaysAllowPrivateIPs="true"
+       slotLength="60"
+       allowedRequestsPerSlot="100" />
 ```
 
 | Parameter (`server.xml`) | Default | Description |
 |---|---|---|
-| `mitigationPassword` | *null* (disabled) | Shared write secret required to authenticate dynamic block push, extend, and revoke commands via `POST /antidos-mitigate`. Must be at least 10 characters. |
-| `mitigationUri` | `/antidos-mitigate` | URL path exposing the dynamic mitigation control endpoint. |
+| `mitigationPassword` | *null* (disabled) | Shared write secret required to authenticate dynamic block push, extend, and revoke commands via `POST` to `mitigationUri` (or `statusUri`). Must be at least 10 characters. |
+| `mitigationUri` | *falls back to `statusUri`* | Optional dedicated URL path exposing the dynamic mitigation control endpoint (e.g. `/antidos-mitigate`). |
 | `mitigationMinPrefixV4` | `16` | Minimum CIDR prefix length allowed for IPv4 dynamic blocks. Rejects overly broad blocks (e.g. `/8` or `/0`) with `HTTP 400 Bad Request`. |
 | `mitigationMinPrefixV6` | `32` | Minimum CIDR prefix length allowed for IPv6 dynamic blocks. |
 | `mitigationMaxTtlSeconds` | `86400` (24h) | Hard upper ceiling for block durations. Any requested TTL exceeding this value is clamped to prevent permanent lockouts. |
-| `mitigationMaxActiveBlocks` | `500` | Maximum number of concurrent dynamic CIDR blocks stored in RAM, protecting Tomcat against memory exhaustion. |
+| `mitigationMaxActiveBlocks` | `5000` | Maximum number of concurrent dynamic blocks stored in RAM, protecting Tomcat against memory exhaustion. |
 
 ---
 
@@ -514,12 +515,12 @@ collector:
   auto-mitigation:
     enabled: false                # Master switch (default: false for safe initial deployment)
     dry-run: true                 # Simulation mode (audits decisions without altering Valve rules)
-    carpet-min-subnets: 3         # Minimum active subnets per ASN to detect carpet attacks
+    carpet-min-subnets: 8         # Minimum active subnets per ASN to detect carpet attacks
     carpet-min-requests: 5000     # Minimum aggregate requests across the ASN in the lookback window
     carpet-window-hours: 1        # Lookback evaluation window in hours (default: 1 hour)
     protected-asns: "8075,16509,14618,15169,13335" # Protected ASNs exempt from auto-mitigation (Microsoft, AWS, Google, Cloudflare)
     max-returning-ratio-pct: 5.0  # Max returning visitor ratio allowed for auto-blocking (collateral protection)
-    max-active-rules: 50          # Circuit breaker cap across the fleet
+    max-active-rules: 100         # Circuit breaker cap across the fleet
     default-ttl-minutes: 60       # Default TTL for autonomous blocks
     auto-extend-persistent: true  # Automatically extend persistent attackers near expiration
     max-extension-hours: 12       # Maximum cumulative lifetime cap
@@ -560,9 +561,178 @@ To allow operations teams to respond quickly to live attacks without modifying Y
 
 ---
 
+#### D. Production Reference: Multi-Valve Defense-in-Depth Pipeline
+
+In production environments paired with the Anti-DoS Collector, a single valve is rarely sufficient to balance fleet-wide dynamic defense, clean baseline telemetry, differentiated limits for anonymous vs. authenticated users, and last-resort DDoS shedding.
+
+The reference pipeline below combines **five specialized `AntiDoSValve` instances** inside Tomcat's `<Host>` element. The Collector automatically classifies this cascade into `PRE_BLOCK` (Layer 1), `NET_ENTRY` (Layer 2), and `DOWNSTREAM` (Layers 3–5) for accurate, deduplicated traffic accounting:
+
+| Order | Valve (`monitorName`) | Collector Pipeline Role | Mode & Scope | Primary Purpose |
+| :--- | :--- | :--- | :--- | :--- |
+| **1** | `STATUS-AND-MITIGATION` | `PRE_BLOCK` | `BLOCKING` (Control Plane & Dynamic Blocks) | Serves `/antidos-status`, enforces Collector-pushed dynamic CIDR & User-Agent blocks, and validates returning-visitor cookies / authenticated sessions once at pipeline entry. |
+| **2** | `SUBNET-MONITORING` | `NET_ENTRY` | `MARKING` (`simulationMode="true"`, `/24` & `/64`) | Observes 100% of post-mitigation traffic aggregated by subnet to feed the Collector with clean baselines, returning-visitor ratios, and residential-proxy cardinality. Never blocks. |
+| **3** | `EXTERNAL-UNAUTH-LIMITER` | `DOWNSTREAM` | `BLOCKING` (`UNAUTHENTICATED_ONLY`, per IP) | Strict rate limit for external, anonymous traffic on dynamic routes (excludes static assets, private IPs, and trusted internal egress ranges). Higher retention factor penalizes persistent scrapers. |
+| **4** | `PER-IP-SAFETY-LIMITER` | `DOWNSTREAM` | `BLOCKING` (`ALL`, per IP) | Generous universal per-IP ceiling across **all** traffic (including authenticated users and internal networks) to stop runaway scripts, misbehaving integrations, or compromised accounts. |
+| **5** | `GLOBAL-SURGE-CAP` | `DOWNSTREAM` | `BLOCKING` (`GLOBAL`, `UNAUTHENTICATED_ONLY`) | Last-resort server-wide cap shedding excess anonymous traffic during massive distributed botnet waves while keeping Tomcat responsive for authenticated and internal users. |
+
+> [!TIP]
+> **Why Visitor Cookie & Auth Tracking Belong on Layer 1:**
+> Tomcat processes valves strictly from top to bottom. While authentication session tracking (`authTrackingMode="COOKIE"`) uses a JVM-wide shared cache, returning-visitor cookie validation (`visitorCookieEnabled="true"`) propagates strictly **downstream** via request attributes. Placing both on Layer 1 ensures that verified returning visitors and authenticated users correctly bypass dynamic **User-Agent** blocks enforced at Layer 1, while Layers 2–5 automatically inherit both contexts with zero redundant cookie parsing or hashing.
+
+##### Reference `conf/server.xml` Pipeline (inside `<Host>`)
+
+```xml
+<!-- =========================================================================
+     Production Multi-Valve Reference Pipeline (Tomcat + Anti-DoS Collector)
+     =========================================================================
+     NOTE: All thresholds, slot timings, cache sizes, IP ranges, cookie names,
+     and paths below are illustrative reference values. Always tune them to
+     your application's actual traffic baseline and server capacity.
+     ========================================================================= -->
+
+<!-- LAYER 1: Control Plane, Dynamic Fleet Mitigation & Context Entry
+     - Placed FIRST so Collector polls (/antidos-status) and mitigation syncs
+       are intercepted immediately and never counted by downstream valves.
+     - Enforces dynamic CIDR & User-Agent rules pushed by the Collector.
+     - Validates returning-visitor cookies and tracks authenticated login
+       sessions once at the entry point; downstream valves (Layers 2-5)
+       automatically inherit both contexts with zero redundant overhead.
+     - Own sliding-window rate limiter protects against brute-force attempts
+       on failed status endpoint logins (no relevantPaths configured). -->
+<Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="STATUS-AND-MITIGATION"
+       description="Status API, dynamic fleet mitigation, and shared visitor/auth context"
+       maxIPCacheSize="2000"
+       slotLength="60"
+       allowedRequestsPerSlot="20"
+       numberOfSlots="6"
+       shareOfRetainedFormerRequests="0"
+       statusUri="/antidos-status"
+       statusAllowedIPs="127\.0\.0\.1|::1|10\.20\.30\.\d+"
+       statusPassword="changeMe-StatusReadToken-Min10Chars"
+       mitigationAllowedIPs="127\.0\.0\.1|::1|10\.20\.30\.10"
+       mitigationPassword="changeMe-MitigationWriteToken-Min10Chars"
+       mitigationBypassPrivateIPs="true"
+       mitigationBypassIPs="198\.51\.100\.\d+|203\.0\.113\.\d+"
+       visitorCookieEnabled="true"
+       visitorCookieName="_adv"
+       visitorCookieSecret="changeMe-SharedFleetCookieSecret-Min16Chars"
+       visitorCookieDomain="example.com"
+       visitorCookieEnforceUserAgent="true"
+       authTrackingMode="COOKIE"
+       authCookieName="APP_SESSION_AUTH"
+       authLoginPaths=".*/auth/callback$"
+       maxAuthCacheSize="25000"
+/>
+
+<!-- LAYER 2: Non-Blocking Subnet Telemetry & Fleet Baseline
+     - Observes all post-mitigation requests aggregated by /24 (IPv4) and /64 (IPv6).
+     - Runs in non-blocking simulation/marking mode so it never impacts users.
+     - Feeds the Collector with 5-minute subnet rollups, distinct-IP bitmasks
+       (residential proxy detection), and returning/authenticated ratios
+       inherited from Layer 1. -->
+<Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="SUBNET-MONITORING"
+       description="Non-blocking subnet telemetry and baseline aggregation for the Collector"
+       relevantPaths=".*"
+       maxIPCacheSize="20000"
+       ipv4SubnetMask="/24"
+       ipv6SubnetMask="/64"
+       collectorIntegration="auto"
+       activeSampleThreshold="5"
+       slotLength="300"
+       allowedRequestsPerSlot="10000"
+       numberOfSlots="12"
+       shareOfRetainedFormerRequests="0"
+       monitorMode="MARKING"
+       simulationMode="true"
+/>
+
+<!-- LAYER 3: Strict Per-IP Limiter for External Unauthenticated Traffic
+     - Targets dynamic application endpoints (static assets excluded).
+     - Skips authenticated sessions, private RFC 1918 networks, and trusted
+       corporate/campus egress ranges.
+     - Burst: 80 req / 20s (4.0 req/s). With retention factor 3 over 15 slots
+       (5-minute memory), sustained scraping is throttled down to ~1.0 req/s. -->
+<Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="EXTERNAL-UNAUTH-LIMITER"
+       description="Stricter dynamic-route rate limit for external unauthenticated clients"
+       alwaysAllowPrivateIPs="true"
+       alwaysAllowedIPs="198\.51\.100\.\d+|203\.0\.113\.\d+"
+       relevantPaths=".*"
+       nonRelevantPaths=".*\.(css|js|png|jpe?g|gif|webp|svg|ico|woff2?)$"
+       maxIPCacheSize="12000"
+       numberOfSlots="15"
+       slotLength="20"
+       allowedRequestsPerSlot="80"
+       shareOfRetainedFormerRequests="3"
+       relevantAuthScope="UNAUTHENTICATED_ONLY"
+/>
+
+<!-- LAYER 4: Universal Per-IP Safety Ceiling (All Clients)
+     - Applies to every IP address (including authenticated users and internal
+       NAT gateways) on dynamic endpoints.
+     - Burst: 180 req / 15s (12.0 req/s). With retention factor 1.5 over 16 slots
+       (4-minute memory), allows ~4.8 req/s sustained per IP before blocking. -->
+<Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="PER-IP-SAFETY-LIMITER"
+       description="Universal per-IP upper ceiling protecting against runaway clients"
+       relevantPaths=".*"
+       nonRelevantPaths=".*\.(css|js|png|jpe?g|gif|webp|svg|ico|woff2?)$"
+       maxIPCacheSize="12000"
+       numberOfSlots="16"
+       slotLength="15"
+       allowedRequestsPerSlot="180"
+       shareOfRetainedFormerRequests="1.5"
+       simulationMode="false"
+/>
+
+<!-- LAYER 5: Global Last-Resort Surge Cap (Distributed DDoS Protection)
+     - Aggregates all remaining external unauthenticated dynamic requests into
+       a single server-wide counter (GLOBAL:ALL).
+     - Caps anonymous server-wide surge load at 800 req / 10s (80 req/s) with
+       zero retention so recovery is immediate once the wave subsides.
+     - Authenticated users and internal networks remain unaffected. -->
+<Valve className="org.henbru.antidos.AntiDoSValve"
+       monitorName="GLOBAL-SURGE-CAP"
+       description="Server-wide last-resort cap shedding distributed unauthenticated surges"
+       alwaysAllowPrivateIPs="true"
+       alwaysAllowedIPs="198\.51\.100\.\d+|203\.0\.113\.\d+"
+       relevantPaths=".*"
+       nonRelevantPaths=".*\.(css|js|png|jpe?g|gif|webp|svg|ico|woff2?)$"
+       maxIPCacheSize="10"
+       counterScope="GLOBAL"
+       slotLength="10"
+       allowedRequestsPerSlot="800"
+       numberOfSlots="6"
+       shareOfRetainedFormerRequests="0"
+       relevantAuthScope="UNAUTHENTICATED_ONLY"
+/>
+```
+
+##### Matching Collector Telemetry Rules (`collector-config.yaml`)
+
+To avoid ingesting redundant active-client counters across all five layers, disable active collection globally and enable it **exclusively** on `SUBNET-MONITORING`. Security incidents (`BLOCKED` and `MARKED` events) are still collected from every valve in the pipeline:
+
+```yaml
+collector:
+  default-valve-rules:
+    collect-active: false      # Collect only BLOCKED/MARKED events from limiter & mitigation valves
+    active-min-count: 10
+    active-limit: 1000
+
+  valve-rules:
+    "SUBNET-MONITORING":
+      collect-active: true     # Single clean source of subnet-level active telemetry
+      active-min-count: 5      # Align with activeSampleThreshold="5"
+      active-limit: 2000
+```
+
+---
+
 ### 3. Deterministic Safety Architecture
 
-Automated blocking systems carry the risk of collateral damage if misconfigured. The Anti-DoS Autonomous Defense Engine is built around **7 deterministic safety guardrails** to ensure legitimate traffic is never disrupted:
+Automated blocking systems carry the risk of collateral damage if misconfigured. The Anti-DoS Autonomous Defense Engine is built around **8 deterministic safety guardrails** to ensure legitimate traffic is never disrupted:
 
 ```
 +-----------------------------------------------------------------------------------+
@@ -576,7 +746,7 @@ Automated blocking systems carry the risk of collateral damage if misconfigured.
 | 4. Crawler & RFC1918 Bypas | Verified bots (Google, Bing) and private nets spared.|
 | 5. Prefix Width Limits     | Hard limits (/16-/32 IPv4, /32-/128 IPv6).           |
 | 6. Self-Expiring TTL       | In-memory leases with automatic eviction. No residue.|
-| 7. Fleet Circuit Breaker   | Hard limit on active auto-rules (default: 50).        |
+| 7. Fleet Circuit Breaker   | Hard limit on active auto-rules (default: 100).      |
 | 8. Fleet Emergency Flush   | One-click panic button immediately wipes all blocks. |
 +-----------------------------------------------------------------------------------+
 ```
@@ -586,7 +756,7 @@ Automated blocking systems carry the risk of collateral damage if misconfigured.
    - Internal load balancers, health checks, VPN exit nodes, payment provider callbacks, and corporate office ranges can **never** be locked out by dynamic rules.
 
 2. **Zero Authenticated Sessions Safeguard:**
-   - The Valve tracks user sessions via `authTrackingEnabled="true"` and login paths (`authLoginPaths`).
+   - The Valve tracks user sessions via `authTrackingMode="COOKIE"` and login paths (`authLoginPaths`).
    - If even **a single authenticated request** (`authenticated_requests > 0`) is observed from a subnet in the telemetry window, that subnet is strictly disqualified from autonomous mitigation and flagged for operator review.
 
 3. **Returning Visitor Ratio Firewall (`max_returning_ratio_pct`):**
@@ -608,7 +778,7 @@ Automated blocking systems carry the risk of collateral damage if misconfigured.
    - If the Collector crashes, loses network connectivity, or is decommissioned, all dynamic blocks automatically expire and vanish from the Valve's RAM. No permanent or stale firewall rules are left behind.
 
 7. **Fleet-Wide Circuit Breaker Cap (`maxActiveRules`):**
-   - Restricts the total number of simultaneous autonomous blocks across the fleet (default: 50).
+   - Restricts the total number of simultaneous autonomous blocks across the fleet (default: 100).
    - Prevents cascading runaway blocking during massive, multi-vector DDoS events and alerts administrators to intervene manually.
 
 8. **Fleet Emergency Flush (Instant Reversion Panic Button):**
@@ -658,11 +828,15 @@ The Collector includes a built-in asynchronous multi-target notification dispatc
 
 All parameters can be configured via `collector-config.yaml` or overridden via environment variables:
 
-### Core Polling & Retention Settings
+### Core Polling, Mode & Retention Settings
 
 | YAML Property (`collector.*`) | Environment Variable | Default | Description |
 |---|---|---|---|
 | `config-file` | `COLLECTOR_CONFIG_FILE` | `collector-config.yaml` | Name or path of the endpoint configuration file. |
+| `mode` | `COLLECTOR_MODE` | `FULL` | Operational mode: `FULL` (UI + background workers), `HEADLESS` (background workers only, no HTTP server), `OPERATOR` (UI + scoped operational writes, no background workers), or `VIEWER` (strict read-only UI/API). |
+| `viewer-migrate-on-startup` | `COLLECTOR_VIEWER_MIGRATE_ON_STARTUP` | `false` | Allows Flyway startup migrations when booting in `VIEWER` or `OPERATOR` mode (disabled by default to keep snapshots untouched). |
+| `demo-mode` | `COLLECTOR_DEMO_MODE` | `false` | Boots the built-in simulated multi-node fleet against an isolated `antidos-collector-demo.db` database (mutually exclusive with `HEADLESS`, `OPERATOR`, and `VIEWER`). |
+| `demo-instance-count` | `COLLECTOR_DEMO_INSTANCE_COUNT` | `1` | Number of simulated Tomcat instances spawned per server tier when `demo-mode: true`. |
 | `poll-interval-seconds` | `COLLECTOR_POLL_INTERVAL_SECONDS` | `15` | Default polling interval in seconds across all monitored endpoints. |
 | `parallel-fleet-polling` | `COLLECTOR_PARALLEL_FLEET_POLLING` | `true` | Concurrently poll fleet endpoints in parallel using Java 21 Virtual Threads. |
 | `slow-poll-threshold-ms` | `COLLECTOR_SLOW_POLL_THRESHOLD_MS` | `1000` | Endpoint response time threshold in ms before triggering a `WARNING` poll log entry. |
@@ -677,13 +851,58 @@ All parameters can be configured via `collector-config.yaml` or overridden via e
 | `entity-retention-days` | `COLLECTOR_ENTITY_RETENTION_DAYS` | `60` | Retention period (in days) for unreferenced/orphan network entities. |
 | `user-agent-retention-days` | `COLLECTOR_USER_AGENT_RETENTION_DAYS` | `60` | Retention period (in days) for inactive `dim_user_agent` profiles without manual overrides, operator notes, or `mitigation_ua_rules` references. Low-volume profiles (`<= low-activity-rollup-max-requests`) are pruned earlier after `low-activity-rollup-retention-days`. |
 
-### Subnet Rollup & Tiered Compaction Settings
+### Fleet Endpoints (`collector.endpoints[]`)
+
+Each entry under `collector.endpoints` defines one monitored Tomcat node exposing an `AntiDoSValve` status endpoint:
+
+| YAML Property (`collector.endpoints[].*`) | Default | Description |
+|---|---|---|
+| `name` | *(required)* | Unique server identifier displayed across dashboards, reports, and APIs (e.g. `Edge-Node-01`). |
+| `group` | *(falls back to `name`)* | Optional logical HA / reporting group shared by redundant nodes (e.g. `public-web`). Used by Daily Reports and MCP `groups` filters for maintenance-safe outage detection and per-group block rates. |
+| `url` | *(required)* | Full HTTP(S) URL of the Valve's `statusUri` endpoint (e.g. `http://10.0.1.10:8080/antidos-status`). |
+| `token` | *(optional)* | Read token matching `statusPassword` on the Tomcat Valve (sent as `Authorization: Bearer <token>`). |
+| `mitigation-url` | *(falls back to `url`)* | Optional per-server override when the Valve exposes dynamic mitigation on a separate `mitigationUri` path (e.g. `/antidos-mitigate`). |
+| `mitigation-token` | *(falls back to `collector.mitigation-token`, then `token`)* | Optional per-server write token matching `mitigationPassword` on the target Valve. |
+| `poll-intermediate-slots` | `false` | When `true`, also polls the currently active, in-progress time slot in addition to completed slots (`slot=previous`) for near-real-time visibility at slightly higher polling cost. |
+| `enabled` | `true` | Enables or disables polling for this endpoint without removing it from `collector-config.yaml`. |
+| `valves` | *(all valves)* | Optional allowlist of Valve names to poll on this node. Accepts plain strings (e.g. `"SUBNET-MONITORING"`) or objects with per-endpoint telemetry overrides (`name`, `collect-active`, `active-min-count`, `active-limit`). Omit or leave empty to poll every discovered Valve. |
+
+### Telemetry & Active Tracking Rules (3-Tier Valve Rule Cascade)
+
+Security incidents (`BLOCKED` and `MARKED` events) are **always** ingested from every polled Valve. Collection of benign `ACTIVE` client counters (used for baseline analytics, subnet rollups, and residential-proxy detection) is controlled through a **3-tier precedence cascade**:
+
+1. **Endpoint-level override:** `collector.endpoints[].valves[]` (object entry with `name` + rule fields)
+2. **Fleet-wide valve-name rule:** `collector.valve-rules.<valveName>` (applies across all servers to matching Valve names)
+3. **Global fallback:** `collector.default-valve-rules` (fleet-wide default)
+
+> [!NOTE]
+> **Valve Name Matching & Implicit Activation:** Lookup in `collector.valve-rules` and `endpoints[].valves` is case-insensitive and uses relaxed matching (ignoring spaces, hyphens, and underscores) so Spring Boot's YAML key normalization never breaks names with spaces; wrap keys in brackets (e.g. `"[SUBNET MONITORING]":`) to preserve exact spaces in `/system`. Setting `active-min-count > 0` without explicitly specifying `collect-active` implicitly enables `collect-active: true`; setting `active-min-count <= 0` always disables active collection.
+
+| YAML Property | Default | Description |
+|---|---|---|
+| `collect-active` | `false` | Enables ingestion of `ACTIVE` client/subnet counters for matching Valves. When `false`, the Collector sends `activeLimit=0` to minimize Valve CPU, payload size, and database growth while still fetching all `BLOCKED`/`MARKED` events. |
+| `active-min-count` | `10` | Minimum request count in a slot required for an active client or subnet to be returned by the Valve (`?activeMinCount=...`) and persisted by the Collector. Filters out single-request background noise. Values `<= 0` disable active collection. |
+| `active-limit` | `"1000"` | Maximum number of active client/subnet entries fetched per slot from the Valve (`?activeLimit=...`) when `collect-active: true`. Accepts a positive integer (e.g. `500`, `2000`) or `"all"` for uncapped retrieval. Acts as a safety cap protecting Valve response time, network transfer, and Collector memory during high-cardinality traffic spikes. Ignored (sent as `0`) when `collect-active: false`. |
+
+### Internal & Campus Networks (`collector.internal-networks[]`)
+
+Defines corporate, campus, VPN, or intranet IP ranges that should be classified as `INTERNAL_NETWORK` across all views, rollups, and heuristics—protecting them from autonomous mitigation, block recommendations, and User-Agent bot scoring:
+
+| YAML Property (`collector.internal-networks[].*`) | Default | Description |
+|---|---|---|
+| `cidr` | *(required)* | IPv4/IPv6 CIDR range or wildcard notation (e.g. `198.51.100.0/24` or `198.51.100.*`). |
+| `name` | *(optional)* | Human-readable label shown on network badges and reports (e.g. `Corporate Campus`). |
+| `description` | *(optional)* | Optional notes describing the network segment (e.g. `HQ Office, Campus WLAN & VPN`). |
+
+### Subnet & Resource Rollup Settings
 
 | YAML Property (`collector.*`) | Environment Variable | Default | Description |
 |---|---|---|---|
 | `rollup-enabled` | `COLLECTOR_ROLLUP_ENABLED` | `true` | Enables scheduled aggregation of client events into subnet time buckets. |
-| `rollup-window-minutes` | `COLLECTOR_ROLLUP_WINDOW_MINUTES` | `60` | Duration of each rollup bucket in minutes (typically 15 or 60). |
-| `rollup-cron` | `COLLECTOR_ROLLUP_CRON` | `0 */15 * * * *` | Cron schedule triggering the rollup aggregation catch-up job. |
+| `rollup-window-minutes` | `COLLECTOR_ROLLUP_WINDOW_MINUTES` | `60` | Duration of each subnet rollup bucket in minutes (typically 15 or 60). |
+| `resource-rollup-window-minutes` | `COLLECTOR_RESOURCE_ROLLUP_WINDOW_MINUTES` | `5` | Time-bucket resolution in minutes (`1..60`) for persistent server resource telemetry rollups (CPU, JVM Heap, Tomcat Threads, GC overhead). |
+| `rollup.cron` | `COLLECTOR_ROLLUP_CRON` | `0 */15 * * * *` | Cron schedule triggering the rollup aggregation catch-up job. |
+| `rollup.cleanup-cron` | `COLLECTOR_ROLLUP_CLEANUP_CRON` | `0 30 3 * * *` | Cron schedule triggering nightly retention cleanup and tiered rollup compaction. |
 | `rollup-retention-days` | `COLLECTOR_ROLLUP_RETENTION_DAYS` | `30` | Full retention horizon (in days) for security incident rollups and substantial traffic. |
 | `low-activity-rollup-retention-days` | `COLLECTOR_LOW_ACTIVITY_ROLLUP_RETENTION_DAYS` | `7` | Retention horizon (in days) for benign long-tail rollups with zero blocks and minimal requests. |
 | `low-activity-rollup-max-requests` | `COLLECTOR_LOW_ACTIVITY_ROLLUP_MAX_REQUESTS` | `5` | Request count threshold (inclusive) below which incident-free rollups qualify for Tier 1 7-day compaction. |
@@ -703,14 +922,15 @@ All parameters can be configured via `collector-config.yaml` or overridden via e
 | `default-mitigation-ttl-minutes` | `COLLECTOR_DEFAULT_MITIGATION_TTL_MINUTES` | `60` | Default TTL duration (in minutes) for newly created dynamic CIDR blocks before they automatically self-expire. |
 | `auto-mitigation.enabled` | `COLLECTOR_AUTO_MITIGATION_ENABLED` | `false` | Master switch for the Autonomous Defense Engine. |
 | `auto-mitigation.dry-run` | `COLLECTOR_AUTO_MITIGATION_DRY_RUN` | `true` | Simulation mode: audits decisions as `AUTO_WOULD_BLOCK` and `AUTO_WOULD_EXTEND` in the mitigation audit trail without altering live Valve rules. |
-| `auto-mitigation.carpet-min-subnets` | `COLLECTOR_AUTO_MITIGATION_CARPET_MIN_SUBNETS` | `3` | Minimum active `/24` or `/64` subnets belonging to a single ASN required to qualify as a horizontal carpet attack. |
+| `auto-mitigation.carpet-min-subnets` | `COLLECTOR_AUTO_MITIGATION_CARPET_MIN_SUBNETS` | `8` | Minimum active `/24` or `/64` subnets belonging to a single ASN required to qualify as a horizontal carpet attack. |
 | `auto-mitigation.carpet-min-requests` | `COLLECTOR_AUTO_MITIGATION_CARPET_MIN_REQUESTS` | `5000` | Aggregate request volume threshold across the attacking ASN subnets within the lookback window. |
 | `auto-mitigation.carpet-min-requests-per-subnet` | `COLLECTOR_AUTO_MITIGATION_CARPET_MIN_REQUESTS_PER_SUBNET` | `20` | Minimum requests a single subnet must have produced within the lookback window to be auto-blocked. Rotating residential proxy botnets send only a handful of requests per `/24` before moving on; blocking such subnets afterwards has no effect but consumes rule capacity. `0` disables the filter. |
 | `auto-mitigation.carpet-window-hours` | `COLLECTOR_AUTO_MITIGATION_CARPET_WINDOW_HOURS` | `1` | Evaluation lookback window (in hours) across persistent subnet rollups for carpet attack detection. |
-| `auto-mitigation.protected-asns` | `COLLECTOR_AUTO_MITIGATION_PROTECTED_ASNS` | `8075,16509,14618,15169,13335` | Comma-separated list of protected ASNs (e.g. Microsoft Azure, Amazon AWS, Google Cloud, Cloudflare) exempt from autonomous ASN-wide blocking. |
+| `auto-mitigation.protected-asns` | `COLLECTOR_AUTO_MITIGATION_PROTECTED_ASNS` | `8075,16509,14618,15169,13335` | Comma-separated list of protected ASNs exempt from autonomous ASN-wide blocking. |
+| `auto-mitigation.blocked-asns` | `COLLECTOR_AUTO_MITIGATION_BLOCKED_ASNS` | `""` | Comma-separated list of explicitly blacklisted ASNs (e.g. `64512,64513`) whose observed unauthenticated subnets are always eligible for autonomous blocking (still subject to zero-auth and returning-visitor safety guards). |
 | `auto-mitigation.max-returning-ratio-pct` | `COLLECTOR_AUTO_MITIGATION_MAX_RETURNING_RATIO_PCT` | `5.0` | Maximum returning visitor cookie ratio (%) permitted for autonomous blocking. Protects legitimate residential ISP and mobile carrier CGNAT pools from collateral blocks. |
 | `auto-mitigation.max-authenticated-requests` | `COLLECTOR_AUTO_MITIGATION_MAX_AUTHENTICATED_REQUESTS` | `0` | Fixed maximum count of authenticated requests permitted across an ASN within the lookback window to qualify as a carpet attack candidate. Subnets with authenticated requests are never blocked. |
-| `auto-mitigation.max-active-rules` | `COLLECTOR_AUTO_MITIGATION_MAX_ACTIVE_RULES` | `50` | Circuit breaker cap limiting the maximum number of concurrent autonomous dynamic rules across the fleet. Capacity is allocated by priority (highest per-subnet request volume first). When the cap is reached, autonomous rules that have not blocked a single request since activation (10-minute observation phase elapsed) are released to make room for stronger candidates. |
+| `auto-mitigation.max-active-rules` | `COLLECTOR_AUTO_MITIGATION_MAX_ACTIVE_RULES` | `100` | Circuit breaker cap limiting the maximum number of concurrent autonomous dynamic rules across the fleet. Capacity is allocated by priority (highest per-subnet request volume first). When the cap is reached, autonomous rules that have not blocked a single request since activation (10-minute observation phase elapsed) are released to make room for stronger candidates. |
 | `auto-mitigation.default-ttl-minutes` | `COLLECTOR_AUTO_MITIGATION_DEFAULT_TTL_MINUTES` | `60` | Initial block lease duration (in minutes) assigned to autonomous dynamic CIDR blocks. |
 | `auto-mitigation.auto-extend-persistent` | `COLLECTOR_AUTO_MITIGATION_AUTO_EXTEND_PERSISTENT` | `true` | Proactively extends persistent attackers (`PERSISTENT` deterrence state) near expiration. |
 | `auto-mitigation.max-extension-hours` | `COLLECTOR_AUTO_MITIGATION_MAX_EXTENSION_HOURS` | `12` | Maximum cumulative lifetime cap (in hours) permitted for an autonomously extended rule. |
@@ -732,12 +952,25 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `auto-vacuum-enabled` | `COLLECTOR_AUTO_VACUUM_ENABLED` | `true` | Automatically executes SQLite `VACUUM` during nightly maintenance if threshold is exceeded. |
 | `vacuum-threshold-bytes` | `COLLECTOR_VACUUM_THRESHOLD_BYTES` | `52428800` (50 MB) | Reclaimable freelist space threshold in bytes before automatic vacuum is performed. |
 
-### Operational Reporting
+### Operational Reporting & Daily Status Thresholds (`collector.daily-report.*`)
 
 | YAML Property (`collector.*`) | Environment Variable | Default | Description |
 |---|---|---|---|
 | `report-enabled` | `COLLECTOR_REPORT_ENABLED` | `true` | Enables automatic nightly aggregation of operational reports into `daily_reports`. |
-| `report-cron` | `COLLECTOR_REPORT_CRON` | `0 0 1 * * *` | Cron schedule (daily at 01:00 AM) compiling the operational markdown report. |
+| `report.cron` | `COLLECTOR_REPORT_CRON` | `0 0 1 * * *` | Cron schedule (daily at 01:00 AM) compiling the operational markdown report. |
+| `daily-report.elevated-block-rate-pct` | `COLLECTOR_REPORT_ELEVATED_BLOCK_RATE_PCT` | `2.0` | Per-group net block rate (%) threshold classifying a day as `ELEVATED`. |
+| `daily-report.attack-mitigated-block-rate-pct` | `COLLECTOR_REPORT_ATTACK_MITIGATED_BLOCK_RATE_PCT` | `10.0` | Per-group net block rate (%) threshold classifying a day as `ATTACK_MITIGATED` when resources stayed healthy. |
+| `daily-report.degraded-block-rate-pct` | `COLLECTOR_REPORT_DEGRADED_BLOCK_RATE_PCT` | `25.0` | Per-group net block rate (%) threshold contributing to `DEGRADED` status. |
+| `daily-report.critical-block-rate-pct` | `COLLECTOR_REPORT_CRITICAL_BLOCK_RATE_PCT` | `50.0` | Per-group net block rate (%) threshold classifying a day as `CRITICAL`. |
+| `daily-report.degraded-error-poll-rate-pct` | `COLLECTOR_REPORT_DEGRADED_ERROR_POLL_RATE_PCT` | `0.5` | Collector error poll rate (%) triggering `DEGRADED` status. |
+| `daily-report.critical-error-poll-rate-pct` | `COLLECTOR_REPORT_CRITICAL_ERROR_POLL_RATE_PCT` | `2.0` | Collector error poll rate (%) triggering `CRITICAL` status. |
+| `daily-report.degraded-busy-threads-pct` | `COLLECTOR_REPORT_DEGRADED_BUSY_THREADS_PCT` | `65.0` | Sustained Tomcat busy-thread utilization (%) triggering `DEGRADED` status. |
+| `daily-report.critical-busy-threads-pct` | `COLLECTOR_REPORT_CRITICAL_BUSY_THREADS_PCT` | `85.0` | Sustained Tomcat busy-thread utilization (%) triggering `CRITICAL` status. |
+| `daily-report.degraded-gc-overhead-pct` | `COLLECTOR_REPORT_DEGRADED_GC_OVERHEAD_PCT` | `8.0` | Sustained JVM GC overhead (%) triggering `DEGRADED` status. |
+| `daily-report.critical-gc-overhead-pct` | `COLLECTOR_REPORT_CRITICAL_GC_OVERHEAD_PCT` | `15.0` | Sustained JVM GC overhead (%) triggering `CRITICAL` status. |
+| `daily-report.sustained-resource-minutes` | `COLLECTOR_REPORT_SUSTAINED_RESOURCE_MINUTES` | `15` | Minimum consecutive minutes of elevated resource load required before downgrading daily status (ignores brief restart spikes). |
+| `daily-report.min-group-outage-minutes` | `COLLECTOR_REPORT_MIN_GROUP_OUTAGE_MINUTES` | `5` | Minimum simultaneous outage duration (minutes) across all nodes in an HA group before marking `CRITICAL` outage. |
+| `daily-report.unprotected-blacklist-min-requests` | `COLLECTOR_REPORT_UNPROTECTED_BLACKLIST_MIN_REQUESTS` | `500` | Minimum 24h requests from a blacklisted ASN without active mitigation before flagging it in the Daily Report. |
 
 ### IP Enrichment & Threat Intelligence (`collector.enrichment.*`)
 
@@ -747,10 +980,45 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `ttl-days` | `COLLECTOR_ENRICHMENT_TTL_DAYS` | `30` | Metadata validity TTL in days; expired records are queued for re-resolution. |
 | `asn-database-path` | - | `null` | Path to offline MMDB binary database for ASN lookups (DB-IP Lite or MaxMind). |
 | `country-database-path` | - | `null` | Path to offline MMDB binary database for country lookups. |
-| `custom-datacenter-asns-file` | - | `custom-datacenter-asns.txt` | Path to custom ASN classification overlay file. |
+| `custom-datacenter-asns-file` | - | `custom-datacenter-asns.txt` | Path to custom ASN classification overlay file (`+12345` to add, `-64512` to exclude). |
+| `custom-datacenter-asns` | - | `[]` | Optional inline YAML list of additional numeric ASNs to classify as `DATACENTER` (merged with `custom-datacenter-asns-file`). |
 | `crawler-sync-enabled` | `COLLECTOR_CRAWLER_SYNC_ENABLED` | `true` | Enables automatic synchronization of official search engine and AI crawler IP ranges. |
 | `crawler-sync-cron` | - | `0 0 4 * * *` | Daily sync cron schedule (04:00 AM). |
 | `crawler-retry-cron` | - | `0 15 * * * *` | Hourly retry cron schedule for transient feed failures. |
+| `crawler-sync-max-attempts` | - | `3` | Maximum consecutive HTTP retry attempts per feed during a sync run before marking the feed failed. |
+| `crawler-sync-retry-backoff-ms` | - | `5000` | Backoff delay in milliseconds between transient HTTP retries when fetching a crawler feed. |
+| `crawler-feeds.<key>` | - | *(built-in feeds)* | Map of feed definitions merged with defaults in `application.yaml`. Each entry accepts `name`, `category` (`SEARCH_ENGINE`, `AI_CRAWLER`, `PRIVACY_RELAY`, `TOR_EXIT_NODE`), `url`, and `enabled` (override `enabled: false` to disable a default feed). |
+
+### Security, AI Guardrails & Collector Self-Protection (`collector.security.*`, `collector.self-protection.*`)
+
+| YAML Property (`collector.*`) | Environment Variable | Default | Description |
+|---|---|---|---|
+| `security.require-auth-for-read` | `COLLECTOR_REQUIRE_AUTH_FOR_READ` | `true` | Enforces token or session authentication on `/api/v1/**` read endpoints (fail-closed outside loopback/demo). |
+| `security.api-enabled` | `COLLECTOR_API_ENABLED` | `true` | Enables or disables `/api/v1/**` REST endpoints (Web UI sessions remain available). |
+| `security.session-ttl-seconds` | `COLLECTOR_SESSION_TTL_SECONDS` | `28800` | Lifetime in seconds (`>= 60`) of signed `_adc_session` browser login cookies (default: 8 hours). |
+| `security.max-auth-failures` | `COLLECTOR_MAX_AUTH_FAILURES` | `5` | Consecutive failed token or `/login` attempts from a single IP before triggering a temporary HTTP `429` lockout. |
+| `security.auth-lockout-seconds` | `COLLECTOR_AUTH_LOCKOUT_SECONDS` | `300` | Duration in seconds (`>= 10`) of the auth brute-force lockout window. |
+| `security.tokens[]` | - | `[]` | List of named authentication tokens (`name`, `role`: `ADMIN`/`OPERATOR`/`AI_AGENT`/`VIEWER`, `token`, `enabled`). |
+| `security.ai-guardrails.max-ttl-minutes` | `COLLECTOR_AI_MAX_TTL_MINUTES` | `120` | Maximum TTL (in minutes) an `AI_AGENT` token may assign or extend on dynamic mitigation rules. |
+| `security.ai-guardrails.max-blocks-per-hour` | `COLLECTOR_AI_MAX_BLOCKS_PER_HOUR` | `20` | Hourly rate limit on dynamic block creations/extensions executed by `AI_AGENT` tokens. |
+| `security.ai-guardrails.min-reason-length` | `COLLECTOR_AI_MIN_REASON_LENGTH` | `15` | Minimum character length required for the `reason` justification supplied by `AI_AGENT` mutations. |
+| `security.ai-guardrails.allow-asn-batch-block` | `COLLECTOR_AI_ALLOW_ASN_BATCH_BLOCK` | `false` | Controls whether `AI_AGENT` tokens may invoke `/api/v1/mitigation/asn-block`. |
+| `security.ai-guardrails.min-ipv4-prefix` | `COLLECTOR_AI_MIN_IPV4_PREFIX` | `24` | Broadest IPv4 CIDR prefix (`16..32`) an `AI_AGENT` token is allowed to block. |
+| `security.ai-guardrails.min-ipv6-prefix` | `COLLECTOR_AI_MIN_IPV6_PREFIX` | `48` | Broadest IPv6 CIDR prefix (`32..128`) an `AI_AGENT` token is allowed to block. |
+| `security.headers.enabled` | - | `true` | Master switch for browser security response headers (`X-Frame-Options`, `X-Content-Type-Options`, CSP, etc.). |
+| `security.headers.csp-mode` | - | `REPORT_ONLY` | Content-Security-Policy enforcement mode: `REPORT_ONLY`, `ENFORCE`, or `OFF`. |
+| `self-protection.enabled` | `COLLECTOR_SELF_PROTECTION_ENABLED` | `true` | Registers an embedded `AntiDoSValve` inside the Collector's own Tomcat HTTP server. |
+| `self-protection.monitor-name` | `COLLECTOR_SELF_PROTECTION_MONITOR_NAME` | `Collector-Self-Protection` | Monitor name assigned to the embedded self-protection Valve. |
+| `self-protection.slot-length` | `COLLECTOR_SELF_PROTECTION_SLOT_LENGTH` | `60` | Time slot duration in seconds for Collector self-protection rate limiting. |
+| `self-protection.number-of-slots` | `COLLECTOR_SELF_PROTECTION_NUMBER_OF_SLOTS` | `5` | Number of historical slots retained by the embedded Valve. |
+| `self-protection.allowed-requests-per-slot` | `COLLECTOR_SELF_PROTECTION_ALLOWED_REQUESTS_PER_SLOT` | `600` | Maximum dynamic requests allowed per IP/subnet per slot before returning HTTP `429`. |
+| `self-protection.share-of-retained-former-requests` | `COLLECTOR_SELF_PROTECTION_RETAINED_SHARE` | `0.25` | Carry-over retention factor (`0.0..1.0`) from previous slots for the embedded Valve. |
+| `self-protection.max-ip-cache-size` | `COLLECTOR_SELF_PROTECTION_MAX_IP_CACHE_SIZE` | `10000` | Maximum tracked client counters (`>= 100`) in the embedded Valve. |
+| `self-protection.ipv4-subnet-mask` | `COLLECTOR_SELF_PROTECTION_IPV4_MASK` | `32` | IPv4 aggregation prefix length (`1..32`; default `32` = per IP). |
+| `self-protection.ipv6-subnet-mask` | `COLLECTOR_SELF_PROTECTION_IPV6_MASK` | `64` | IPv6 aggregation prefix length (`1..128`; default `64` = per `/64` subnet). |
+| `self-protection.non-relevant-paths` | `COLLECTOR_SELF_PROTECTION_NON_RELEVANT_PATHS` | `.*\.(css\|js\|png\|jpg\|jpeg\|gif\|ico\|woff\|woff2\|svg)$` | Regex for static Collector UI assets excluded from self-protection counting. |
+| `self-protection.always-allow-private-ips` | `COLLECTOR_SELF_PROTECTION_ALWAYS_ALLOW_PRIVATE_IPS` | `false` | Exempts private/loopback RFC 1918/4193 IPs from Collector self-protection rate limits when `true`. |
+| `self-protection.status-uri` | - | `null` *(disabled)* | Optional diagnostic status URI path (e.g. `/internal-self-status`) to expose the embedded Valve's own status dashboard. |
 
 ### Authoritative Browser Version Intelligence (`collector.browser-reference.*`)
 
@@ -1144,7 +1412,6 @@ collector:
     non-proxy-hosts: ${COLLECTOR_PROXY_NON_PROXY_HOSTS:localhost,127.0.0.1}
 
   notification:
-    enabled: ${COLLECTOR_NOTIFICATION_ENABLED:false}
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}

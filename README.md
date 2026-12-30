@@ -211,7 +211,7 @@ Understanding how the valve groups requests into counters is important when subn
 
 ## monitorName
 
-An optional parameter to name the monitor instance (available since version 1.1). If you run more than one instance of the valve/monitor, this parameter is required to distinguish their configurations. It is also included in log messages. See the section on multi-instance configurations below.
+An optional parameter to name the monitor instance (available since version 1.1). If you run more than one instance of the valve/monitor, this parameter is required to distinguish their configurations. It is also included in log messages. See the section on [multi-valve configurations](#multi-valve-configurations) below.
 
 ## description
 
@@ -722,7 +722,7 @@ The following servlet demonstrates how to read the information provided by the v
 
 In marking mode, the valve sets the request attribute `"org.henbru.antidos.AntiDoS"` with a string containing the *monitorName*. Requests from IP addresses matching *alwaysForbiddenIPs* are always marked, but not blocked.
 
-# Multi-Instance Configurations
+# Multi-Valve Configurations
 
 In some scenarios, it can be useful to apply different rules to different parts of your application or different client IP ranges. While a single valve/monitor instance cannot do this alone, version 1.1 introduced support for running multiple valve instances concurrently.
 
@@ -754,7 +754,7 @@ The *monitorName* parameter is required to keep the configurations distinct. Blo
 
 The second valve only monitors requests to `/valvetest2` and applies a stricter limit. In the server logs, you will see separate messages from each valve instance.
 
-Use cases for multi-instance configurations:
+Use cases for multi-valve configurations:
 
 ## Testing a new configuration
 
@@ -796,6 +796,16 @@ Here is an example configuration:
         slotLength="30"
         allowedRequestsPerSlot="5"
     />
+
+## Defense-in-Depth Multi-Valve Pipeline with the Anti-DoS Collector
+
+In larger production environments, one or two valves are rarely sufficient on their own. When operating Tomcat servers together with the **[Anti-DoS Collector](collector/README.md)**, it is best practice to combine multiple specialized valves into a layered **defense-in-depth pipeline**:
+
+1. **Control Plane, Dynamic Mitigation & Context Entry** (`STATUS-AND-MITIGATION`): Intercepts `/antidos-status`, enforces Collector-pushed dynamic CIDR/User-Agent rules, and validates returning-visitor cookies and authenticated sessions once at pipeline entry.
+2. **Non-Blocking Subnet Telemetry** (`SUBNET-MONITORING`): Aggregates post-mitigation traffic by `/24` (IPv4) and `/64` (IPv6) subnets in simulation mode to supply the Collector with clean baselines and residential-proxy cardinality metrics.
+3. **Tiered Rate Limiters & Global Surge Cap**: Combines stricter limits for external unauthenticated requests, a generous universal per-IP safety ceiling, and a global last-resort surge cap (`counterScope="GLOBAL"`) to protect authenticated and internal users during distributed attacks.
+
+For a complete, copy-ready 5-valve `server.xml` reference configuration—including layer responsibilities and matching `collector-config.yaml` telemetry rules—see **[Production Reference: Multi-Valve Defense-in-Depth Pipeline](collector/SETUP_GUIDE.md#d-production-reference-multi-valve-defense-in-depth-pipeline)** in the Collector Setup Guide.
 
 ## Honeypot Probing Trap with Server-Wide Blocking
 
