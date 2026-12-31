@@ -734,6 +734,8 @@ public class CollectorProperties {
 	public static class SecurityConfig {
 		private boolean requireAuthForRead = true;
 		private boolean apiEnabled = true;
+		private boolean allowQueryToken = false;
+		private String cookieSecure = "auto";
 		private int sessionTtlSeconds = 28800;
 		private int maxAuthFailures = 5;
 		private int authLockoutSeconds = 300;
@@ -752,6 +754,20 @@ public class CollectorProperties {
 		public void setRequireAuthForRead(boolean requireAuthForRead) { this.requireAuthForRead = requireAuthForRead; }
 		public boolean isApiEnabled() { return apiEnabled; }
 		public void setApiEnabled(boolean apiEnabled) { this.apiEnabled = apiEnabled; }
+		public boolean isAllowQueryToken() { return allowQueryToken; }
+		public void setAllowQueryToken(boolean allowQueryToken) { this.allowQueryToken = allowQueryToken; }
+		public String getCookieSecure() { return cookieSecure != null ? cookieSecure : "auto"; }
+		public void setCookieSecure(String cookieSecure) { this.cookieSecure = cookieSecure != null ? cookieSecure.trim() : "auto"; }
+		public boolean resolveCookieSecure(boolean requestIsSecure) {
+			String mode = getCookieSecure();
+			if ("true".equalsIgnoreCase(mode)) {
+				return true;
+			}
+			if ("false".equalsIgnoreCase(mode)) {
+				return false;
+			}
+			return requestIsSecure;
+		}
 		public int getSessionTtlSeconds() { return sessionTtlSeconds; }
 		public void setSessionTtlSeconds(int sessionTtlSeconds) { this.sessionTtlSeconds = Math.max(60, sessionTtlSeconds); }
 		public int getMaxAuthFailures() { return maxAuthFailures; }
@@ -787,11 +803,17 @@ public class CollectorProperties {
 
 		private boolean enabled = true;
 		private CspMode cspMode = CspMode.ENFORCE;
+		private boolean hstsEnabled = true;
+		private long hstsMaxAgeSeconds = 31_536_000L;
 
 		public boolean isEnabled() { return enabled; }
 		public void setEnabled(boolean enabled) { this.enabled = enabled; }
 		public CspMode getCspMode() { return cspMode != null ? cspMode : CspMode.ENFORCE; }
 		public void setCspMode(CspMode cspMode) { this.cspMode = cspMode != null ? cspMode : CspMode.ENFORCE; }
+		public boolean isHstsEnabled() { return hstsEnabled; }
+		public void setHstsEnabled(boolean hstsEnabled) { this.hstsEnabled = hstsEnabled; }
+		public long getHstsMaxAgeSeconds() { return hstsMaxAgeSeconds; }
+		public void setHstsMaxAgeSeconds(long hstsMaxAgeSeconds) { this.hstsMaxAgeSeconds = Math.max(0L, hstsMaxAgeSeconds); }
 	}
 
 	/**

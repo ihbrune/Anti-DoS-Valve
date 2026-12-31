@@ -76,9 +76,16 @@ collector:
   security:
     require-auth-for-read: ${COLLECTOR_REQUIRE_AUTH_FOR_READ:true}
     api-enabled: ${COLLECTOR_API_ENABLED:true}
+    allow-query-token: ${COLLECTOR_ALLOW_QUERY_TOKEN:false}
+    cookie-secure: ${COLLECTOR_COOKIE_SECURE:auto}
     session-ttl-seconds: ${COLLECTOR_SESSION_TTL_SECONDS:28800}
     max-auth-failures: ${COLLECTOR_MAX_AUTH_FAILURES:5}
     auth-lockout-seconds: ${COLLECTOR_AUTH_LOCKOUT_SECONDS:300}
+    headers:
+      enabled: ${COLLECTOR_SECURITY_HEADERS_ENABLED:true}
+      csp-mode: ${COLLECTOR_SECURITY_HEADERS_CSP_MODE:ENFORCE}
+      hsts-enabled: ${COLLECTOR_SECURITY_HEADERS_HSTS_ENABLED:true}
+      hsts-max-age-seconds: ${COLLECTOR_SECURITY_HEADERS_HSTS_MAX_AGE_SECONDS:31536000}
     ai-guardrails:
       max-ttl-minutes: ${COLLECTOR_AI_MAX_TTL_MINUTES:120}
       max-blocks-per-hour: ${COLLECTOR_AI_MAX_BLOCKS_PER_HOUR:20}

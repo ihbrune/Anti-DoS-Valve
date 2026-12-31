@@ -103,6 +103,8 @@ class CollectorSecurityAndApiTest {
 		properties.setDemoMode(false);
 		properties.getSecurity().setRequireAuthForRead(true);
 		properties.getSecurity().setApiEnabled(true);
+		properties.getSecurity().setAllowQueryToken(false);
+		properties.getSecurity().setCookieSecure("auto");
 		properties.getSecurity().setMaxAuthFailures(3);
 		properties.getSecurity().getAiGuardrails().setMaxTtlMinutes(120);
 		properties.getSecurity().getAiGuardrails().setMaxBlocksPerHour(20);
@@ -229,13 +231,17 @@ class CollectorSecurityAndApiTest {
 				.andExpect(status().isUnauthorized())
 				.andExpect(header().string("HX-Redirect", "/login"));
 
-		// Read access works with Bearer, X-AntiDoS-Token, or ?token=, while disabled tokens are rejected
+		// Read access works with Bearer and X-AntiDoS-Token, while ?token= is disabled by default (AUD-12)
 		mockMvc.perform(get("/api/v1/fleet").header(HttpHeaders.AUTHORIZATION, "Bearer " + VIEWER_TOKEN))
 				.andExpect(status().isOk());
 		mockMvc.perform(get("/api/v1/fleet").header(CollectorSecurityInterceptor.TOKEN_HEADER, OPERATOR_TOKEN))
 				.andExpect(status().isOk());
 		mockMvc.perform(get("/api/v1/fleet").param("token", ADMIN_TOKEN))
+				.andExpect(status().isUnauthorized());
+		properties.getSecurity().setAllowQueryToken(true);
+		mockMvc.perform(get("/api/v1/fleet").param("token", ADMIN_TOKEN))
 				.andExpect(status().isOk());
+		properties.getSecurity().setAllowQueryToken(false);
 		mockMvc.perform(get("/api/v1/fleet").header(HttpHeaders.AUTHORIZATION, "Bearer " + DISABLED_TOKEN))
 				.andExpect(status().isUnauthorized());
 
@@ -895,6 +901,41 @@ class CollectorSecurityAndApiTest {
 		assertFalse(CollectorSecurityService.isLoopbackAddress("127.0.0.1.nip.io"));
 		assertFalse(CollectorSecurityService.isLoopbackAddress("192.168.1.10"));
 		assertFalse(CollectorSecurityService.isLoopbackAddress("0177.0.0.1"));
+	}
+
+	@Test
+	void testRemoteWebUiBlockedWhenNoTokensConfiguredAndCookieSecureOptionWorks() throws Exception {
+		// 1. AUD-09: Without tokens and outside demo mode, non-loopback Web-UI requests are rejected (403)
+		properties.getSecurity().getTokens().clear();
+		properties.setDemoMode(false);
+		mockMvc.perform(get("/").with(req -> {
+			req.setRemoteAddr("198.51.100.55");
+			return req;
+		}))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("REMOTE_AUTH_REQUIRED"));
+
+		// Loopback still works and issues session + CSRF cookies
+		mockMvc.perform(get("/").with(req -> {
+			req.setRemoteAddr("127.0.0.1");
+			return req;
+		}))
+				.andExpect(status().isOk());
+
+		// 2. AUD-10: cookie-secure=true forces Secure flag even on plain HTTP (TLS reverse proxy)
+		properties.getSecurity().setCookieSecure("true");
+		MvcResult res = mockMvc.perform(get("/").with(req -> {
+			req.setRemoteAddr("127.0.0.1");
+			return req;
+		}))
+				.andExpect(status().isOk())
+				.andReturn();
+		Cookie session = res.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME);
+		Cookie csrf = res.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME);
+		assertNotNull(session);
+		assertNotNull(csrf);
+		assertTrue(session.getSecure());
+		assertTrue(csrf.getSecure());
 	}
 
 	private Cookie loginSessionCookie(String token) throws Exception {

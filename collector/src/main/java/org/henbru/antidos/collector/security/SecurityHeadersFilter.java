@@ -90,6 +90,10 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
 		response.setHeader("X-Frame-Options", "DENY");
 		response.setHeader("Referrer-Policy", "same-origin");
 		response.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+		if (cfg.isHstsEnabled() && request.isSecure()) {
+			response.setHeader("Strict-Transport-Security",
+					"max-age=" + cfg.getHstsMaxAgeSeconds() + "; includeSubDomains");
+		}
 
 		CspMode mode = cfg.getCspMode();
 		if (mode == CspMode.OFF) {

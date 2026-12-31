@@ -361,6 +361,12 @@ collector:
     require-auth-for-read: true
     # Enable or disable /api/v1/** REST API (browser sessions remain accessible)
     api-enabled: true
+    # Disable ?token=... URL query parameter authentication on /api/v1/** by default (prevents token leakage in logs/Referer)
+    allow-query-token: false
+    # Session/CSRF cookie Secure flag: auto (follows request.isSecure()), true (always Secure behind TLS proxy), or false
+    cookie-secure: auto
+    # Reverse-proxy deployments: set Spring's 'server.forward-headers-strategy: framework' (and trusted proxy rules)
+    # so client IP lockouts and request.isSecure() reflect the real client behind Nginx/Apache/HAProxy.
     # Signed browser login cookie lifetime in seconds (default: 8 hours = 28800)
     session-ttl-seconds: 28800
     # Lock out IP addresses temporarily after repeated invalid token attempts
@@ -405,6 +411,9 @@ collector:
       # REPORT_ONLY: sends Content-Security-Policy-Report-Only for console-only diagnostics (nothing is blocked).
       # OFF: no CSP header (the other security headers stay active).
       csp-mode: ENFORCE
+      # Emit Strict-Transport-Security (HSTS) on HTTPS requests
+      hsts-enabled: true
+      hsts-max-age-seconds: 31536000
 
   # ---------------------------------------------------------------------------
   # Model Context Protocol (MCP) Interface for AI Clients (/mcp)

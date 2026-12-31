@@ -112,4 +112,27 @@ class SecurityHeadersTest {
 				.andExpect(status().isOk())
 				.andExpect(header().string("X-Content-Type-Options", "nosniff"));
 	}
+
+	@Test
+	void hstsHeaderIsSentOnlyOnHttpsRequestsWhenEnabled() throws Exception {
+		// Plain HTTP: no HSTS header
+		mockMvc.perform(get("/system"))
+				.andExpect(status().isOk())
+				.andExpect(header().doesNotExist("Strict-Transport-Security"));
+
+		// HTTPS (request.isSecure() == true): HSTS header emitted
+		mockMvc.perform(get("/system").secure(true))
+				.andExpect(status().isOk())
+				.andExpect(header().string("Strict-Transport-Security", "max-age=31536000; includeSubDomains"));
+
+		// Disabled via config: no HSTS header even on HTTPS
+		properties.getSecurity().getHeaders().setHstsEnabled(false);
+		try {
+			mockMvc.perform(get("/system").secure(true))
+					.andExpect(status().isOk())
+					.andExpect(header().doesNotExist("Strict-Transport-Security"));
+		} finally {
+			properties.getSecurity().getHeaders().setHstsEnabled(true);
+		}
+	}
 }

@@ -81,17 +81,18 @@ public class AuthController {
 		String cookieValue = securityService.createSessionCookieValue(principal.name(), principal.role());
 		String csrfValue = securityService.createCsrfTokenForSession(cookieValue);
 		int ttl = properties.getSecurity().getSessionTtlSeconds();
+		boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 		ResponseCookie cookie = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, cookieValue)
 				.httpOnly(true)
 				.sameSite("Lax")
-				.secure(request.isSecure())
+				.secure(secureCookie)
 				.path("/")
 				.maxAge(ttl)
 				.build();
 		ResponseCookie csrfCookie = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, csrfValue)
 				.httpOnly(false)
 				.sameSite("Lax")
-				.secure(request.isSecure())
+				.secure(secureCookie)
 				.path("/")
 				.maxAge(ttl)
 				.build();
@@ -106,17 +107,18 @@ public class AuthController {
 	}
 
 	private String clearSessionAndRedirect(HttpServletRequest request, HttpServletResponse response) {
+		boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 		ResponseCookie cleared = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, "")
 				.httpOnly(true)
 				.sameSite("Lax")
-				.secure(request.isSecure())
+				.secure(secureCookie)
 				.path("/")
 				.maxAge(0)
 				.build();
 		ResponseCookie clearedCsrf = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, "")
 				.httpOnly(false)
 				.sameSite("Lax")
-				.secure(request.isSecure())
+				.secure(secureCookie)
 				.path("/")
 				.maxAge(0)
 				.build();

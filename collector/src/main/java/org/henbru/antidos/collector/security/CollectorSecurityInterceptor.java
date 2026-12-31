@@ -126,7 +126,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 		boolean isApiRequest = isApiPath(uri);
 		boolean isMcpRequest = isMcpPath(uri);
-		String providedToken = extractToken(request, isApiRequest);
+		String providedToken = extractToken(request, isApiRequest && properties.getSecurity().isAllowQueryToken());
 		boolean hasTokensConfigured = securityService.hasConfiguredTokens();
 
 		String sessionCookieVal = null;
@@ -353,6 +353,14 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 			return false;
 		}
 
+		// Symmetric fail-closed protection: without configured tokens, only loopback (or demo mode) may access Web UI
+		if (!hasTokensConfigured && !properties.isDemoMode() && !CollectorSecurityService.isLoopbackAddress(clientIp)) {
+			writeJsonError(response, HttpStatus.FORBIDDEN,
+					"REMOTE_AUTH_REQUIRED",
+					"Remote Web-UI access requires configured collector.security.tokens (only loopback is permitted without tokens).");
+			return false;
+		}
+
 		String method = request.getMethod();
 		boolean isMutatingMethod = !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method);
 		if (isMutatingMethod && principal != null && principal.role().isAiAgent()) {
@@ -371,10 +379,11 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 					? CollectorTokenRole.VIEWER
 					: (properties.getMode() == CollectorMode.OPERATOR ? CollectorTokenRole.OPERATOR : CollectorTokenRole.ADMIN);
 			String cookieVal = securityService.createSessionCookieValue("local", defaultLocalRole);
+			boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 			ResponseCookie cookie = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, cookieVal)
 					.httpOnly(true)
 					.sameSite("Lax")
-					.secure(request.isSecure())
+					.secure(secureCookie)
 					.path("/")
 					.maxAge(properties.getSecurity().getSessionTtlSeconds())
 					.build();
@@ -393,10 +402,11 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 	private void addCsrfCookie(HttpServletRequest request, HttpServletResponse response, String sessionCookieVal) {
 		String csrfToken = securityService.createCsrfTokenForSession(sessionCookieVal);
+		boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 		ResponseCookie csrfCookie = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, csrfToken)
 				.httpOnly(false)
 				.sameSite("Lax")
-				.secure(request.isSecure())
+				.secure(secureCookie)
 				.path("/")
 				.maxAge(properties.getSecurity().getSessionTtlSeconds())
 				.build();

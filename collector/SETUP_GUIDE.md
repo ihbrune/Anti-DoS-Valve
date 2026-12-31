@@ -998,6 +998,8 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 |---|---|---|---|
 | `security.require-auth-for-read` | `COLLECTOR_REQUIRE_AUTH_FOR_READ` | `true` | Enforces token or session authentication on `/api/v1/**` read endpoints (fail-closed outside loopback/demo). |
 | `security.api-enabled` | `COLLECTOR_API_ENABLED` | `true` | Enables or disables `/api/v1/**` REST endpoints (Web UI sessions remain available). |
+| `security.allow-query-token` | `COLLECTOR_ALLOW_QUERY_TOKEN` | `false` | Allows `?token=...` query parameter authentication on `/api/v1/**`. Disabled by default to prevent static tokens from leaking into access logs and `Referer` headers; prefer `Authorization: Bearer` or `X-AntiDoS-Token`. |
+| `security.cookie-secure` | `COLLECTOR_COOKIE_SECURE` | `auto` | Controls the `Secure` attribute on `_adc_session` / `_adc_csrf` cookies (`auto` follows `request.isSecure()`, `true` forces `Secure` behind a TLS-terminating reverse proxy, `false` disables it). When running behind a reverse proxy, also configure `server.forward-headers-strategy: framework`. |
 | `security.session-ttl-seconds` | `COLLECTOR_SESSION_TTL_SECONDS` | `28800` | Lifetime in seconds (`>= 60`) of signed `_adc_session` browser login cookies (default: 8 hours). |
 | `security.max-auth-failures` | `COLLECTOR_MAX_AUTH_FAILURES` | `5` | Consecutive failed token or `/login` attempts from a single IP before triggering a temporary HTTP `429` lockout. |
 | `security.auth-lockout-seconds` | `COLLECTOR_AUTH_LOCKOUT_SECONDS` | `300` | Duration in seconds (`>= 10`) of the auth brute-force lockout window. |
@@ -1009,7 +1011,9 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `security.ai-guardrails.min-ipv4-prefix` | `COLLECTOR_AI_MIN_IPV4_PREFIX` | `24` | Broadest IPv4 CIDR prefix (`16..32`) an `AI_AGENT` token is allowed to block. |
 | `security.ai-guardrails.min-ipv6-prefix` | `COLLECTOR_AI_MIN_IPV6_PREFIX` | `48` | Broadest IPv6 CIDR prefix (`32..128`) an `AI_AGENT` token is allowed to block. |
 | `security.headers.enabled` | - | `true` | Master switch for browser security response headers (`X-Frame-Options`, `X-Content-Type-Options`, CSP, etc.). |
-| `security.headers.csp-mode` | - | `ENFORCE` | Content-Security-Policy enforcement mode: `ENFORCE`, `REPORT_ONLY`, or `OFF`. |
+| `security.headers.csp-mode` | `COLLECTOR_SECURITY_HEADERS_CSP_MODE` | `ENFORCE` | Content-Security-Policy enforcement mode: `ENFORCE`, `REPORT_ONLY`, or `OFF`. |
+| `security.headers.hsts-enabled` | `COLLECTOR_SECURITY_HEADERS_HSTS_ENABLED` | `true` | Emits `Strict-Transport-Security` (HSTS) on HTTPS requests (`request.isSecure()`). |
+| `security.headers.hsts-max-age-seconds` | `COLLECTOR_SECURITY_HEADERS_HSTS_MAX_AGE_SECONDS` | `31536000` | `max-age` directive (in seconds) for the HSTS header (default: 1 year). |
 | `self-protection.enabled` | `COLLECTOR_SELF_PROTECTION_ENABLED` | `true` | Registers an embedded `AntiDoSValve` inside the Collector's own Tomcat HTTP server. |
 | `self-protection.monitor-name` | `COLLECTOR_SELF_PROTECTION_MONITOR_NAME` | `Collector-Self-Protection` | Monitor name assigned to the embedded self-protection Valve. |
 | `self-protection.slot-length` | `COLLECTOR_SELF_PROTECTION_SLOT_LENGTH` | `60` | Time slot duration in seconds for Collector self-protection rate limiting. |
