@@ -79,24 +79,29 @@ public class AuthController {
 		securityService.clearAuthFailures(clientIp);
 		CollectorAuthContext.AuthPrincipal principal = matched.get();
 		String cookieValue = securityService.createSessionCookieValue(principal.name(), principal.role());
+		String csrfValue = securityService.createCsrfTokenForSession(cookieValue);
+		int ttl = properties.getSecurity().getSessionTtlSeconds();
 		ResponseCookie cookie = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, cookieValue)
 				.httpOnly(true)
 				.sameSite("Lax")
 				.secure(request.isSecure())
 				.path("/")
-				.maxAge(properties.getSecurity().getSessionTtlSeconds())
+				.maxAge(ttl)
+				.build();
+		ResponseCookie csrfCookie = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, csrfValue)
+				.httpOnly(false)
+				.sameSite("Lax")
+				.secure(request.isSecure())
+				.path("/")
+				.maxAge(ttl)
 				.build();
 		response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+		response.addHeader(HttpHeaders.SET_COOKIE, csrfCookie.toString());
 		return "redirect:/";
 	}
 
 	@PostMapping("/logout")
 	public String logoutPost(HttpServletRequest request, HttpServletResponse response) {
-		return clearSessionAndRedirect(request, response);
-	}
-
-	@GetMapping("/logout")
-	public String logoutGet(HttpServletRequest request, HttpServletResponse response) {
 		return clearSessionAndRedirect(request, response);
 	}
 
@@ -108,7 +113,15 @@ public class AuthController {
 				.path("/")
 				.maxAge(0)
 				.build();
+		ResponseCookie clearedCsrf = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, "")
+				.httpOnly(false)
+				.sameSite("Lax")
+				.secure(request.isSecure())
+				.path("/")
+				.maxAge(0)
+				.build();
 		response.addHeader(HttpHeaders.SET_COOKIE, cleared.toString());
+		response.addHeader(HttpHeaders.SET_COOKIE, clearedCsrf.toString());
 		return securityService.hasConfiguredTokens() ? "redirect:/login?loggedOut=true" : "redirect:/";
 	}
 }

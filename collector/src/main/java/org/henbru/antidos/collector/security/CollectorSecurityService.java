@@ -29,6 +29,9 @@ public class CollectorSecurityService {
 	private static final Logger log = LoggerFactory.getLogger(CollectorSecurityService.class);
 
 	public static final String SESSION_COOKIE_NAME = "_adc_session";
+	public static final String CSRF_COOKIE_NAME = "_adc_csrf";
+	public static final String CSRF_HEADER_NAME = "X-CSRF-Token";
+	public static final String CSRF_PARAM_NAME = "_csrf";
 	private static final String HMAC_ALGORITHM = "HmacSHA256";
 	private static final int MAX_FAILURE_MAP_SIZE = 10_000;
 
@@ -164,6 +167,24 @@ public class CollectorSecurityService {
 			}
 		}
 		return false;
+	}
+
+	public String createCsrfTokenForSession(String sessionCookieValue) {
+		if (sessionCookieValue == null || sessionCookieValue.isBlank()) {
+			return "";
+		}
+		return signPayload("csrf:" + sessionCookieValue);
+	}
+
+	public boolean isValidCsrfToken(String sessionCookieValue, String providedCsrfToken) {
+		if (sessionCookieValue == null || sessionCookieValue.isBlank()
+				|| providedCsrfToken == null || providedCsrfToken.isBlank()) {
+			return false;
+		}
+		String expected = createCsrfTokenForSession(sessionCookieValue);
+		return MessageDigest.isEqual(
+				providedCsrfToken.trim().getBytes(StandardCharsets.UTF_8),
+				expected.getBytes(StandardCharsets.UTF_8));
 	}
 
 	private String signPayload(String encodedPayload) {

@@ -251,13 +251,17 @@ class CollectorSecurityAndApiTest {
 				.andExpect(redirectedUrl("/"))
 				.andReturn();
 		Cookie sessionCookie = loginResult.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME);
+		Cookie csrfCookie = loginResult.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME);
 		assertNotNull(sessionCookie);
+		assertNotNull(csrfCookie);
 
 		mockMvc.perform(get("/").cookie(sessionCookie))
 				.andExpect(status().isOk())
 				.andExpect(content().string(containsString("soc-operator")));
 
-		MvcResult logoutResult = mockMvc.perform(post("/logout").cookie(sessionCookie))
+		MvcResult logoutResult = mockMvc.perform(post("/logout")
+				.cookie(sessionCookie)
+				.param(CollectorSecurityService.CSRF_PARAM_NAME, csrfCookie.getValue()))
 				.andExpect(status().is3xxRedirection())
 				.andExpect(redirectedUrl("/login?loggedOut=true"))
 				.andReturn();
@@ -608,9 +612,15 @@ class CollectorSecurityAndApiTest {
 		Cookie viewerCookie = loginSessionCookie(VIEWER_TOKEN);
 		Cookie aiCookie = loginSessionCookie(AI_TOKEN);
 
-		// ADMIN can create a target and rule
+		// ADMIN can create a target and rule (with valid CSRF token)
+		String adminCsrf = securityService.createCsrfTokenForSession(adminCookie.getValue());
+		String operatorCsrf = securityService.createCsrfTokenForSession(operatorCookie.getValue());
+		String viewerCsrf = securityService.createCsrfTokenForSession(viewerCookie.getValue());
+		String aiCsrf = securityService.createCsrfTokenForSession(aiCookie.getValue());
+
 		mockMvc.perform(post("/notifications/targets")
 				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, adminCsrf)
 				.param("name", "Ops Webhook")
 				.param("webhookUrl", "https://hooks.example.com/services/test")
 				.param("format", "SLACK")
@@ -623,6 +633,7 @@ class CollectorSecurityAndApiTest {
 		// OPERATOR can also create a rule
 		mockMvc.perform(post("/notifications/rules")
 				.cookie(operatorCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, operatorCsrf)
 				.param("targetId", String.valueOf(targetId))
 				.param("name", "Surge Alert")
 				.param("enabled", "true")
@@ -642,9 +653,10 @@ class CollectorSecurityAndApiTest {
 				.andExpect(model().attributeDoesNotExist("editingTarget"))
 				.andExpect(model().attributeDoesNotExist("editingRule"));
 
-		// VIEWER is forbidden (403) from every notification mutation endpoint
+		// VIEWER is forbidden (403) from every notification mutation endpoint (even with valid CSRF token)
 		mockMvc.perform(post("/notifications/targets")
 				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf)
 				.param("name", "Rogue Target")
 				.param("webhookUrl", "https://attacker.example.com/hook")
 				.param("format", "JSON")
@@ -652,15 +664,18 @@ class CollectorSecurityAndApiTest {
 				.andExpect(status().isForbidden());
 
 		mockMvc.perform(post("/notifications/targets/" + targetId + "/test")
-				.cookie(viewerCookie))
+				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf))
 				.andExpect(status().isForbidden());
 
 		mockMvc.perform(post("/notifications/targets/" + targetId + "/delete")
-				.cookie(viewerCookie))
+				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf))
 				.andExpect(status().isForbidden());
 
 		mockMvc.perform(post("/notifications/rules")
 				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf)
 				.param("targetId", String.valueOf(targetId))
 				.param("name", "Rogue Rule")
 				.param("eventTypes", "TRAFFIC_SURGE"))
@@ -668,16 +683,19 @@ class CollectorSecurityAndApiTest {
 
 		mockMvc.perform(post("/notifications/rules/" + ruleId + "/toggle")
 				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf)
 				.param("enabled", "false"))
 				.andExpect(status().isForbidden());
 
 		mockMvc.perform(post("/notifications/rules/" + ruleId + "/mute")
 				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf)
 				.param("minutes", "60"))
 				.andExpect(status().isForbidden());
 
 		mockMvc.perform(post("/notifications/rules/" + ruleId + "/delete")
-				.cookie(viewerCookie))
+				.cookie(viewerCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, viewerCsrf))
 				.andExpect(status().isForbidden());
 
 		// AI_AGENT is also forbidden on Web-UI notification mutations and sees canEdit=false
@@ -687,6 +705,7 @@ class CollectorSecurityAndApiTest {
 
 		mockMvc.perform(post("/notifications/targets")
 				.cookie(aiCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, aiCsrf)
 				.param("name", "AI Target")
 				.param("webhookUrl", "https://hooks.example.com/ai"))
 				.andExpect(status().isForbidden());
@@ -741,6 +760,109 @@ class CollectorSecurityAndApiTest {
 		assertNull(RequestPathFirewallFilter.validateRawRequestUri("/api/v1/valves/TEST%20VALVE"));
 		assertEquals("/api/v1/valves/TEST VALVE",
 				RequestPathFirewallFilter.decodeAndStripMatrixParams("/api/v1/valves/TEST%20VALVE"));
+	}
+
+	@Test
+	void testCsrfProtectionAndPostOnlyLogout() throws Exception {
+		MvcResult loginRes = mockMvc.perform(post("/login").param("token", ADMIN_TOKEN))
+				.andExpect(status().is3xxRedirection())
+				.andReturn();
+		Cookie adminCookie = loginRes.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME);
+		Cookie adminCsrfCookie = loginRes.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME);
+		assertNotNull(adminCookie);
+		assertNotNull(adminCsrfCookie);
+		assertTrue(adminCookie.isHttpOnly());
+		assertFalse(adminCsrfCookie.isHttpOnly());
+
+		Cookie otherCookie = loginSessionCookie(OPERATOR_TOKEN);
+		String otherCsrf = securityService.createCsrfTokenForSession(otherCookie.getValue());
+
+		// 1. GET /logout must not be allowed (prevents logout CSRF via <img> or link navigation)
+		mockMvc.perform(get("/logout").cookie(adminCookie))
+				.andExpect(status().isMethodNotAllowed());
+
+		// 2. Missing CSRF token -> 403 CSRF_FORBIDDEN
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.param("name", "No CSRF")
+				.param("webhookUrl", "https://hooks.example.com/test"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		// 3. Token bound to a different session -> 403 CSRF_FORBIDDEN
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, otherCsrf)
+				.param("name", "Wrong Session CSRF")
+				.param("webhookUrl", "https://hooks.example.com/test"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		// 4. Sec-Fetch-Site: cross-site and same-site (sibling subdomain) -> 403 even with valid token
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, adminCsrfCookie.getValue())
+				.header("Sec-Fetch-Site", "cross-site")
+				.param("name", "Cross Site")
+				.param("webhookUrl", "https://hooks.example.com/test"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, adminCsrfCookie.getValue())
+				.header("Sec-Fetch-Site", "same-site")
+				.param("name", "Sibling Subdomain")
+				.param("webhookUrl", "https://hooks.example.com/test"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		// 5. Foreign Origin -> 403 even with valid token
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, adminCsrfCookie.getValue())
+				.header(HttpHeaders.ORIGIN, "https://evil.example")
+				.param("name", "Foreign Origin")
+				.param("webhookUrl", "https://hooks.example.com/test"))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		// 6. Valid HTMX 4 header (X-CSRF-Token) + same-origin -> succeeds (302)
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.header(CollectorSecurityService.CSRF_HEADER_NAME, adminCsrfCookie.getValue())
+				.header("Sec-Fetch-Site", "same-origin")
+				.param("name", "Valid HTMX Target")
+				.param("webhookUrl", "https://hooks.example.com/htmx"))
+				.andExpect(status().is3xxRedirection());
+
+		// 7. Valid HTML form parameter (_csrf) -> succeeds (302)
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.param(CollectorSecurityService.CSRF_PARAM_NAME, adminCsrfCookie.getValue())
+				.param("name", "Valid Form Target")
+				.param("webhookUrl", "https://hooks.example.com/form"))
+				.andExpect(status().is3xxRedirection());
+
+		// 8. Bearer token API calls are exempt from CSRF and continue to work without CSRF token
+		mockMvc.perform(post("/api/v1/notes")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"targetType\":\"SUBNET\",\"targetKey\":\"198.51.100.0/24\",\"verdict\":\"INFO\",\"noteMarkdown\":\"API note\"}"))
+				.andExpect(status().isOk());
+
+		// 9. POST /logout without CSRF rejected; with CSRF succeeds and clears both cookies
+		mockMvc.perform(post("/logout").cookie(adminCookie))
+				.andExpect(status().isForbidden())
+				.andExpect(jsonPath("$.status").value("CSRF_FORBIDDEN"));
+
+		MvcResult logoutRes = mockMvc.perform(post("/logout")
+				.cookie(adminCookie)
+				.param(CollectorSecurityService.CSRF_PARAM_NAME, adminCsrfCookie.getValue()))
+				.andExpect(status().is3xxRedirection())
+				.andReturn();
+		assertEquals(0, logoutRes.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME).getMaxAge());
+		assertEquals(0, logoutRes.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME).getMaxAge());
 	}
 
 	private Cookie loginSessionCookie(String token) throws Exception {

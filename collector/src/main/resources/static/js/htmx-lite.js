@@ -78,4 +78,50 @@
             window.htmx.ajax('GET', url, target);
         }
     });
+
+    /**
+     * CSRF token propagation for HTMX 4 (X-CSRF-Token header) and standard HTML POST forms (_csrf input).
+     * Reads the session-bound _adc_csrf cookie issued alongside the HttpOnly _adc_session cookie.
+     */
+    function readCsrfCookie() {
+        const prefix = '_adc_csrf=';
+        const parts = document.cookie ? document.cookie.split(';') : [];
+        for (let i = 0; i < parts.length; i++) {
+            const c = parts[i].trim();
+            if (c.startsWith(prefix)) {
+                return decodeURIComponent(c.substring(prefix.length));
+            }
+        }
+        return '';
+    }
+
+    document.addEventListener('htmx:config:request', function(e) {
+        const req = e && e.detail && e.detail.ctx && e.detail.ctx.request;
+        if (!req) return;
+        const method = (req.method || 'GET').toUpperCase();
+        if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+            const token = readCsrfCookie();
+            if (token) {
+                req.headers = req.headers || {};
+                req.headers['X-CSRF-Token'] = token;
+            }
+        }
+    });
+
+    document.addEventListener('submit', function(e) {
+        const form = e.target;
+        if (!form || form.tagName !== 'FORM') return;
+        const method = (form.getAttribute('method') || 'GET').toUpperCase();
+        if (method === 'GET' || method === 'HEAD') return;
+        const token = readCsrfCookie();
+        if (!token) return;
+        let input = form.querySelector('input[name="_csrf"]');
+        if (!input) {
+            input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = '_csrf';
+            form.appendChild(input);
+        }
+        input.value = token;
+    }, true);
 })();

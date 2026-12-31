@@ -104,6 +104,15 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 		String uri = RequestPathFirewallFilter.canonicalPath(request);
 		if (isPublicAssetOrAuthPath(uri)) {
+			// Still enforce CSRF on POST /logout if a session cookie is present
+			if ("/logout".equals(uri) && isMutatingMethod(request.getMethod())) {
+				String sessionCookie = extractCookie(request, CollectorSecurityService.SESSION_COOKIE_NAME);
+				if (sessionCookie != null && securityService.authenticateSessionCookie(sessionCookie).isPresent()) {
+					if (!verifyCsrfForSession(request, response, sessionCookie)) {
+						return false;
+					}
+				}
+			}
 			return true;
 		}
 
@@ -120,6 +129,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 		String providedToken = extractToken(request, isApiRequest);
 		boolean hasTokensConfigured = securityService.hasConfiguredTokens();
 
+		String sessionCookieVal = null;
 		if (providedToken != null) {
 			Optional<CollectorAuthContext.AuthPrincipal> tokenPrincipal = securityService.authenticateToken(providedToken);
 			if (tokenPrincipal.isEmpty()) {
@@ -138,15 +148,28 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 			securityService.clearAuthFailures(clientIp);
 			CollectorAuthContext.set(tokenPrincipal.get());
 		} else {
-			String cookieVal = extractCookie(request, CollectorSecurityService.SESSION_COOKIE_NAME);
-			if (cookieVal != null) {
+			sessionCookieVal = extractCookie(request, CollectorSecurityService.SESSION_COOKIE_NAME);
+			if (sessionCookieVal != null) {
 				Optional<CollectorAuthContext.AuthPrincipal> cookiePrincipal =
-						securityService.authenticateSessionCookie(cookieVal);
+						securityService.authenticateSessionCookie(sessionCookieVal);
 				cookiePrincipal.ifPresent(CollectorAuthContext::set);
 			}
 		}
 
 		CollectorAuthContext.AuthPrincipal principal = CollectorAuthContext.get();
+
+		// Enforce Fetch Metadata + Origin/Referer + session-bound CSRF token on cookie-authenticated mutations
+		if (principal != null && principal.authenticatedViaSession() && sessionCookieVal != null) {
+			if (isMutatingMethod(request.getMethod())) {
+				if (!verifyCsrfForSession(request, response, sessionCookieVal)) {
+					return false;
+				}
+			} else if ("GET".equalsIgnoreCase(request.getMethod())
+					&& !isApiRequest && !isMcpRequest
+					&& !securityService.isValidCsrfToken(sessionCookieVal, extractCookie(request, CollectorSecurityService.CSRF_COOKIE_NAME))) {
+				addCsrfCookie(request, response, sessionCookieVal);
+			}
+		}
 
 		if (isMcpRequest) {
 			return authorizeMcpRequest(request, response, clientIp, hasTokensConfigured, principal);
@@ -346,12 +369,119 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 			ResponseCookie cookie = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, cookieVal)
 					.httpOnly(true)
 					.sameSite("Lax")
+					.secure(request.isSecure())
 					.path("/")
 					.maxAge(properties.getSecurity().getSessionTtlSeconds())
 					.build();
 			response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+			addCsrfCookie(request, response, cookieVal);
 		}
 		return true;
+	}
+
+	private static boolean isMutatingMethod(String method) {
+		return method != null
+				&& !"GET".equalsIgnoreCase(method)
+				&& !"HEAD".equalsIgnoreCase(method)
+				&& !"OPTIONS".equalsIgnoreCase(method);
+	}
+
+	private void addCsrfCookie(HttpServletRequest request, HttpServletResponse response, String sessionCookieVal) {
+		String csrfToken = securityService.createCsrfTokenForSession(sessionCookieVal);
+		ResponseCookie csrfCookie = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, csrfToken)
+				.httpOnly(false)
+				.sameSite("Lax")
+				.secure(request.isSecure())
+				.path("/")
+				.maxAge(properties.getSecurity().getSessionTtlSeconds())
+				.build();
+		response.addHeader(HttpHeaders.SET_COOKIE, csrfCookie.toString());
+	}
+
+	private boolean verifyCsrfForSession(
+			HttpServletRequest request,
+			HttpServletResponse response,
+			String sessionCookieVal) throws IOException {
+		// Layer 1a: Fetch Metadata check (blocks both cross-site and sibling-subdomain same-site attacks)
+		String fetchSite = request.getHeader("Sec-Fetch-Site");
+		if (fetchSite != null && !fetchSite.isBlank()) {
+			String normalizedSite = fetchSite.trim().toLowerCase(java.util.Locale.ROOT);
+			if (!"same-origin".equals(normalizedSite) && !"none".equals(normalizedSite)) {
+				writeJsonError(response, HttpStatus.FORBIDDEN,
+						"CSRF_FORBIDDEN",
+						"Cross-origin or cross-subdomain state-changing request rejected.");
+				return false;
+			}
+		}
+
+		// Layer 1b: Origin / Referer host & port match
+		String origin = request.getHeader(HttpHeaders.ORIGIN);
+		if (origin != null && !origin.isBlank()) {
+			if (!isSameOriginAsRequest(origin, request)) {
+				writeJsonError(response, HttpStatus.FORBIDDEN,
+						"CSRF_FORBIDDEN",
+						"Origin header does not match target host.");
+				return false;
+			}
+		} else {
+			String referer = request.getHeader(HttpHeaders.REFERER);
+			if (referer != null && !referer.isBlank() && !isSameOriginAsRequest(referer, request)) {
+				writeJsonError(response, HttpStatus.FORBIDDEN,
+						"CSRF_FORBIDDEN",
+						"Referer header does not match target host.");
+				return false;
+			}
+		}
+
+		// Layer 2: Session-bound CSRF token (X-CSRF-Token header from HTMX or _csrf form parameter)
+		String providedCsrf = request.getHeader(CollectorSecurityService.CSRF_HEADER_NAME);
+		if (providedCsrf == null || providedCsrf.isBlank()) {
+			providedCsrf = request.getParameter(CollectorSecurityService.CSRF_PARAM_NAME);
+		}
+		if (!securityService.isValidCsrfToken(sessionCookieVal, providedCsrf)) {
+			writeJsonError(response, HttpStatus.FORBIDDEN,
+					"CSRF_FORBIDDEN",
+					"Missing or invalid CSRF token. Reload the page and try again.");
+			return false;
+		}
+		return true;
+	}
+
+	static boolean isSameOriginAsRequest(String headerUrl, HttpServletRequest request) {
+		if (headerUrl == null || headerUrl.isBlank() || "null".equalsIgnoreCase(headerUrl.trim())) {
+			return false;
+		}
+		try {
+			URI uri = URI.create(headerUrl.trim());
+			String uriHost = uri.getHost();
+			if (uriHost == null || uriHost.isBlank()) {
+				return false;
+			}
+			int uriPort = effectivePort(uri.getScheme(), uri.getPort());
+
+			String hostHeader = request.getHeader(HttpHeaders.HOST);
+			if (hostHeader != null && !hostHeader.isBlank()) {
+				URI reqUri = URI.create((request.isSecure() ? "https://" : "http://") + hostHeader.trim());
+				String reqHost = reqUri.getHost();
+				int reqPort = effectivePort(reqUri.getScheme(), reqUri.getPort());
+				if (reqHost != null && !reqHost.isBlank()) {
+					return uriHost.equalsIgnoreCase(reqHost) && uriPort == reqPort;
+				}
+			}
+
+			String reqHost = request.getServerName();
+			int reqPort = effectivePort(request.getScheme(), request.getServerPort());
+			return reqHost != null && uriHost.equalsIgnoreCase(reqHost) && uriPort == reqPort;
+		} catch (Exception e) {
+			return false;
+		}
+	}
+
+	private static int effectivePort(String scheme, int port) {
+		if (port > 0) {
+			return port;
+		}
+		return "https".equalsIgnoreCase(scheme) ? 443 : 80;
 	}
 
 	private static boolean isPublicAssetOrAuthPath(String uri) {
