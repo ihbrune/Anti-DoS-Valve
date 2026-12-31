@@ -124,4 +124,14 @@
         }
         input.value = token;
     }, true);
+    document.addEventListener('formdata', function(e) {
+        const form = e.target;
+        if (!form || form.tagName !== 'FORM') return;
+        const method = (form.getAttribute('method') || 'GET').toUpperCase();
+        if (method === 'GET' || method === 'HEAD') return;
+        const token = readCsrfCookie();
+        if (token && e.formData && !e.formData.get('_csrf')) {
+            e.formData.set('_csrf', token);
+        }
+    });
 })();

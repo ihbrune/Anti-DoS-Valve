@@ -192,11 +192,13 @@
                                 <td style="white-space:nowrap;">
                                     <a th:if="${canEdit}" th:href="@{/notifications(editTargetId=${t.id})}" class="btn btn-sm">Edit</a>
                                     <form th:if="${canEdit}" th:action="@{/notifications/targets/{id}/test(id=${t.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <button type="submit" class="btn btn-sm"
                                             th:text="${deliveryAllowed} ? 'Send Test' : 'Queue Test'">Send Test</button>
                                     </form>
                                     <form th:if="${canEdit}" th:action="@{/notifications/targets/{id}/delete(id=${t.id})}" method="post"
                                         style="display:inline;" onsubmit="return confirm('Delete this webhook target and all its rules?');">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <button type="submit" class="btn btn-sm">Delete</button>
                                     </form>
                                 </td>
@@ -206,6 +208,7 @@
                 </div>
 
                 <form th:if="${canEdit}" th:action="@{/notifications/targets}" method="post" style="border-top:1px solid var(--border-color); padding-top:14px;">
+                    <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                     <input type="hidden" name="id" th:if="${editingTarget != null}" th:value="${editingTarget.id}">
                     <h3 style="margin:0 0 10px 0; font-size:0.95rem;"
                         th:text="${editingTarget != null} ? ('Edit Webhook Target: ' + editingTarget.name) : 'Add Webhook Target'">Add Webhook Target</h3>
@@ -328,19 +331,23 @@
                                 <td style="white-space:nowrap;">
                                     <a th:if="${canEdit}" th:href="@{/notifications(editRuleId=${r.id})}" class="btn btn-sm">Edit</a>
                                     <form th:if="${canEdit}" th:action="@{/notifications/rules/{id}/toggle(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <input type="hidden" name="enabled" th:value="${!r.enabled}">
                                         <button type="submit" class="btn btn-sm" th:text="${r.enabled} ? 'Pause' : 'Enable'">Pause</button>
                                     </form>
                                     <form th:if="${canEdit and !r.isMuted(now)}" th:action="@{/notifications/rules/{id}/mute(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <input type="hidden" name="minutes" value="120">
                                         <button type="submit" class="btn btn-sm">Mute 2h</button>
                                     </form>
                                     <form th:if="${canEdit and r.isMuted(now)}" th:action="@{/notifications/rules/{id}/mute(id=${r.id})}" method="post" style="display:inline;">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <input type="hidden" name="minutes" value="0">
                                         <button type="submit" class="btn btn-sm">Unmute</button>
                                     </form>
                                     <form th:if="${canEdit}" th:action="@{/notifications/rules/{id}/delete(id=${r.id})}" method="post"
                                         style="display:inline;" onsubmit="return confirm('Delete this notification rule?');">
+                                        <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                                         <button type="submit" class="btn btn-sm">Delete</button>
                                     </form>
                                 </td>
@@ -351,6 +358,7 @@
 
                 <form th:if="${canEdit and !#lists.isEmpty(targets)}" th:action="@{/notifications/rules}" method="post"
                     style="border-top:1px solid var(--border-color); padding-top:14px;">
+                    <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                     <input type="hidden" name="id" th:if="${editingRule != null}" th:value="${editingRule.id}">
                     <h3 style="margin:0 0 10px 0; font-size:0.95rem;"
                         th:text="${editingRule != null} ? ('Edit Notification Rule: ' + editingRule.name) : 'Add Notification Rule'">Add Notification Rule</h3>

@@ -94,8 +94,8 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
 			response.setHeader("Strict-Transport-Security",
 					"max-age=" + cfg.getHstsMaxAgeSeconds() + "; includeSubDomains");
 		}
-		if (!isStaticAssetPath(request) && response.getHeader("Cache-Control") == null) {
-			response.setHeader("Cache-Control", "no-store");
+		if (response.getHeader("Cache-Control") == null) {
+			response.setHeader("Cache-Control", isStaticAssetPath(request) ? "no-cache" : "no-store");
 		}
 
 		CspMode mode = cfg.getCspMode();

@@ -36,6 +36,7 @@
                 <span class="badge badge-secondary" th:text="'Effective Mode: ' + ${collectorMode}">FULL</span>
             </div>
             <form method="post" action="/logout" style="margin: 0; flex-shrink: 0;">
+                <input type="hidden" name="_csrf" th:if="${csrfToken != null}" th:value="${csrfToken}">
                 <button type="submit" class="btn btn-sm">Logout</button>
             </form>
         </div>

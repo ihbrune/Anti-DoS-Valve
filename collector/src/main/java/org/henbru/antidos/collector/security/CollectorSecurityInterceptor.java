@@ -32,6 +32,7 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 	public static final String TOKEN_HEADER = "X-AntiDoS-Token";
+	public static final String CSRF_TOKEN_REQUEST_ATTR = "_adc_csrf_token";
 
 	private final CollectorProperties properties;
 	private final CollectorSecurityService securityService;
@@ -160,6 +161,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 		// Enforce Fetch Metadata + Origin/Referer + session-bound CSRF token on cookie-authenticated mutations
 		if (principal != null && principal.authenticatedViaSession() && sessionCookieVal != null) {
+			request.setAttribute(CSRF_TOKEN_REQUEST_ATTR, securityService.createCsrfTokenForSession(sessionCookieVal));
 			if (isMutatingMethod(request.getMethod())) {
 				if (!verifyCsrfForSession(request, response, sessionCookieVal)) {
 					return false;
@@ -402,6 +404,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 
 	private void addCsrfCookie(HttpServletRequest request, HttpServletResponse response, String sessionCookieVal) {
 		String csrfToken = securityService.createCsrfTokenForSession(sessionCookieVal);
+		request.setAttribute(CSRF_TOKEN_REQUEST_ATTR, csrfToken);
 		boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 		ResponseCookie csrfCookie = ResponseCookie.from(CollectorSecurityService.CSRF_COOKIE_NAME, csrfToken)
 				.httpOnly(false)

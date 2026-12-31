@@ -111,5 +111,14 @@ public class GlobalModelAdvice {
 	public boolean aiAgentMode() {
 		return CollectorAuthContext.isAiAgent();
 	}
+
+	@ModelAttribute("csrfToken")
+	public String csrfToken(jakarta.servlet.http.HttpServletRequest request) {
+		if (request == null) {
+			return null;
+		}
+		Object token = request.getAttribute(org.henbru.antidos.collector.security.CollectorSecurityInterceptor.CSRF_TOKEN_REQUEST_ATTR);
+		return token instanceof String s && !s.isBlank() ? s : null;
+	}
 }
 
