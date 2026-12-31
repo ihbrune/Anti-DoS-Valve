@@ -2480,9 +2480,44 @@ public class MitigationService {
 					"No 24h profile found in UA Memory yet. 32-bit FNV-1a hash is " + String.format("0x%08x", uaHash32) + "."));
 		}
 
+		// AUD-13: Guard against 32-bit hash collisions with protected/immune User-Agents on Valves
+		Optional<UserAgentProfile> collidingProtected = findProtectedUaHash32Collision(uaHash32, sha256);
+		if (collidingProtected.isPresent()) {
+			UserAgentProfile other = collidingProtected.get();
+			String otherPreview = other.rawUserAgent() != null && other.rawUserAgent().length() > 90
+					? other.rawUserAgent().substring(0, 90) + "..."
+					: String.valueOf(other.rawUserAgent());
+			warnings.add(new PreflightWarning("CRITICAL", targetLabel,
+					"32-bit UA Hash Collision Risk (" + String.format("0x%08x", uaHash32)
+							+ "): Shares the same 32-bit hash with protected/legitimate User-Agent '" + otherPreview
+							+ "' (" + other.effectiveAutoVerdict().displayName() + ", override=" + other.effectiveOverride().name()
+							+ "). Pushing this rule would also block unauthenticated visitors using that legitimate User-Agent."));
+		}
+
 		boolean safe = warnings.stream().noneMatch(w -> "CRITICAL".equalsIgnoreCase(w.severity()));
 		return new UaPreflightCheckResult(effectiveRaw, sha256, uaHash32, browserFamily, true, alreadyBlocked,
 				warnings, obsReqs24h, authReqs24h, authSamples24h, autoVerdictName, manualOverrideName, safe);
+	}
+
+	Optional<UserAgentProfile> findProtectedUaHash32Collision(int uaHash32, String selfSha256) {
+		if (uaMemoryRepository == null || uaHash32 == 0) {
+			return Optional.empty();
+		}
+		List<UserAgentProfile> sameHashProfiles = uaMemoryRepository.findByUaHashes32(List.of(uaHash32), 25);
+		for (UserAgentProfile other : sameHashProfiles) {
+			if (other == null || (selfSha256 != null && selfSha256.equals(other.userAgentHash()))) {
+				continue;
+			}
+			boolean isProtected = other.effectiveOverride() == UserAgentManualOverride.ALWAYS_ALLOW
+					|| other.effectiveAutoVerdict().isImmune()
+					|| other.last24hAuthRequests() > 0L
+					|| other.last24hAuthSamples() > 0
+					|| other.last24hInternalRequests() > 0L;
+			if (isProtected) {
+				return Optional.of(other);
+			}
+		}
+		return Optional.empty();
 	}
 
 	public MitigationUaRule createOrUpdateUaBlock(
@@ -2916,6 +2951,14 @@ public class MitigationService {
 				}
 
 				if (matchReason == null) {
+					continue;
+				}
+
+				Optional<UserAgentProfile> hashCollision = findProtectedUaHash32Collision(p.uaHash32(), p.userAgentHash());
+				if (hashCollision.isPresent()) {
+					log.warn("[AUTO-UA] Skipping candidate '{}' (0x{}): 32-bit hash collides with protected UA '{}'",
+							p.rawUserAgent(), String.format("%08x", p.uaHash32()), hashCollision.get().rawUserAgent());
+					skippedProtected++;
 					continue;
 				}
 				evaluated++;

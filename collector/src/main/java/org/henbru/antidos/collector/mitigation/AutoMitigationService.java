@@ -1311,15 +1311,21 @@ public class AutoMitigationService {
 		}
 		String slash16Like = octets[0] + "." + octets[1] + ".%";
 		Set<Long> safeProtected = protectedAsns != null ? protectedAsns : Set.of();
+		double maxReturningPct = properties != null && properties.getAutoMitigation() != null
+				? properties.getAutoMitigation().getMaxReturningRatioPct()
+				: 5.0;
 		boolean[] unsafe = {false};
 		String[] reason = {null};
 		try {
 			jdbcTemplate.query("""
-					SELECT subnet_group, asn, COALESCE(SUM(authenticated_requests), 0) AS auth_reqs
+					SELECT subnet_group, asn, client_type,
+					       COALESCE(SUM(authenticated_requests), 0) AS auth_reqs,
+					       COALESCE(SUM(returning_requests), 0) AS returning_reqs,
+					       COALESCE(SUM(total_requests), 0) AS total_reqs
 					FROM client_subnet_rollups
 					WHERE bucket_start >= ?
 					  AND subnet_group LIKE ?
-					GROUP BY subnet_group, asn
+					GROUP BY subnet_group, asn, client_type
 					""",
 					rs -> {
 						if (unsafe[0]) {
@@ -1331,6 +1337,9 @@ public class AutoMitigationService {
 							return;
 						}
 						long authReqs = rs.getLong("auth_reqs");
+						long returningReqs = rs.getLong("returning_reqs");
+						long totalReqs = rs.getLong("total_reqs");
+						String clientType = rs.getString("client_type");
 						long asnVal = rs.getLong("asn");
 						boolean hasAsn = !rs.wasNull();
 						if (authReqs > 0) {
@@ -1339,6 +1348,16 @@ public class AutoMitigationService {
 						} else if (hasAsn && safeProtected.contains(asnVal)) {
 							unsafe[0] = true;
 							reason[0] = "protected ASN " + asnVal + " in " + subnet;
+						} else if ("SEARCH_ENGINE".equalsIgnoreCase(clientType)
+								|| "AI_CRAWLER".equalsIgnoreCase(clientType)
+								|| "INTERNAL_NETWORK".equalsIgnoreCase(clientType)
+								|| "PRIVATE_NETWORK".equalsIgnoreCase(clientType)) {
+							unsafe[0] = true;
+							reason[0] = "protected client_type " + clientType + " in " + subnet;
+						} else if (totalReqs > 0 && ((returningReqs * 100.0) / totalReqs) > maxReturningPct) {
+							unsafe[0] = true;
+							reason[0] = String.format(Locale.US, "returning visitor ratio %.1f%% > %.1f%% in %s",
+									(returningReqs * 100.0) / totalReqs, maxReturningPct, subnet);
 						}
 					},
 					java.sql.Timestamp.from(safetyCutoff),
