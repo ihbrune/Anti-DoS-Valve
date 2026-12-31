@@ -1011,7 +1011,7 @@ public class NotificationDispatcherService {
 					.uri(URI.create(resolvedUrl))
 					.timeout(Duration.ofSeconds(timeoutSec))
 					.header("Content-Type", "application/json; charset=UTF-8")
-					.header("User-Agent", "Anti-DoS-Collector/2.4.0")
+					.header("User-Agent", "Anti-DoS-Collector/2.5.0")
 					.POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
 					.build();
 

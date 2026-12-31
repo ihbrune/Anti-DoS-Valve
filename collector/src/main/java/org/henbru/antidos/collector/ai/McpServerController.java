@@ -575,7 +575,7 @@ public class McpServerController {
 
 		Map<String, Object> serverInfo = Map.of(
 				"name", "anti-dos-collector",
-				"version", "2.4.0"
+				"version", "2.5.0"
 		);
 		Map<String, Object> result = new LinkedHashMap<>();
 		result.put("resultType", "complete");
@@ -622,7 +622,7 @@ public class McpServerController {
 		result.put("capabilities", buildServerCapabilities());
 		result.put("serverInfo", Map.of(
 				"name", "anti-dos-collector",
-				"version", "2.4.0"
+				"version", "2.5.0"
 		));
 		result.put("instructions", SERVER_INSTRUCTIONS);
 		return result;
