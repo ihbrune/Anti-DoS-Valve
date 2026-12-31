@@ -312,19 +312,24 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 	}
 
 	public static boolean isLoopbackOrigin(String origin) {
+		if (origin == null || origin.isBlank()) {
+			return false;
+		}
 		try {
 			URI parsed = URI.create(origin.trim());
+			String scheme = parsed.getScheme();
+			if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+				return false;
+			}
 			String host = parsed.getHost();
 			if (host == null || host.isBlank()) {
 				return false;
 			}
 			String normalized = host.trim();
-			if (normalized.startsWith("[") && normalized.endsWith("]")) {
+			if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
 				normalized = normalized.substring(1, normalized.length() - 1);
 			}
 			return "localhost".equalsIgnoreCase(normalized)
-					|| "127.0.0.1".equals(normalized)
-					|| "::1".equals(normalized)
 					|| CollectorSecurityService.isLoopbackAddress(normalized);
 		} catch (Exception e) {
 			return false;

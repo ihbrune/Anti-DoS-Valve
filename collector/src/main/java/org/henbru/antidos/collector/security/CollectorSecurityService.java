@@ -261,14 +261,84 @@ public class CollectorSecurityService {
 		failureTracker.clear();
 	}
 
+	/**
+	 * Syntactically checks whether {@code remoteAddr} is an IPv4 ({@code 127.0.0.0/8}) or
+	 * IPv6 ({@code ::1}, {@code 0:0:0:0:0:0:0:1}, {@code ::ffff:127.x.x.x}) loopback IP literal.
+	 * <p>
+	 * Never performs DNS resolution, preventing DNS-rebinding bypasses and unauthenticated
+	 * outbound DNS lookups when called with untrusted hostnames.
+	 */
 	public static boolean isLoopbackAddress(String remoteAddr) {
 		if (remoteAddr == null || remoteAddr.isBlank()) {
 			return false;
 		}
+		String host = remoteAddr.trim();
+		if (host.startsWith("[") && host.endsWith("]") && host.length() > 2) {
+			host = host.substring(1, host.length() - 1);
+		}
+		int zoneIdx = host.indexOf('%');
+		if (zoneIdx >= 0) {
+			host = host.substring(0, zoneIdx);
+		}
+		if (host.isEmpty()) {
+			return false;
+		}
+		if (host.indexOf(':') < 0) {
+			return isLoopbackIpv4Literal(host);
+		}
+		// Syntactic IPv6 literal guard: only hex digits, ':' and '.' (so InetAddress.getByName never hits DNS)
+		for (int i = 0; i < host.length(); i++) {
+			char c = host.charAt(i);
+			boolean valid = (c >= '0' && c <= '9')
+					|| (c >= 'a' && c <= 'f')
+					|| (c >= 'A' && c <= 'F')
+					|| c == ':' || c == '.';
+			if (!valid) {
+				return false;
+			}
+		}
 		try {
-			return InetAddress.getByName(remoteAddr.trim()).isLoopbackAddress();
+			return InetAddress.getByName(host).isLoopbackAddress();
 		} catch (Exception e) {
 			return false;
 		}
+	}
+
+	private static boolean isLoopbackIpv4Literal(String host) {
+		int len = host.length();
+		if (len < 7 || len > 15) {
+			return false;
+		}
+		int part = 0;
+		int value = 0;
+		int digits = 0;
+		int firstOctet = -1;
+		for (int i = 0; i <= len; i++) {
+			char c = (i < len) ? host.charAt(i) : '.';
+			if (c == '.') {
+				if (digits == 0 || value > 255) {
+					return false;
+				}
+				if (part == 0) {
+					firstOctet = value;
+				}
+				part++;
+				value = 0;
+				digits = 0;
+			} else if (c >= '0' && c <= '9') {
+				// Reject leading zeros (e.g. 0177.0.0.1 octal ambiguity)
+				if (digits > 0 && value == 0) {
+					return false;
+				}
+				value = value * 10 + (c - '0');
+				digits++;
+				if (digits > 3) {
+					return false;
+				}
+			} else {
+				return false;
+			}
+		}
+		return part == 4 && firstOctet == 127;
 	}
 }

@@ -865,6 +865,38 @@ class CollectorSecurityAndApiTest {
 		assertEquals(0, logoutRes.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME).getMaxAge());
 	}
 
+	@Test
+	void testLoopbackOriginAndAddressAreStrictlySyntacticWithoutDnsResolution() {
+		// Allowed syntactic loopback origins
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("http://localhost:8090"));
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("https://localhost"));
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("http://127.0.0.1:6274"));
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("http://127.0.1.1:8090"));
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("http://[::1]:8090"));
+		assertTrue(CollectorSecurityInterceptor.isLoopbackOrigin("http://[0:0:0:0:0:0:0:1]:8090"));
+
+		// Rejected: DNS-rebinding / wildcard domains, non-http schemes, private/public IPs, octal ambiguity
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://127.0.0.1.nip.io"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://localtest.me:8090"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://localhost.evil.example"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("file://localhost"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("null"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://192.168.1.1:8090"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://10.0.0.1:8090"));
+		assertFalse(CollectorSecurityInterceptor.isLoopbackOrigin("http://0177.0.0.1:8090"));
+
+		// isLoopbackAddress accepts only IP literals, never hostnames
+		assertTrue(CollectorSecurityService.isLoopbackAddress("127.0.0.1"));
+		assertTrue(CollectorSecurityService.isLoopbackAddress("127.255.255.254"));
+		assertTrue(CollectorSecurityService.isLoopbackAddress("::1"));
+		assertTrue(CollectorSecurityService.isLoopbackAddress("0:0:0:0:0:0:0:1"));
+		assertTrue(CollectorSecurityService.isLoopbackAddress("::ffff:127.0.0.1"));
+		assertFalse(CollectorSecurityService.isLoopbackAddress("localhost"));
+		assertFalse(CollectorSecurityService.isLoopbackAddress("127.0.0.1.nip.io"));
+		assertFalse(CollectorSecurityService.isLoopbackAddress("192.168.1.10"));
+		assertFalse(CollectorSecurityService.isLoopbackAddress("0177.0.0.1"));
+	}
+
 	private Cookie loginSessionCookie(String token) throws Exception {
 		MvcResult loginRes = mockMvc.perform(post("/login")
 				.param("token", token))
