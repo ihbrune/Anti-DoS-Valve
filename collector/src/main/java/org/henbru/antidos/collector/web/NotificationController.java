@@ -212,8 +212,9 @@ public class NotificationController {
 			redirect.addFlashAttribute("errorMsg", "Target name is required.");
 			return "redirect:/notifications";
 		}
-		if (!NotificationDispatcherService.isValidWebhookUrl(trimmedUrl)) {
-			redirect.addFlashAttribute("errorMsg", "Webhook URL must start with https://, http://, or env:VARIABLE_NAME.");
+		java.util.Optional<String> urlError = dispatcher.validateConfiguredWebhookUrl(trimmedUrl);
+		if (urlError.isPresent()) {
+			redirect.addFlashAttribute("errorMsg", urlError.get());
 			return "redirect:/notifications";
 		}
 

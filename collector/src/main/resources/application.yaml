@@ -220,6 +220,7 @@ collector:
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
+    allow-private-targets: ${COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS:false}
     # Deprecated fallback: prefer top-level collector.proxy above
     proxy:
       enabled: ${COLLECTOR_NOTIFICATION_PROXY_ENABLED:false}

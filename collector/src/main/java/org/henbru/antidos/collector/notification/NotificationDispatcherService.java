@@ -2,15 +2,20 @@ package org.henbru.antidos.collector.notification;
 
 import java.io.IOException;
 import java.net.Authenticator;
+import java.net.Inet4Address;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
 import java.net.Proxy;
 import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -54,7 +59,24 @@ public class NotificationDispatcherService {
 
 	private static final Logger log = LoggerFactory.getLogger(NotificationDispatcherService.class);
 	private static final int MAX_BUFFERED_DIGEST_EVENTS = 100;
+	private static final int MAX_WEBHOOK_RESPONSE_BYTES = 16 * 1024;
 	private static final Pattern ENV_VAR_PATTERN = Pattern.compile("^env:[A-Za-z_][A-Za-z0-9_]*$");
+	private static final Set<String> ALWAYS_BLOCKED_HOSTS = Set.of(
+			"metadata.google.internal",
+			"metadata.goog",
+			"metadata",
+			"instance-data"
+	);
+	private static final Set<String> LOCAL_HOSTNAMES = Set.of(
+			"localhost",
+			"ip6-localhost",
+			"ip6-loopback"
+	);
+
+	@FunctionalInterface
+	interface HostResolver {
+		InetAddress[] resolve(String host) throws UnknownHostException;
+	}
 
 	private final CollectorProperties properties;
 	private final NotificationRepository repository;
@@ -62,6 +84,7 @@ public class NotificationDispatcherService {
 	private final ObjectMapper objectMapper;
 	private final HttpClient httpClient;
 	private final ZoneId zoneId;
+	private final HostResolver hostResolver;
 
 	public record DispatchResult(boolean delivered, int statusCode, String message) {}
 
@@ -71,7 +94,7 @@ public class NotificationDispatcherService {
 			NotificationRepository repository,
 			@Autowired(required = false) HeartbeatRepository heartbeatRepository,
 			ObjectMapper objectMapper) {
-		this(properties, repository, heartbeatRepository, objectMapper, buildHttpClient(properties), ZoneId.systemDefault());
+		this(properties, repository, heartbeatRepository, objectMapper, buildHttpClient(properties), ZoneId.systemDefault(), InetAddress::getAllByName);
 	}
 
 	public NotificationDispatcherService(
@@ -81,12 +104,24 @@ public class NotificationDispatcherService {
 			ObjectMapper objectMapper,
 			HttpClient httpClient,
 			ZoneId zoneId) {
+		this(properties, repository, heartbeatRepository, objectMapper, httpClient, zoneId, InetAddress::getAllByName);
+	}
+
+	NotificationDispatcherService(
+			CollectorProperties properties,
+			NotificationRepository repository,
+			HeartbeatRepository heartbeatRepository,
+			ObjectMapper objectMapper,
+			HttpClient httpClient,
+			ZoneId zoneId,
+			HostResolver hostResolver) {
 		this.properties = properties;
 		this.repository = repository;
 		this.heartbeatRepository = heartbeatRepository;
 		this.objectMapper = objectMapper;
 		this.httpClient = httpClient;
 		this.zoneId = zoneId != null ? zoneId : ZoneId.systemDefault();
+		this.hostResolver = hostResolver != null ? hostResolver : InetAddress::getAllByName;
 	}
 
 	/**
@@ -478,22 +513,246 @@ public class NotificationDispatcherService {
 		return properties.getMode().isBackgroundProcessingEnabled();
 	}
 
+	public boolean isAllowPrivateTargets() {
+		return properties.getNotification() != null && properties.getNotification().isAllowPrivateTargets();
+	}
+
+	/**
+	 * Validates a configured webhook URL (including {@code env:VAR_NAME} references) against the
+	 * active {@code collector.notification.allow-private-targets} SSRF and scheme policy.
+	 *
+	 * @return empty if valid, or a user-facing rejection reason if disallowed
+	 */
+	public Optional<String> validateConfiguredWebhookUrl(String url) {
+		return validateWebhookUrl(url, isAllowPrivateTargets(), true, true);
+	}
+
+	/**
+	 * Validates a resolved webhook URL (no {@code env:} prefix) right before outbound delivery.
+	 */
+	Optional<String> validateResolvedWebhookUrl(String url) {
+		return validateWebhookUrl(url, isAllowPrivateTargets(), false, true);
+	}
+
 	public static boolean isValidWebhookUrl(String url) {
+		return isValidWebhookUrl(url, false);
+	}
+
+	public static boolean isValidWebhookUrl(String url, boolean allowPrivateTargets) {
+		return validateWebhookUrl(url, allowPrivateTargets, true, false, InetAddress::getAllByName).isEmpty();
+	}
+
+	private Optional<String> validateWebhookUrl(
+			String url,
+			boolean allowPrivateTargets,
+			boolean allowEnvRef,
+			boolean resolveDns) {
+		return validateWebhookUrl(url, allowPrivateTargets, allowEnvRef, resolveDns, hostResolver);
+	}
+
+	static Optional<String> validateWebhookUrl(
+			String url,
+			boolean allowPrivateTargets,
+			boolean allowEnvRef,
+			boolean resolveDns,
+			HostResolver resolver) {
 		if (url == null || url.isBlank()) {
-			return false;
+			return Optional.of("Webhook URL must not be empty.");
 		}
 		String trimmed = url.trim();
-		if (ENV_VAR_PATTERN.matcher(trimmed).matches()) {
-			return true;
+		if (allowEnvRef && ENV_VAR_PATTERN.matcher(trimmed).matches()) {
+			return Optional.empty();
+		}
+		URI uri;
+		try {
+			uri = URI.create(trimmed);
+		} catch (Exception e) {
+			return Optional.of("Invalid webhook URL syntax.");
+		}
+		String scheme = uri.getScheme();
+		if (scheme == null) {
+			return Optional.of("Webhook URL must include a scheme (https://).");
+		}
+		boolean isHttps = scheme.equalsIgnoreCase("https");
+		boolean isHttp = scheme.equalsIgnoreCase("http");
+		if (!isHttps && !(isHttp && allowPrivateTargets)) {
+			if (isHttp) {
+				return Optional.of("Plain http:// webhook URLs are disabled by default. Use https:// or enable collector.notification.allow-private-targets for local development.");
+			}
+			return Optional.of(allowPrivateTargets
+					? "Webhook URL must start with https://, http://, or env:VARIABLE_NAME."
+					: "Webhook URL must start with https:// or env:VARIABLE_NAME.");
+		}
+		if (uri.getUserInfo() != null && !uri.getUserInfo().isBlank()) {
+			return Optional.of("Webhook URL must not contain embedded user credentials.");
+		}
+		String rawHost = uri.getHost();
+		if (rawHost == null || rawHost.isBlank()) {
+			return Optional.of("Webhook URL must contain a valid host.");
+		}
+		String host = normalizeHost(rawHost);
+		if (host.isEmpty()) {
+			return Optional.of("Webhook URL must contain a valid host.");
+		}
+		if (ALWAYS_BLOCKED_HOSTS.contains(host)) {
+			return Optional.of("Webhook target host is blocked (cloud metadata / reserved address).");
+		}
+		if (!allowPrivateTargets && isLocalHostname(host)) {
+			return Optional.of("Local and private webhook targets are disabled by default. Enable collector.notification.allow-private-targets for local development.");
+		}
+
+		InetAddress literalAddr = parseIpLiteral(host);
+		if (literalAddr != null) {
+			return validateResolvedAddress(literalAddr, allowPrivateTargets);
+		}
+
+		if (resolveDns && resolver != null) {
+			try {
+				InetAddress[] addresses = resolver.resolve(host);
+				if (addresses != null) {
+					for (InetAddress addr : addresses) {
+						Optional<String> rejected = validateResolvedAddress(addr, allowPrivateTargets);
+						if (rejected.isPresent()) {
+							return rejected;
+						}
+					}
+				}
+			} catch (UnknownHostException ignored) {
+				// Host may only be resolvable via an outbound proxy or on the HEADLESS delivery node.
+			}
+		}
+		return Optional.empty();
+	}
+
+	private static String normalizeHost(String rawHost) {
+		String h = rawHost.trim().toLowerCase(Locale.ROOT);
+		if (h.startsWith("[") && h.endsWith("]") && h.length() > 2) {
+			h = h.substring(1, h.length() - 1);
+		}
+		int zoneIdx = h.indexOf('%');
+		if (zoneIdx >= 0) {
+			h = h.substring(0, zoneIdx);
+		}
+		while (h.endsWith(".")) {
+			h = h.substring(0, h.length() - 1);
+		}
+		return h;
+	}
+
+	private static boolean isLocalHostname(String host) {
+		return LOCAL_HOSTNAMES.contains(host)
+				|| host.endsWith(".localhost")
+				|| host.endsWith(".local")
+				|| host.endsWith(".localdomain")
+				|| host.endsWith(".internal");
+	}
+
+	private static InetAddress parseIpLiteral(String host) {
+		// Detect IPv6 literal (contains ':') or IPv4 literal (digits and dots, or numeric/hex/octal single-token IPv4)
+		boolean looksLikeIpv6 = host.indexOf(':') >= 0;
+		boolean looksLikeIpv4 = !looksLikeIpv6 && host.matches("^[0-9a-fA-FxX.]+$") && host.matches(".*\\d.*");
+		if (!looksLikeIpv6 && !looksLikeIpv4) {
+			return null;
 		}
 		try {
-			URI uri = URI.create(trimmed);
-			String scheme = uri.getScheme();
-			return scheme != null && (scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
-					&& uri.getHost() != null && !uri.getHost().isBlank();
-		} catch (Exception e) {
+			return InetAddress.getByName(host);
+		} catch (UnknownHostException e) {
+			return null;
+		}
+	}
+
+	static Optional<String> validateResolvedAddress(InetAddress addr, boolean allowPrivateTargets) {
+		if (addr == null) {
+			return Optional.of("Webhook target address could not be resolved.");
+		}
+		byte[] bytes = addr.getAddress();
+		// Always block link-local (169.254.0.0/16, fe80::/10), unspecified (0.0.0.0, ::), multicast, and cloud metadata IPs
+		if (addr.isLinkLocalAddress() || addr.isAnyLocalAddress() || addr.isMulticastAddress() || isCloudMetadataAddress(bytes)) {
+			return Optional.of("Webhook target resolves to a blocked link-local, metadata, or reserved address.");
+		}
+		// Unwrap IPv4-mapped IPv6 (::ffff:a.b.c.d) for consistent IPv4 checks
+		byte[] v4 = extractIpv4Bytes(addr);
+		if (v4 != null) {
+			int b0 = v4[0] & 0xFF;
+			int b1 = v4[1] & 0xFF;
+			if (b0 == 0 || (b0 == 169 && b1 == 254) || b0 >= 224) {
+				return Optional.of("Webhook target resolves to a blocked link-local, metadata, or reserved address.");
+			}
+			if (!allowPrivateTargets) {
+				boolean isLoopback = (b0 == 127);
+				boolean isRfc1918 = (b0 == 10)
+						|| (b0 == 172 && b1 >= 16 && b1 <= 31)
+						|| (b0 == 192 && b1 == 168);
+				boolean isCgnat = (b0 == 100 && b1 >= 64 && b1 <= 127);
+				if (isLoopback || isRfc1918 || isCgnat) {
+					return Optional.of("Local and private webhook targets are disabled by default. Enable collector.notification.allow-private-targets for local development.");
+				}
+			}
+			return Optional.empty();
+		}
+		if (!allowPrivateTargets) {
+			if (addr.isLoopbackAddress() || addr.isSiteLocalAddress()) {
+				return Optional.of("Local and private webhook targets are disabled by default. Enable collector.notification.allow-private-targets for local development.");
+			}
+			if (addr instanceof Inet6Address && bytes.length == 16) {
+				int b0 = bytes[0] & 0xFF;
+				// fc00::/7 (Unique Local Address)
+				if ((b0 & 0xFE) == 0xFC) {
+					return Optional.of("Local and private webhook targets are disabled by default. Enable collector.notification.allow-private-targets for local development.");
+				}
+			}
+		}
+		return Optional.empty();
+	}
+
+	private static boolean isCloudMetadataAddress(byte[] bytes) {
+		if (bytes == null) {
 			return false;
 		}
+		// AWS IPv6 IMDS: fd00:ec2::254
+		if (bytes.length == 16) {
+			return (bytes[0] & 0xFF) == 0xFD && (bytes[1] & 0xFF) == 0x00
+					&& (bytes[2] & 0xFF) == 0x0E && (bytes[3] & 0xFF) == 0xC2
+					&& bytes[4] == 0 && bytes[5] == 0 && bytes[6] == 0 && bytes[7] == 0
+					&& bytes[8] == 0 && bytes[9] == 0 && bytes[10] == 0 && bytes[11] == 0
+					&& bytes[12] == 0 && bytes[13] == 0
+					&& (bytes[14] & 0xFF) == 0x02 && (bytes[15] & 0xFF) == 0x54;
+		}
+		return false;
+	}
+
+	private static byte[] extractIpv4Bytes(InetAddress addr) {
+		if (addr instanceof Inet4Address) {
+			return addr.getAddress();
+		}
+		if (addr instanceof Inet6Address) {
+			byte[] b = addr.getAddress();
+			if (b.length == 16) {
+				boolean mapped = true;
+				for (int i = 0; i < 10; i++) {
+					if (b[i] != 0) {
+						mapped = false;
+						break;
+					}
+				}
+				if (mapped && (b[10] & 0xFF) == 0xFF && (b[11] & 0xFF) == 0xFF) {
+					return new byte[] { b[12], b[13], b[14], b[15] };
+				}
+			}
+		}
+		return null;
+	}
+
+	private static HttpResponse.BodyHandler<String> boundedStringBodyHandler(int maxBytes) {
+		return responseInfo -> HttpResponse.BodySubscribers.mapping(
+				HttpResponse.BodySubscribers.ofByteArray(),
+				bytes -> {
+					if (bytes == null || bytes.length == 0) {
+						return "";
+					}
+					int len = Math.min(bytes.length, maxBytes);
+					return new String(bytes, 0, len, StandardCharsets.UTF_8);
+				});
 	}
 
 	public String resolveWebhookUrl(String configured) {
@@ -724,7 +983,7 @@ public class NotificationDispatcherService {
 		String resolvedUrl = resolveWebhookUrl(target.webhookUrl());
 		if (resolvedUrl == null || resolvedUrl.isBlank()) {
 			String msg = target.usesEnvReference()
-					? "Environment variable not set for " + target.webhookUrl()
+					? "Webhook target could not be resolved or is disallowed by policy"
 					: "Webhook URL is empty";
 			if (!skipLogInsert) {
 				repository.insertDeliveryLog(target.id(), ruleId, eventType, "FAILED", null,
@@ -732,12 +991,16 @@ public class NotificationDispatcherService {
 			}
 			return new DispatchResult(false, 0, msg);
 		}
-		if (!isValidWebhookUrl(resolvedUrl)) {
-			String msg = "Invalid webhook URL scheme or host";
+		Optional<String> urlError = validateResolvedWebhookUrl(resolvedUrl);
+		if (urlError.isPresent()) {
+			String msg = target.usesEnvReference()
+					? "Webhook target could not be resolved or is disallowed by policy"
+					: urlError.get();
 			if (!skipLogInsert) {
 				repository.insertDeliveryLog(target.id(), ruleId, eventType, "FAILED", null,
 						target.name(), summary, msg, requestedBy, Instant.now());
 			}
+			log.warn("Blocked webhook '{}' to '{}': {}", eventType, target.name(), urlError.get());
 			return new DispatchResult(false, 0, msg);
 		}
 
@@ -752,27 +1015,35 @@ public class NotificationDispatcherService {
 					.POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
 					.build();
 
-			HttpResponse<String> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			HttpResponse<String> resp = httpClient.send(request, boundedStringBodyHandler(MAX_WEBHOOK_RESPONSE_BYTES));
 			boolean ok = resp.statusCode() >= 200 && resp.statusCode() < 300;
-			String err = ok ? null : ("HTTP " + resp.statusCode() + (resp.body() != null && !resp.body().isBlank() ? ": " + truncate(resp.body().trim(), 200) : ""));
+			String statusOnlyMsg = "HTTP " + resp.statusCode();
+			String err = ok ? null : statusOnlyMsg;
 			if (!skipLogInsert) {
 				repository.insertDeliveryLog(target.id(), ruleId, eventType, ok ? "SENT" : "FAILED",
 						resp.statusCode(), target.name(), summary, err, requestedBy, Instant.now());
 			}
 			if (ok) {
 				log.debug("Webhook '{}' delivered to '{}' (HTTP {})", eventType, target.name(), resp.statusCode());
-				return new DispatchResult(true, resp.statusCode(), "HTTP " + resp.statusCode());
+				return new DispatchResult(true, resp.statusCode(), statusOnlyMsg);
 			}
-			log.warn("Webhook '{}' to '{}' returned {}", eventType, target.name(), err);
-			return new DispatchResult(false, resp.statusCode(), err);
+			String bodySnippet = (resp.body() != null && !resp.body().isBlank()) ? truncate(resp.body().trim(), 200) : "";
+			if (!bodySnippet.isEmpty()) {
+				log.warn("Webhook '{}' to '{}' returned {} (response body omitted from UI/DB: {})",
+						eventType, target.name(), statusOnlyMsg, bodySnippet);
+			} else {
+				log.warn("Webhook '{}' to '{}' returned {}", eventType, target.name(), statusOnlyMsg);
+			}
+			return new DispatchResult(false, resp.statusCode(), statusOnlyMsg);
 		} catch (Exception e) {
 			String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+			String publicMsg = "Webhook delivery failed (" + e.getClass().getSimpleName() + ")";
 			if (!skipLogInsert) {
 				repository.insertDeliveryLog(target.id(), ruleId, eventType, "FAILED", null,
-						target.name(), summary, truncate(msg, 240), requestedBy, Instant.now());
+						target.name(), summary, publicMsg, requestedBy, Instant.now());
 			}
 			log.warn("Webhook '{}' to '{}' failed: {}", eventType, target.name(), msg);
-			return new DispatchResult(false, 0, msg);
+			return new DispatchResult(false, 0, publicMsg);
 		}
 	}
 

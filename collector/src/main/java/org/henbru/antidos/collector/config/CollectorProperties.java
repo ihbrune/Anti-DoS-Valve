@@ -551,6 +551,7 @@ public class CollectorProperties {
 		private int deliveryLogRetentionDays = 7;
 		private int connectTimeoutSeconds = 5;
 		private int requestTimeoutSeconds = 8;
+		private boolean allowPrivateTargets = false;
 		private ProxyConfig proxy = new ProxyConfig();
 
 		public int getDeliveryLogRetentionDays() { return deliveryLogRetentionDays; }
@@ -559,6 +560,8 @@ public class CollectorProperties {
 		public void setConnectTimeoutSeconds(int connectTimeoutSeconds) { this.connectTimeoutSeconds = Math.max(1, connectTimeoutSeconds); }
 		public int getRequestTimeoutSeconds() { return requestTimeoutSeconds; }
 		public void setRequestTimeoutSeconds(int requestTimeoutSeconds) { this.requestTimeoutSeconds = Math.max(1, requestTimeoutSeconds); }
+		public boolean isAllowPrivateTargets() { return allowPrivateTargets; }
+		public void setAllowPrivateTargets(boolean allowPrivateTargets) { this.allowPrivateTargets = allowPrivateTargets; }
 		public ProxyConfig getProxy() { return proxy; }
 		public void setProxy(ProxyConfig proxy) { this.proxy = proxy != null ? proxy : new ProxyConfig(); }
 	}

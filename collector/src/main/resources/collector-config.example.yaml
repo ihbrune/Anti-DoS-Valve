@@ -424,6 +424,22 @@ collector:
   #   # Environment variable form: COLLECTOR_MCP_SQL_ALLOWED_ROLES=ADMIN,OPERATOR,VIEWER
 
   # ---------------------------------------------------------------------------
+  # Outbound Webhook Notifications (/notifications)
+  # ---------------------------------------------------------------------------
+  # notification:
+  #   delivery-log-retention-days: 7
+  #   connect-timeout-seconds: 5
+  #   request-timeout-seconds: 8
+  #   # SSRF protection (default: false):
+  #   # By default, webhook targets must use https:// and resolve to public internet addresses
+  #   # (loopback, RFC 1918 private networks, IPv6 ULA, and link-local/cloud metadata are blocked).
+  #   # Set to true ONLY in local development or trusted internal staging environments where a local
+  #   # Collector forwards webhooks to another local/internal service (enables http://, localhost, and
+  #   # RFC 1918 targets; cloud metadata / link-local 169.254.0.0/16 & fe80::/10 remain always blocked).
+  #   # Environment variable: COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS=true
+  #   allow-private-targets: false
+
+  # ---------------------------------------------------------------------------
   # Collector Self-Protection (Embedded Tomcat AntiDoSValve)
   # ---------------------------------------------------------------------------
   self-protection:

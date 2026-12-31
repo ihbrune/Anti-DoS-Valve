@@ -946,6 +946,7 @@ Webhook targets and alert rules are managed live via **`/notifications`**. Trans
 | `notification.delivery-log-retention-days` | `COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS` | `7` | Retention period (in days) for persisted webhook delivery log records (`notification_delivery_log`). |
 | `notification.connect-timeout-seconds` | `COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS` | `5` | TCP/TLS connect timeout (in seconds) for outbound webhook deliveries. |
 | `notification.request-timeout-seconds` | `COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS` | `8` | HTTP request timeout (in seconds) waiting for webhook endpoint responses. |
+| `notification.allow-private-targets` | `COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS` | `false` | SSRF protection toggle. By default (`false`), webhook targets must use `https://` and resolve to public internet addresses (loopback, RFC 1918 private ranges, IPv6 ULA, and link-local/metadata addresses are blocked). Enable (`true`) only in local development or trusted internal setups where webhooks target a local/private service over `http://` or `https://` (link-local / cloud metadata addresses remain always blocked). |
 
 ### SQLite Storage Maintenance & Compaction
 
@@ -1417,6 +1418,8 @@ collector:
     delivery-log-retention-days: ${COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS:7}
     connect-timeout-seconds: ${COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS:5}
     request-timeout-seconds: ${COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS:8}
+    # Opt-in for local dev / internal webhook relays (enables http://, localhost, and RFC 1918 targets)
+    allow-private-targets: ${COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS:false}
 ```
 
 | Property | Environment Variable | Default | Description |
@@ -1430,13 +1433,14 @@ collector:
 | `collector.notification.delivery-log-retention-days` | `COLLECTOR_NOTIFICATION_LOG_RETENTION_DAYS` | `7` | Retention window for `notification_delivery_log` entries purged during nightly cleanup. |
 | `collector.notification.connect-timeout-seconds` | `COLLECTOR_NOTIFICATION_CONNECT_TIMEOUT_SECONDS` | `5` | TCP/TLS connect timeout for outbound webhook requests. |
 | `collector.notification.request-timeout-seconds` | `COLLECTOR_NOTIFICATION_REQUEST_TIMEOUT_SECONDS` | `8` | Total HTTP request timeout per webhook delivery. |
+| `collector.notification.allow-private-targets` | `COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS` | `false` | Opt-in for local development / internal webhook relays. When `false` (default), only `https://` public targets are allowed and loopback/private/link-local addresses are blocked to prevent SSRF. When `true`, `http://`, `localhost`, and RFC 1918 / ULA targets are permitted (link-local / cloud metadata addresses remain always blocked). |
 
 > **Backward Compatibility:** If `collector.proxy` is disabled, the legacy `collector.notification.proxy` block is still honored as a fallback.
 
 ### 2. Keeping Webhook URLs Out of the Database (`env:VAR_NAME`)
 When creating a target in `/notifications`, you may enter either a direct `https://...` URL or an environment variable reference such as `env:SLACK_OPS_WEBHOOK_URL`. The `HEADLESS`/`FULL` instance resolves the variable from its process environment at delivery time, so copied database snapshots do not expose the secret URL.
 
-> **Security Note:** All notification tables (`notification_targets`, `notification_rules`, `notification_state`, `notification_delivery_log`) are blocked in `ForensicSqlExecutor` and never exposed via `/mcp`.
+> **Security Note:** All notification tables (`notification_targets`, `notification_rules`, `notification_state`, `notification_delivery_log`) are blocked in `ForensicSqlExecutor` and never exposed via `/mcp`. Outbound webhook delivery enforces SSRF protection by default (`collector.notification.allow-private-targets: false`), requiring `https://` and blocking loopback, RFC 1918 private networks, IPv6 ULA, and link-local/cloud-metadata addresses both when saving targets and at delivery time. Non-2xx webhook response bodies are logged server-side only and are not reflected into the UI or `notification_delivery_log`. For local development setups where a Collector forwards alerts to a local service (e.g., `http://localhost:9000/webhook`), set `collector.notification.allow-private-targets: true` (or `COLLECTOR_NOTIFICATION_ALLOW_PRIVATE_TARGETS=true`).
 
 ### 3. Shared-Database `OPERATOR` + `HEADLESS` Workflow
 1. Operators open `/notifications` on their workstation running in **`OPERATOR`** mode against the shared database (PostgreSQL or shared SQLite).

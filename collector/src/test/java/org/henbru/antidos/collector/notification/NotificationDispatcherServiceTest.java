@@ -84,13 +84,95 @@ class NotificationDispatcherServiceTest {
 	}
 
 	@Test
-	void urlValidationAcceptsHttpHttpsAndEnvReferences() {
+	void urlValidationEnforcesSsrfDefaultsAndAllowsDevOptIn() {
+		// Default production policy (allowPrivateTargets = false): HTTPS public + env: only
 		assertTrue(NotificationDispatcherService.isValidWebhookUrl("https://hooks.slack.com/services/T00/B00/XXX"));
-		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://internal-relay.example.com/webhook"));
 		assertTrue(NotificationDispatcherService.isValidWebhookUrl("env:SLACK_WEBHOOK_URL"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://internal-relay.example.com/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://localhost:9000/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://127.0.0.1:9000/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://[::1]:9000/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://10.0.0.5/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://192.168.1.50/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://172.16.0.10/webhook"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://169.254.169.254/latest/meta-data/"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://[fd00:ec2::254]/latest/meta-data/"));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("https://metadata.google.internal/computeMetadata/v1/"));
 		assertFalse(NotificationDispatcherService.isValidWebhookUrl("file:///etc/passwd"));
 		assertFalse(NotificationDispatcherService.isValidWebhookUrl("env:123-invalid"));
 		assertFalse(NotificationDispatcherService.isValidWebhookUrl(""));
+
+		// Opt-in dev policy (allowPrivateTargets = true): permits local/private and plain http://
+		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://localhost:9000/webhook", true));
+		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://127.0.0.1:9000/webhook", true));
+		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://[::1]:9000/webhook", true));
+		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://192.168.1.50:8080/webhook", true));
+		assertTrue(NotificationDispatcherService.isValidWebhookUrl("http://internal-relay.example.com/webhook", true));
+
+		// Cloud metadata / link-local / unspecified remain ALWAYS blocked even with allowPrivateTargets = true
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://169.254.169.254/latest/meta-data/", true));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://[fe80::1]/webhook", true));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://[fd00:ec2::254]/latest/meta-data/", true));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://metadata.google.internal/", true));
+		assertFalse(NotificationDispatcherService.isValidWebhookUrl("http://0.0.0.0:8080/webhook", true));
+	}
+
+	@Test
+	void deliveryBlocksDnsResolvingToPrivateAddressByDefaultAndAllowsWhenOptedIn() throws Exception {
+		NotificationTarget target = repository.createTarget(new NotificationTarget(
+				null, "Local Dev Hook", "https://dev-hook.example.com/notify",
+				Format.SLACK, true, null, "ADMIN", Instant.now(), Instant.now()));
+
+		NotificationDispatcherService.HostResolver loopbackResolver =
+				host -> new java.net.InetAddress[] { java.net.InetAddress.getByAddress(new byte[] { 127, 0, 0, 1 }) };
+
+		// Default (allowPrivateTargets = false): blocked before HTTP call
+		CollectorProperties strictProps = propsWithMode(CollectorMode.FULL);
+		NotificationDispatcherService strictDispatcher = new NotificationDispatcherService(
+				strictProps, repository, heartbeatRepository, objectMapper, mockHttpClient, ZoneOffset.UTC, loopbackResolver);
+
+		NotificationDispatcherService.DispatchResult blocked = strictDispatcher.sendDirectTest(target, "alice");
+		assertFalse(blocked.delivered());
+		assertEquals(0, blocked.statusCode());
+		verify(mockHttpClient, never()).send(any(), any());
+
+		// Opt-in (allowPrivateTargets = true): permitted
+		CollectorProperties devProps = propsWithMode(CollectorMode.FULL);
+		devProps.getNotification().setAllowPrivateTargets(true);
+		NotificationDispatcherService devDispatcher = new NotificationDispatcherService(
+				devProps, repository, heartbeatRepository, objectMapper, mockHttpClient, ZoneOffset.UTC, loopbackResolver);
+
+		NotificationDispatcherService.DispatchResult allowed = devDispatcher.sendDirectTest(target, "alice");
+		assertTrue(allowed.delivered());
+		assertEquals(200, allowed.statusCode());
+		verify(mockHttpClient, times(1)).send(any(), any());
+	}
+
+	@Test
+	void failedWebhookDeliveryDoesNotReflectResponseBodyToUiOrDatabase() throws Exception {
+		when(mockResponse.statusCode()).thenReturn(500);
+		when(mockResponse.body()).thenReturn("INTERNAL_SECRET_RESPONSE_BODY_999");
+
+		NotificationTarget target = repository.createTarget(new NotificationTarget(
+				null, "Public Hook", "https://hooks.example.com/notify",
+				Format.SLACK, true, null, "ADMIN", Instant.now(), Instant.now()));
+
+		NotificationDispatcherService.HostResolver publicResolver =
+				host -> new java.net.InetAddress[] { java.net.InetAddress.getByAddress(new byte[] { (byte) 198, 51, 100, 10 }) };
+
+		NotificationDispatcherService dispatcher = new NotificationDispatcherService(
+				propsWithMode(CollectorMode.FULL), repository, heartbeatRepository, objectMapper, mockHttpClient, ZoneOffset.UTC, publicResolver);
+
+		NotificationDispatcherService.DispatchResult res = dispatcher.sendDirectTest(target, "alice");
+		assertFalse(res.delivered());
+		assertEquals(500, res.statusCode());
+		assertEquals("HTTP 500", res.message());
+		assertFalse(res.message().contains("INTERNAL_SECRET_RESPONSE_BODY_999"));
+
+		List<NotificationDeliveryLog> logs = repository.findRecentDeliveryLogs(5);
+		assertFalse(logs.isEmpty());
+		assertEquals("HTTP 500", logs.get(0).errorMessage());
+		assertFalse(logs.get(0).errorMessage().contains("INTERNAL_SECRET_RESPONSE_BODY_999"));
 	}
 
 	@Test
