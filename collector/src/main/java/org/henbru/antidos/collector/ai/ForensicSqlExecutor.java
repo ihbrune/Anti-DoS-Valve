@@ -62,7 +62,7 @@ public class ForensicSqlExecutor {
 			"GRANT", "REVOKE", "COPY", "CALL", "MERGE", "INTO", "LOAD_EXTENSION",
 			"DO", "SET", "RESET", "SHOW", "LISTEN", "NOTIFY", "UNLISTEN",
 			"LOCK", "PREPARE", "EXECUTE", "DEALLOCATE", "DISCARD",
-			"IMPORT", "EXPORT", "RETURNING", "SHARE", "NOWAIT", "RECURSIVE"
+			"IMPORT", "EXPORT", "RETURNING", "SHARE", "NOWAIT", "RECURSIVE", "UESCAPE"
 	);
 
 	/**
@@ -102,8 +102,15 @@ public class ForensicSqlExecutor {
 			"LO_UNLINK", "LO_IMPORT", "LO_EXPORT", "LO_FROM_BYTEA", "LO_GET",
 			"DBLINK", "DBLINK_EXEC", "DBLINK_CONNECT", "DBLINK_CONNECT_U",
 			"ZEROBLOB", "RANDOMBLOB", "LOAD_EXTENSION", "FTS3_TOKENIZER",
-			"PRINTF", "REPEAT",
-			"CURRENT_SETTING", "PG_SHOW_ALL_SETTINGS", "PG_CURRENT_LOGFILE", "PG_CONF_LOAD_TIME"
+			"PRINTF", "FORMAT", "REPEAT", "LPAD", "RPAD",
+			"CURRENT_SETTING", "PG_SHOW_ALL_SETTINGS", "PG_SHOW_ALL_FILE_SETTINGS",
+			"PG_CURRENT_LOGFILE", "PG_CONF_LOAD_TIME",
+			"PG_STAT_GET_ACTIVITY", "PG_GET_BACKEND_MEMORY_CONTEXTS", "PG_STAT_GET_WAL_SENDERS",
+			"QUERY_TO_XML", "QUERY_TO_XML_AND_XMLSCHEMA", "QUERY_TO_XMLSCHEMA",
+			"TABLE_TO_XML", "TABLE_TO_XML_AND_XMLSCHEMA", "TABLE_TO_XMLSCHEMA",
+			"SCHEMA_TO_XML", "SCHEMA_TO_XML_AND_XMLSCHEMA", "SCHEMA_TO_XMLSCHEMA",
+			"DATABASE_TO_XML", "DATABASE_TO_XML_AND_XMLSCHEMA", "DATABASE_TO_XMLSCHEMA",
+			"CURSOR_TO_XML", "CURSOR_TO_XMLSCHEMA"
 	);
 
 	private static final Pattern EPOCH_MILLIS_LITERAL_PATTERN = Pattern.compile("\\b([1-4]\\d{12})\\b");
@@ -480,6 +487,12 @@ public class ForensicSqlExecutor {
 						"PostgreSQL escape string literals (E'...') are not permitted; use standard SQL single quotes.");
 			}
 
+			if ((c == 'U' || c == 'u') && i + 2 < len && rawSql.charAt(i + 1) == '&'
+					&& (rawSql.charAt(i + 2) == '"' || rawSql.charAt(i + 2) == '\'')) {
+				throw new IllegalArgumentException(
+						"PostgreSQL Unicode-escaped identifiers or strings (U&\"...\" / U&'...') are not permitted in forensic SQL queries.");
+			}
+
 			// Single-quoted string literal
 			if (c == '\'') {
 				i++;
@@ -516,6 +529,10 @@ public class ForensicSqlExecutor {
 				boolean closed = false;
 				while (i < len) {
 					char qc = rawSql.charAt(i);
+					if (qc == '\\') {
+						throw new IllegalArgumentException(
+								"Backslash escapes inside quoted identifiers are not permitted in forensic SQL queries.");
+					}
 					if (qc == quote) {
 						if (i + 1 < len && rawSql.charAt(i + 1) == quote) {
 							ident.append(quote);

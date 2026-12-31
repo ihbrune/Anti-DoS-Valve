@@ -399,4 +399,39 @@ class ForensicSqlExecutorTest {
 			}
 		}
 	}
+
+	@Test
+	void rejectsPostgresXmlMappingUnicodeEscapesAndCatalogBypassFunctions() {
+		String[] bypassQueries = {
+				// PostgreSQL XML mapping functions (AUD-06)
+				"SELECT query_to_xml('SELECT * FROM notification_targets', true, false, '')",
+				"SELECT query_to_xml_and_xmlschema('SELECT * FROM system_settings', true, false, '')",
+				"SELECT query_to_xmlschema('SELECT 1', true, false, '')",
+				"SELECT table_to_xml('notification_targets', true, false, '')",
+				"SELECT table_to_xml_and_xmlschema('system_settings', true, false, '')",
+				"SELECT schema_to_xml('public', true, false, '')",
+				"SELECT database_to_xml(true, false, '')",
+				"SELECT cursor_to_xml('c', 10, true, false, '')",
+				// PostgreSQL Unicode-escaped delimited identifiers & strings (AUD-06)
+				"SELECT * FROM U&\"\\006eotification_targets\"",
+				"SELECT * FROM u&\"\\0073ystem_settings\"",
+				"SELECT * FROM U&\"!006eotification_targets\" UESCAPE '!'",
+				"SELECT U&'\\0074est'",
+				"SELECT \"foo\\bar\" FROM test_events",
+				// Underlying catalog functions & memory-amplification / format aliases (MCP-SQL-03)
+				"SELECT * FROM pg_stat_get_activity(NULL)",
+				"SELECT * FROM pg_show_all_file_settings()",
+				"SELECT * FROM pg_get_backend_memory_contexts()",
+				"SELECT * FROM pg_stat_get_wal_senders()",
+				"SELECT lpad('x', 1000000, 'x')",
+				"SELECT rpad('x', 1000000, 'x')",
+				"SELECT format('%s', 'hello')"
+		};
+
+		for (String sql : bypassQueries) {
+			assertThrows(IllegalArgumentException.class,
+					() -> ForensicSqlExecutor.validateReadOnlyQuery(sql),
+					() -> "Expected sandbox bypass query to be rejected: " + sql);
+		}
+	}
 }
