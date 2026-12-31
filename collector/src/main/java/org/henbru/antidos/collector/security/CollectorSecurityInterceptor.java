@@ -60,7 +60,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 	@Override
 	public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
 		boolean allowed = authorize(request, response);
-		if (!allowed && isMcpPath(request.getRequestURI())) {
+		if (!allowed && isMcpPath(RequestPathFirewallFilter.canonicalPath(request))) {
 			recordRejectedMcpRequest(request, response);
 		}
 		return allowed;
@@ -102,7 +102,7 @@ public class CollectorSecurityInterceptor implements HandlerInterceptor {
 	private boolean authorize(HttpServletRequest request, HttpServletResponse response) throws Exception {
 		CollectorAuthContext.clear();
 
-		String uri = request.getRequestURI();
+		String uri = RequestPathFirewallFilter.canonicalPath(request);
 		if (isPublicAssetOrAuthPath(uri)) {
 			return true;
 		}

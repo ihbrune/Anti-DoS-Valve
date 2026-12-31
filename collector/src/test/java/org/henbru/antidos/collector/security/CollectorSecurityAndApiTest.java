@@ -698,6 +698,51 @@ class CollectorSecurityAndApiTest {
 		assertNull(jdbcTemplate.queryForObject("SELECT muted_until FROM notification_rules WHERE id = ?", String.class, ruleId));
 	}
 
+	@Test
+	void testRequestPathFirewallBlocksPathConfusionAndNormalizesEncodedRoutes() throws Exception {
+		Cookie adminCookie = loginSessionCookie(ADMIN_TOKEN);
+
+		// Matrix parameters, double slashes, dot segments, encoded delimiters & double-encoding -> 400 Bad Request
+		String[] rejectedPaths = {
+				"/api/v1;x=1/fleet",
+				"/mcp;x=1",
+				"/login;x=.css",
+				"/notifications;jsessionid=ABC123",
+				"//api/v1/fleet",
+				"/css/../api/v1/fleet",
+				"/%2e%2e/api/v1/fleet",
+				"/api%2fv1/fleet",
+				"/api/v1%252ffleet",
+				"/api/v1%5cfleet",
+				"/api/v1%00/fleet"
+		};
+		for (String badPath : rejectedPaths) {
+			mockMvc.perform(get(java.net.URI.create("http://localhost" + badPath)).cookie(adminCookie))
+					.andExpect(status().isBadRequest())
+					.andExpect(header().string("X-Content-Type-Options", "nosniff"))
+					.andExpect(header().string("X-Frame-Options", "DENY"));
+		}
+
+		// Percent-encoded ASCII letters (/%61pi/v1/fleet) are canonically classified as API:
+		// 1) Unauthenticated -> 401 (not 302 /login) + strict API CSP
+		mockMvc.perform(get(java.net.URI.create("http://localhost/%61pi/v1/fleet")))
+				.andExpect(status().isUnauthorized())
+				.andExpect(header().string("Content-Security-Policy", SecurityHeadersFilter.API_CSP));
+
+		// 2) When api-enabled=false -> 403 Forbidden (no bypass via percent encoding)
+		properties.getSecurity().setApiEnabled(false);
+		mockMvc.perform(get(java.net.URI.create("http://localhost/%61pi/v1/fleet"))
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ADMIN_TOKEN))
+				.andExpect(status().isForbidden())
+				.andExpect(header().string("Content-Security-Policy", SecurityHeadersFilter.API_CSP));
+		properties.getSecurity().setApiEnabled(true);
+
+		// 3) Legitimate spaces (%20) in path segments remain allowed
+		assertNull(RequestPathFirewallFilter.validateRawRequestUri("/api/v1/valves/TEST%20VALVE"));
+		assertEquals("/api/v1/valves/TEST VALVE",
+				RequestPathFirewallFilter.decodeAndStripMatrixParams("/api/v1/valves/TEST%20VALVE"));
+	}
+
 	private Cookie loginSessionCookie(String token) throws Exception {
 		MvcResult loginRes = mockMvc.perform(post("/login")
 				.param("token", token))

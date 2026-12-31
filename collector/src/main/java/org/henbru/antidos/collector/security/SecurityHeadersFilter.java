@@ -100,7 +100,7 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
 	}
 
 	private static boolean isApiPath(HttpServletRequest request) {
-		String uri = request.getRequestURI();
+		String uri = RequestPathFirewallFilter.canonicalPath(request);
 		return uri != null && (uri.equals("/mcp") || uri.startsWith("/mcp/")
 				|| uri.equals("/api/v1") || uri.startsWith("/api/v1/"));
 	}
