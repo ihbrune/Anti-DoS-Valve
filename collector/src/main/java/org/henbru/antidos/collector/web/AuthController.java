@@ -107,6 +107,14 @@ public class AuthController {
 	}
 
 	private String clearSessionAndRedirect(HttpServletRequest request, HttpServletResponse response) {
+		jakarta.servlet.http.Cookie[] cookies = request.getCookies();
+		if (cookies != null) {
+			for (jakarta.servlet.http.Cookie c : cookies) {
+				if (CollectorSecurityService.SESSION_COOKIE_NAME.equals(c.getName())) {
+					securityService.revokeSessionCookie(c.getValue());
+				}
+			}
+		}
 		boolean secureCookie = properties.getSecurity().resolveCookieSecure(request.isSecure());
 		ResponseCookie cleared = ResponseCookie.from(CollectorSecurityService.SESSION_COOKIE_NAME, "")
 				.httpOnly(true)

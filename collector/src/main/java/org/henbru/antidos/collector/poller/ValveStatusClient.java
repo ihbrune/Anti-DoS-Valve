@@ -43,7 +43,7 @@ public class ValveStatusClient {
 		this.properties = properties != null ? properties : new CollectorProperties();
 		this.httpClient = HttpClient.newBuilder()
 				.connectTimeout(Duration.ofSeconds(5))
-				.followRedirects(HttpClient.Redirect.NORMAL)
+				.followRedirects(HttpClient.Redirect.NEVER)
 				.build();
 	}
 

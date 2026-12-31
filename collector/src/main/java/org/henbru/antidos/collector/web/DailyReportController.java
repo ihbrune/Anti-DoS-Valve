@@ -72,7 +72,8 @@ public class DailyReportController {
 
 	@GetMapping("/reports/{date}")
 	public String reportByDate(@PathVariable String date) {
-		return "redirect:/reports?date=" + date;
+		String safeDate = validateIsoDateOrNull(date);
+		return safeDate != null ? ("redirect:/reports?date=" + safeDate) : "redirect:/reports";
 	}
 
 	@GetMapping("/reports/{date}/content")
@@ -109,7 +110,8 @@ public class DailyReportController {
 		dailyReportService.saveNote(cleanDate, noteMarkdown);
 		if (!"true".equalsIgnoreCase(hxRequest)) {
 			redirectAttributes.addFlashAttribute("successMessage", "Operator note saved successfully.");
-			return "redirect:/reports?date=" + cleanDate;
+			String safeDate = validateIsoDateOrNull(cleanDate);
+			return safeDate != null ? ("redirect:/reports?date=" + safeDate) : "redirect:/reports";
 		}
 		populateReportModel(model, cleanDate);
 		model.addAttribute("noteActionMessage", "Operator note saved successfully.");
@@ -134,11 +136,23 @@ public class DailyReportController {
 		dailyReportService.deleteNote(cleanDate);
 		if (!"true".equalsIgnoreCase(hxRequest)) {
 			redirectAttributes.addFlashAttribute("successMessage", "Operator note removed.");
-			return "redirect:/reports?date=" + cleanDate;
+			String safeDate = validateIsoDateOrNull(cleanDate);
+			return safeDate != null ? ("redirect:/reports?date=" + safeDate) : "redirect:/reports";
 		}
 		populateReportModel(model, cleanDate);
 		model.addAttribute("noteActionMessage", "Operator note removed.");
 		return "fragments/report-content :: reportContent";
+	}
+
+	private static String validateIsoDateOrNull(String date) {
+		if (date == null || date.isBlank()) {
+			return null;
+		}
+		try {
+			return LocalDate.parse(date.trim()).toString();
+		} catch (Exception e) {
+			return null;
+		}
 	}
 
 	private void populateReportModel(Model model, String date) {

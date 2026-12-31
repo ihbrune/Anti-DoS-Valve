@@ -39,7 +39,9 @@ public class CollectorSecurityService {
 
 	private final CollectorProperties properties;
 	private final byte[] sessionSigningKey;
+	private final SecureRandom secureRandom = new SecureRandom();
 	private final ConcurrentHashMap<String, AuthAttemptState> failureTracker = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<String, Long> revokedSessions = new ConcurrentHashMap<>();
 
 	public CollectorSecurityService(CollectorProperties properties) {
 		this.properties = properties;
@@ -100,10 +102,13 @@ public class CollectorSecurityService {
 		String safeName = (principalName != null && !principalName.isBlank()) ? principalName.trim() : "local";
 		CollectorTokenRole effectiveRole = role != null ? role : CollectorTokenRole.VIEWER;
 		long expiresAtEpochSec = Instant.now().getEpochSecond() + properties.getSecurity().getSessionTtlSeconds();
+		byte[] nonceBytes = new byte[8];
+		secureRandom.nextBytes(nonceBytes);
+		String jti = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes);
 
 		String encodedName = Base64.getUrlEncoder().withoutPadding()
 				.encodeToString(safeName.getBytes(StandardCharsets.UTF_8));
-		String payload = encodedName + ":" + effectiveRole.name() + ":" + expiresAtEpochSec;
+		String payload = encodedName + ":" + effectiveRole.name() + ":" + expiresAtEpochSec + ":" + jti;
 		String encodedPayload = Base64.getUrlEncoder().withoutPadding()
 				.encodeToString(payload.getBytes(StandardCharsets.UTF_8));
 		String signature = signPayload(encodedPayload);
@@ -127,11 +132,14 @@ public class CollectorSecurityService {
 				expectedSig.getBytes(StandardCharsets.UTF_8))) {
 			return Optional.empty();
 		}
+		if (revokedSessions.containsKey(providedSig)) {
+			return Optional.empty();
+		}
 
 		try {
 			String payload = new String(Base64.getUrlDecoder().decode(encodedPayload), StandardCharsets.UTF_8);
-			String[] parts = payload.split(":", 3);
-			if (parts.length != 3) {
+			String[] parts = payload.split(":", 4);
+			if (parts.length < 3) {
 				return Optional.empty();
 			}
 			String name = new String(Base64.getUrlDecoder().decode(parts[0]), StandardCharsets.UTF_8);
@@ -167,6 +175,40 @@ public class CollectorSecurityService {
 			}
 		}
 		return false;
+	}
+
+	public void revokeSessionCookie(String cookieValue) {
+		if (cookieValue == null || cookieValue.isBlank()) {
+			return;
+		}
+		int dotIdx = cookieValue.indexOf('.');
+		if (dotIdx <= 0 || dotIdx >= cookieValue.length() - 1) {
+			return;
+		}
+		String encodedPayload = cookieValue.substring(0, dotIdx);
+		String providedSig = cookieValue.substring(dotIdx + 1);
+		String expectedSig = signPayload(encodedPayload);
+		if (!MessageDigest.isEqual(
+				providedSig.getBytes(StandardCharsets.UTF_8),
+				expectedSig.getBytes(StandardCharsets.UTF_8))) {
+			return;
+		}
+		long nowSec = Instant.now().getEpochSecond();
+		long expiresAt = nowSec + properties.getSecurity().getSessionTtlSeconds();
+		try {
+			String payload = new String(Base64.getUrlDecoder().decode(encodedPayload), StandardCharsets.UTF_8);
+			String[] parts = payload.split(":", 4);
+			if (parts.length >= 3) {
+				expiresAt = Long.parseLong(parts[2]);
+			}
+		} catch (Exception ignored) {
+		}
+		if (revokedSessions.size() > MAX_FAILURE_MAP_SIZE) {
+			revokedSessions.entrySet().removeIf(e -> e.getValue() <= nowSec);
+		}
+		if (expiresAt > nowSec) {
+			revokedSessions.put(providedSig, expiresAt);
+		}
 	}
 
 	public String createCsrfTokenForSession(String sessionCookieValue) {

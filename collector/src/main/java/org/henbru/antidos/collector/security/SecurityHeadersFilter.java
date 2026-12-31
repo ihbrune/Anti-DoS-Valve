@@ -94,6 +94,9 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
 			response.setHeader("Strict-Transport-Security",
 					"max-age=" + cfg.getHstsMaxAgeSeconds() + "; includeSubDomains");
 		}
+		if (!isStaticAssetPath(request) && response.getHeader("Cache-Control") == null) {
+			response.setHeader("Cache-Control", "no-store");
+		}
 
 		CspMode mode = cfg.getCspMode();
 		if (mode == CspMode.OFF) {
@@ -101,6 +104,11 @@ public class SecurityHeadersFilter extends OncePerRequestFilter {
 		}
 		String policy = isApiPath(request) ? API_CSP : DASHBOARD_CSP;
 		response.setHeader(mode == CspMode.ENFORCE ? HEADER_CSP : HEADER_CSP_REPORT_ONLY, policy);
+	}
+
+	private static boolean isStaticAssetPath(HttpServletRequest request) {
+		String uri = RequestPathFirewallFilter.canonicalPath(request);
+		return uri != null && (uri.startsWith("/css/") || uri.startsWith("/js/") || uri.equals("/favicon.ico"));
 	}
 
 	private static boolean isApiPath(HttpServletRequest request) {

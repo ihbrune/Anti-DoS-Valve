@@ -869,6 +869,11 @@ class CollectorSecurityAndApiTest {
 				.andReturn();
 		assertEquals(0, logoutRes.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME).getMaxAge());
 		assertEquals(0, logoutRes.getResponse().getCookie(CollectorSecurityService.CSRF_COOKIE_NAME).getMaxAge());
+
+		// 10. AUD-18: Replaying the logged-out session cookie must be rejected server-side
+		mockMvc.perform(get("/").cookie(adminCookie))
+				.andExpect(status().is3xxRedirection())
+				.andExpect(header().string(HttpHeaders.LOCATION, "/login"));
 	}
 
 	@Test

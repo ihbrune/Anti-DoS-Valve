@@ -2754,13 +2754,9 @@ public class AntiDoSValve extends ValveBase {
 		}
 
 		// 3. Authorized (valid token): Render dashboard (NOT blocked, NOT counted in monitor)
-		String token = request.getParameter("token");
-		if (token == null || token.isEmpty()) {
-			String authHeader = request.getHeader("Authorization");
-			if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
-				token = authHeader.substring(7).trim();
-			}
-		}
+		// Only propagate the token into HTML links if it was explicitly supplied via ?token= query param
+		// (never leak Authorization: Bearer tokens into HTML hrefs or browser history).
+		String htmlQueryToken = request.getParameter("token");
 
 		String format = request.getParameter("format");
 		boolean isJson = "json".equalsIgnoreCase(format) ||
@@ -2833,7 +2829,7 @@ public class AntiDoSValve extends ValveBase {
 				statusRenderer.renderStatusJson(response, filterValve, view, slot, limit, blockedLimit, activeLimit,
 						sinceBlockedOrder, sinceActiveOrder, activeMinCount, incDynBlocks, since);
 			} else {
-				statusRenderer.renderStatusHtml(response, filterValve, view, token, slot, limit, blockedLimit, activeLimit);
+				statusRenderer.renderStatusHtml(response, filterValve, view, htmlQueryToken, slot, limit, blockedLimit, activeLimit);
 			}
 		} finally {
 			if (acquired) {
@@ -2895,6 +2891,11 @@ public class AntiDoSValve extends ValveBase {
 	void handleMitigationRequest(Request request, Response response, String ip, Pattern fallbackAllowedIPs) throws IOException {
 		if (!isDynamicMitigationEnabled()) {
 			response.sendError(HttpServletResponse.SC_NOT_FOUND);
+			return;
+		}
+		if (!"POST".equalsIgnoreCase(request.getMethod())) {
+			response.setHeader("Allow", "POST");
+			response.sendError(HttpServletResponse.SC_METHOD_NOT_ALLOWED);
 			return;
 		}
 
