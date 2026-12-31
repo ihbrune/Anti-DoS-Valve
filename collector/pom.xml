@@ -166,6 +166,10 @@
 		<resources>
 			<resource>
 				<directory>src/main/resources</directory>
+				<excludes>
+					<exclude>collector-config.yaml</exclude>
+					<exclude>collector-config.yml</exclude>
+				</excludes>
 			</resource>
 			<resource>
 				<directory>${project.basedir}</directory>

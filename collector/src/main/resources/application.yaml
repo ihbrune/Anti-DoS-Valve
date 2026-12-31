@@ -12,7 +12,6 @@ spring:
       enabled: true
   config:
     import:
-      - "optional:classpath:collector-config.yaml"
       - "optional:file:collector-config.yaml"
       - "optional:file:../collector-config.yaml"
       - "optional:file:config/collector-config.yaml"
