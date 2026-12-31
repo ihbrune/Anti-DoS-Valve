@@ -125,6 +125,10 @@ class CollectorSecurityAndApiTest {
 		jdbcTemplate.update("DELETE FROM network_annotations");
 		jdbcTemplate.update("DELETE FROM daily_report_notes");
 		jdbcTemplate.update("DELETE FROM daily_reports");
+		jdbcTemplate.update("DELETE FROM notification_delivery_log");
+		jdbcTemplate.update("DELETE FROM notification_state");
+		jdbcTemplate.update("DELETE FROM notification_rules");
+		jdbcTemplate.update("DELETE FROM notification_targets");
 	}
 
 	@AfterEach
@@ -595,5 +599,112 @@ class CollectorSecurityAndApiTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + AI_TOKEN))
 				.andExpect(status().isForbidden())
 				.andExpect(jsonPath("$.status").value("AI_DELETE_FORBIDDEN"));
+	}
+
+	@Test
+	void testViewerAndAiAgentCannotMutateNotificationsInFullMode() throws Exception {
+		Cookie adminCookie = loginSessionCookie(ADMIN_TOKEN);
+		Cookie operatorCookie = loginSessionCookie(OPERATOR_TOKEN);
+		Cookie viewerCookie = loginSessionCookie(VIEWER_TOKEN);
+		Cookie aiCookie = loginSessionCookie(AI_TOKEN);
+
+		// ADMIN can create a target and rule
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(adminCookie)
+				.param("name", "Ops Webhook")
+				.param("webhookUrl", "https://hooks.example.com/services/test")
+				.param("format", "SLACK")
+				.param("enabled", "true"))
+				.andExpect(status().is3xxRedirection());
+
+		Long targetId = jdbcTemplate.queryForObject("SELECT id FROM notification_targets WHERE name = 'Ops Webhook'", Long.class);
+		assertNotNull(targetId);
+
+		// OPERATOR can also create a rule
+		mockMvc.perform(post("/notifications/rules")
+				.cookie(operatorCookie)
+				.param("targetId", String.valueOf(targetId))
+				.param("name", "Surge Alert")
+				.param("enabled", "true")
+				.param("eventTypes", "TRAFFIC_SURGE"))
+				.andExpect(status().is3xxRedirection());
+
+		Long ruleId = jdbcTemplate.queryForObject("SELECT id FROM notification_rules WHERE name = 'Surge Alert'", Long.class);
+		assertNotNull(ruleId);
+
+		// VIEWER sees read-only page (canEdit=false, editTargetId ignored)
+		mockMvc.perform(get("/notifications")
+				.cookie(viewerCookie)
+				.param("editTargetId", String.valueOf(targetId))
+				.param("editRuleId", String.valueOf(ruleId)))
+				.andExpect(status().isOk())
+				.andExpect(model().attribute("canEdit", false))
+				.andExpect(model().attributeDoesNotExist("editingTarget"))
+				.andExpect(model().attributeDoesNotExist("editingRule"));
+
+		// VIEWER is forbidden (403) from every notification mutation endpoint
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(viewerCookie)
+				.param("name", "Rogue Target")
+				.param("webhookUrl", "https://attacker.example.com/hook")
+				.param("format", "JSON")
+				.param("enabled", "true"))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/targets/" + targetId + "/test")
+				.cookie(viewerCookie))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/targets/" + targetId + "/delete")
+				.cookie(viewerCookie))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/rules")
+				.cookie(viewerCookie)
+				.param("targetId", String.valueOf(targetId))
+				.param("name", "Rogue Rule")
+				.param("eventTypes", "TRAFFIC_SURGE"))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/rules/" + ruleId + "/toggle")
+				.cookie(viewerCookie)
+				.param("enabled", "false"))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/rules/" + ruleId + "/mute")
+				.cookie(viewerCookie)
+				.param("minutes", "60"))
+				.andExpect(status().isForbidden());
+
+		mockMvc.perform(post("/notifications/rules/" + ruleId + "/delete")
+				.cookie(viewerCookie))
+				.andExpect(status().isForbidden());
+
+		// AI_AGENT is also forbidden on Web-UI notification mutations and sees canEdit=false
+		mockMvc.perform(get("/notifications").cookie(aiCookie))
+				.andExpect(status().isOk())
+				.andExpect(model().attribute("canEdit", false));
+
+		mockMvc.perform(post("/notifications/targets")
+				.cookie(aiCookie)
+				.param("name", "AI Target")
+				.param("webhookUrl", "https://hooks.example.com/ai"))
+				.andExpect(status().isForbidden());
+
+		// Verify DB state was not altered by VIEWER or AI_AGENT
+		assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM notification_targets", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM notification_rules", Integer.class));
+		assertEquals(1, jdbcTemplate.queryForObject("SELECT enabled FROM notification_rules WHERE id = ?", Integer.class, ruleId));
+		assertNull(jdbcTemplate.queryForObject("SELECT muted_until FROM notification_rules WHERE id = ?", String.class, ruleId));
+	}
+
+	private Cookie loginSessionCookie(String token) throws Exception {
+		MvcResult loginRes = mockMvc.perform(post("/login")
+				.param("token", token))
+				.andExpect(status().is3xxRedirection())
+				.andReturn();
+		Cookie cookie = loginRes.getResponse().getCookie(CollectorSecurityService.SESSION_COOKIE_NAME);
+		assertNotNull(cookie, "Login should issue session cookie");
+		return cookie;
 	}
 }

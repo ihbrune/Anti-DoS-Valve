@@ -26,12 +26,14 @@ import org.henbru.antidos.collector.security.CollectorAuthContext;
 import org.henbru.antidos.collector.storage.HeartbeatRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 /**
@@ -89,10 +91,11 @@ public class NotificationController {
 			targetEnabled.put(t.id(), t.enabled());
 		}
 
-		NotificationTarget editingTarget = (editTargetId != null && editTargetId > 0)
+		boolean canEdit = canEditNotifications();
+		NotificationTarget editingTarget = (canEdit && editTargetId != null && editTargetId > 0)
 				? targets.stream().filter(t -> t.id().equals(editTargetId)).findFirst().orElse(null)
 				: null;
-		NotificationRule editingRule = (editRuleId != null && editRuleId > 0)
+		NotificationRule editingRule = (canEdit && editRuleId != null && editRuleId > 0)
 				? rules.stream().filter(r -> r.id().equals(editRuleId)).findFirst().orElse(null)
 				: null;
 
@@ -124,7 +127,7 @@ public class NotificationController {
 				NotificationEventType.HEARTBEAT
 		));
 		model.addAttribute("knownServers", knownServers);
-		model.addAttribute("canEdit", properties.getMode().canModifyOperationalData());
+		model.addAttribute("canEdit", canEdit);
 		model.addAttribute("deliveryAllowed", dispatcher.isDeliveryAllowed());
 		model.addAttribute("proxyActive", dispatcher.isProxyActive());
 		model.addAttribute("proxyConfig", properties.getEffectiveProxy());
@@ -202,10 +205,7 @@ public class NotificationController {
 			@RequestParam(defaultValue = "false") boolean enabled,
 			@RequestParam(required = false) String description,
 			RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Webhook configuration is read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Webhook configuration is read-only");
 		String trimmedName = name != null ? name.trim() : "";
 		String trimmedUrl = webhookUrl != null ? webhookUrl.trim() : "";
 		if (trimmedName.isEmpty()) {
@@ -246,10 +246,7 @@ public class NotificationController {
 
 	@PostMapping("/notifications/targets/{id}/delete")
 	public String deleteTarget(@PathVariable long id, RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Webhook configuration is read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Webhook configuration is read-only");
 		repository.deleteTarget(id);
 		redirect.addFlashAttribute("successMsg", "Deleted webhook target and its associated rules.");
 		return "redirect:/notifications";
@@ -257,10 +254,7 @@ public class NotificationController {
 
 	@PostMapping("/notifications/targets/{id}/test")
 	public String testTarget(@PathVariable long id, RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Test notifications are disabled in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Test notifications are disabled");
 		NotificationTarget target = repository.findTargetById(id).orElse(null);
 		if (target == null) {
 			redirect.addFlashAttribute("errorMsg", "Webhook target not found.");
@@ -301,10 +295,7 @@ public class NotificationController {
 			@RequestParam(required = false) String quietHoursStart,
 			@RequestParam(required = false) String quietHoursEnd,
 			RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Notification rules are read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Notification rules are read-only");
 		String trimmedName = name != null ? name.trim() : "";
 		if (trimmedName.isEmpty()) {
 			redirect.addFlashAttribute("errorMsg", "Rule name is required.");
@@ -364,10 +355,7 @@ public class NotificationController {
 
 	@PostMapping("/notifications/rules/{id}/toggle")
 	public String toggleRule(@PathVariable long id, @RequestParam boolean enabled, RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Notification rules are read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Notification rules are read-only");
 		repository.setRuleEnabled(id, enabled);
 		redirect.addFlashAttribute("successMsg", enabled ? "Rule enabled." : "Rule paused.");
 		return "redirect:/notifications";
@@ -375,10 +363,7 @@ public class NotificationController {
 
 	@PostMapping("/notifications/rules/{id}/mute")
 	public String muteRule(@PathVariable long id, @RequestParam int minutes, RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Notification rules are read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Notification rules are read-only");
 		Instant until = minutes > 0 ? Instant.now().plus(Duration.ofMinutes(minutes)) : null;
 		repository.setRuleMutedUntil(id, until);
 		redirect.addFlashAttribute("successMsg", minutes > 0 ? ("Rule muted for " + minutes + " minute(s).") : "Rule unmuted.");
@@ -387,13 +372,23 @@ public class NotificationController {
 
 	@PostMapping("/notifications/rules/{id}/delete")
 	public String deleteRule(@PathVariable long id, RedirectAttributes redirect) {
-		if (!properties.getMode().canModifyOperationalData()) {
-			redirect.addFlashAttribute("errorMsg", "Notification rules are read-only in " + properties.getEffectiveMode() + " mode.");
-			return "redirect:/notifications";
-		}
+		requireEditPermission("Notification rules are read-only");
 		repository.deleteRule(id);
 		redirect.addFlashAttribute("successMsg", "Deleted notification rule.");
 		return "redirect:/notifications";
+	}
+
+	private boolean canEditNotifications() {
+		return properties.canModifyOperationalData() && !CollectorAuthContext.isAiAgent();
+	}
+
+	private void requireEditPermission(String actionPrefix) {
+		if (!canEditNotifications()) {
+			String reason = CollectorAuthContext.isAiAgent()
+					? actionPrefix + " for AI_AGENT callers."
+					: actionPrefix + " in " + properties.getEffectiveMode() + " mode.";
+			throw new ResponseStatusException(HttpStatus.FORBIDDEN, reason);
+		}
 	}
 
 	private String currentActor() {
