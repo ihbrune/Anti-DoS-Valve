@@ -4289,5 +4289,74 @@ class AntiDoSValveTest {
 			valve.stop();
 		}
 	}
+
+	@Test
+	void testNormalizeRequestPathAndBypassPrevention() throws Exception {
+		// 1. Zero-allocation fast path: clean URIs return exact same String reference
+		String clean = "/catalog/course/details/2026";
+		assertSame(clean, AntiDoSValve.normalizeRequestPath(clean));
+		String cleanStatic = "/assets/app.min.css";
+		assertSame(cleanStatic, AntiDoSValve.normalizeRequestPath(cleanStatic));
+		assertNull(AntiDoSValve.normalizeRequestPath(null));
+		assertEquals("", AntiDoSValve.normalizeRequestPath(""));
+
+		// 2. Matrix params (;jsessionid, ;x=.css), percent encoding, double slashes, dot segments
+		assertEquals("/app/login", AntiDoSValve.normalizeRequestPath("/app/login;jsessionid=SECRET123456"));
+		assertEquals("/app/catalog/details", AntiDoSValve.normalizeRequestPath("/app;v=1/catalog;k=2/details;jsessionid=XYZ"));
+		assertEquals("/protected/api", AntiDoSValve.normalizeRequestPath("/protected/api;x=.css"));
+		assertEquals("/protected/api", AntiDoSValve.normalizeRequestPath("/protected/api%3bx=.css"));
+		assertEquals("/valvetest/secret", AntiDoSValve.normalizeRequestPath("/%76alvetest/secret"));
+		assertEquals("/valvetest/secret", AntiDoSValve.normalizeRequestPath("//valvetest//./ex/../secret"));
+		assertEquals("/valvetest/secret", AntiDoSValve.normalizeRequestPath("/valvetest\\secret"));
+
+		// 3. End-to-end Valve protection: bypasses are counted & blocked, ;jsessionid does not leak into samples
+		AntiDoSValve valve = new AntiDoSValve();
+		valve.setContainer(new StandardEngine());
+		valve.setMonitorName("PATH_NORM_TEST");
+		valve.setRelevantPaths("/valvetest/.*");
+		valve.setNonRelevantPaths(".*\\.(css|js)$|/valvetest/ex");
+		valve.setAllowedRequestsPerSlot(1);
+		valve.setSlotLength(60);
+		valve.setNumberOfSlots(2);
+		valve.setMaxIPCacheSize(100);
+		valve.setShareOfRetainedFormerRequests(0);
+		valve.start();
+		try {
+			// Legitimate static asset is still excluded
+			assertTrue(valve.isRequestAllowed("198.51.100.10", "/assets/site.css"));
+			assertTrue(valve.isRequestAllowed("198.51.100.10", "/assets/site.css"));
+
+			// Matrix-param '.css' trick does NOT bypass rate limiting
+			assertTrue(valve.isRequestAllowed("198.51.100.11", "/valvetest/secret;x=.css"));
+			assertFalse(valve.isRequestAllowed("198.51.100.11", "/valvetest/secret;x=.css"));
+
+			// Percent-encoded relevant path does NOT bypass rate limiting
+			assertTrue(valve.isRequestAllowed("198.51.100.12", "/%76alvetest/secret"));
+			assertFalse(valve.isRequestAllowed("198.51.100.12", "/%76alvetest/secret"));
+
+			// Dot-segment traversal from excluded /valvetest/ex/.. does NOT bypass
+			assertTrue(valve.isRequestAllowed("198.51.100.13", "/valvetest/ex/../secret"));
+			assertFalse(valve.isRequestAllowed("198.51.100.13", "/valvetest/ex/../secret"));
+
+			// ;jsessionid is matched cleanly against anchored relevantPaths AND stripped from blocked sample URI
+			TestRequest req1 = new TestRequest("/valvetest/order;jsessionid=TOPSECRET999", "198.51.100.14");
+			TestResponse resp1 = new TestResponse();
+			valve.invoke(req1, resp1);
+			assertEquals(-1, resp1.getErrorCode());
+
+			TestRequest req2 = new TestRequest("/valvetest/order;jsessionid=TOPSECRET999", "198.51.100.14");
+			TestResponse resp2 = new TestResponse();
+			valve.invoke(req2, resp2);
+			assertEquals(429, resp2.getErrorCode());
+
+			AntiDoSCounter counter = valve.provideMonitor().provideCurrentCounter("198.51.100.14");
+			assertNotNull(counter);
+			assertNotNull(counter.getSample());
+			assertEquals("/valvetest/order", counter.getSample().uri());
+			assertFalse(counter.getSample().uri().contains("TOPSECRET999"));
+		} finally {
+			valve.stop();
+		}
+	}
 }
 

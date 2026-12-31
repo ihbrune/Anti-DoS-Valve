@@ -2321,7 +2321,7 @@ public class AntiDoSValve extends ValveBase {
 	public void invoke(Request request, Response response) throws IOException, ServletException {
 
 		String ip = request.getRemoteAddr();
-		String path = request.getRequestURI();
+		String path = normalizeRequestPath(request.getRequestURI());
 
 		if (mitigationUri != null && mitigationUri.equals(path)) {
 			handleMitigationRequest(request, response, ip);
@@ -2407,7 +2407,7 @@ public class AntiDoSValve extends ValveBase {
 			request.setAttribute(AUTHENTICATED_ATTRIBUTE_NAME, Boolean.valueOf(isAuthenticated));
 		}
 
-		boolean allowed = isRequestAllowed(ip, path, isReturningVisitor, isAuthenticated, uaMismatch, userAgent);
+		boolean allowed = isRequestAllowedNormalized(ip, path, isReturningVisitor, isAuthenticated, uaMismatch, userAgent);
 		if (!allowed) {
 			recordBlockedSampleIfAbsent(ip, request, path, isAuthenticated, isReturningVisitor, userAgent);
 		} else if (activeSampleThreshold > 0 && isExtendedMetricsActive()) {
@@ -3802,6 +3802,11 @@ public class AntiDoSValve extends ValveBase {
 
 	public boolean isRequestAllowed(String ip, String requestURI, boolean returningVisitor, boolean authenticated,
 			boolean uaMismatch, String userAgent) {
+		return isRequestAllowedNormalized(ip, normalizeRequestPath(requestURI), returningVisitor, authenticated, uaMismatch, userAgent);
+	}
+
+	private boolean isRequestAllowedNormalized(String ip, String normalizedURI, boolean returningVisitor, boolean authenticated,
+			boolean uaMismatch, String userAgent) {
 		if (isIPAddressInAlwaysForbidden(ip)) {
 			alwaysForbiddenBlockedRequests.increment();
 			if (log.isDebugEnabled())
@@ -3869,9 +3874,9 @@ public class AntiDoSValve extends ValveBase {
 			}
 		}
 
-		if (isRequestURIInNonRelevantPaths(requestURI)) {
+		if (isNormalizedURIInNonRelevantPaths(normalizedURI)) {
 			if (log.isDebugEnabled())
-				log.debug(name4logging + " Is in nonRelevantPaths: " + requestURI);
+				log.debug(name4logging + " Is in nonRelevantPaths: " + normalizedURI);
 
 			return true;
 		}
@@ -3890,7 +3895,7 @@ public class AntiDoSValve extends ValveBase {
 			return true;
 		}
 
-		if (isRequestURIInRelevantPaths(requestURI)) {
+		if (isNormalizedURIInRelevantPaths(normalizedURI)) {
 			return !isIPAddressBlocked(ip, returningVisitor, authenticated, uaMismatch, userAgent);
 		}
 
@@ -3902,7 +3907,7 @@ public class AntiDoSValve extends ValveBase {
 		}
 
 		if (log.isDebugEnabled())
-			log.debug(name4logging + " Not in relevantPaths: " + requestURI);
+			log.debug(name4logging + " Not in relevantPaths: " + normalizedURI);
 
 		return true;
 	}
@@ -4455,17 +4460,181 @@ public class AntiDoSValve extends ValveBase {
 	}
 
 	/**
+	 * Normalizes a raw HTTP request URI for consistent path matching ({@code relevantPaths},
+	 * {@code nonRelevantPaths}, {@code authLoginPaths}, {@code statusUri}, {@code mitigationUri})
+	 * without mutating the underlying Tomcat {@link Request}.
+	 * <p>
+	 * Uses a zero-allocation fast path for clean URIs (no {@code ;}, {@code %}, {@code \},
+	 * {@code //}, or {@code /.} sequences). For non-canonical URIs, strips matrix/path parameters
+	 * (such as {@code ;jsessionid=...} or {@code ;x=.css}), percent-decodes UTF-8 escapes,
+	 * normalizes backslashes and repeated slashes, and resolves {@code .} / {@code ..} segments.
+	 *
+	 * @param rawPath Raw request URI (e.g. from {@link HttpServletRequest#getRequestURI()})
+	 * @return Canonical normalized path, or {@code null} if {@code rawPath} is {@code null}
+	 */
+	public static String normalizeRequestPath(String rawPath) {
+		if (rawPath == null || rawPath.isEmpty()) {
+			return rawPath;
+		}
+		int len = rawPath.length();
+		boolean hasSemicolon = false;
+		boolean hasPercent = false;
+		boolean hasBackslash = false;
+		boolean hasSlashDotOrDouble = false;
+		for (int i = 0; i < len; i++) {
+			char c = rawPath.charAt(i);
+			if (c == ';') {
+				hasSemicolon = true;
+			} else if (c == '%') {
+				hasPercent = true;
+			} else if (c == '\\') {
+				hasBackslash = true;
+			} else if (c == '/' && i + 1 < len) {
+				char next = rawPath.charAt(i + 1);
+				if (next == '/' || next == '.') {
+					hasSlashDotOrDouble = true;
+				}
+			}
+		}
+		if (!hasSemicolon && !hasPercent && !hasBackslash && !hasSlashDotOrDouble) {
+			return rawPath;
+		}
+
+		// Fast slow-path for common ';jsessionid=...' URLs without encoding, backslashes, or dot-segments
+		if (hasSemicolon && !hasPercent && !hasBackslash && !hasSlashDotOrDouble) {
+			return stripMatrixParamsAndBackslashes(rawPath);
+		}
+
+		// 1. Strip matrix parameters segment-by-segment and normalize backslashes to '/'
+		String step1 = (hasSemicolon || hasBackslash) ? stripMatrixParamsAndBackslashes(rawPath) : rawPath;
+
+		// 2. Percent-decode UTF-8 sequences (if any) and re-strip any decoded ';...' params
+		String step2 = hasPercent ? stripMatrixParamsAndBackslashes(percentDecodeUtf8(step1)) : step1;
+
+		// 3. Collapse repeated slashes and resolve '.' / '..' segments
+		return normalizeDotSegments(step2);
+	}
+
+	private static String stripMatrixParamsAndBackslashes(String path) {
+		int len = path.length();
+		StringBuilder sb = new StringBuilder(len);
+		boolean inParam = false;
+		for (int i = 0; i < len; i++) {
+			char c = path.charAt(i);
+			if (c == '\\') {
+				c = '/';
+			}
+			if (c == ';') {
+				inParam = true;
+			} else if (c == '/') {
+				inParam = false;
+				sb.append('/');
+			} else if (!inParam) {
+				sb.append(c);
+			}
+		}
+		return sb.toString();
+	}
+
+	private static String percentDecodeUtf8(String path) {
+		int len = path.length();
+		java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(len);
+		for (int i = 0; i < len; i++) {
+			char c = path.charAt(i);
+			if (c == '%' && i + 2 < len) {
+				int hi = hexDigitValue(path.charAt(i + 1));
+				int lo = hexDigitValue(path.charAt(i + 2));
+				if (hi >= 0 && lo >= 0) {
+					out.write((hi << 4) | lo);
+					i += 2;
+					continue;
+				}
+			}
+			if (c < 0x80) {
+				out.write(c);
+			} else {
+				byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+				out.write(utf8, 0, utf8.length);
+			}
+		}
+		return out.toString(StandardCharsets.UTF_8);
+	}
+
+	private static int hexDigitValue(char c) {
+		if (c >= '0' && c <= '9') return c - '0';
+		if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+		if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+		return -1;
+	}
+
+	private static String normalizeDotSegments(String path) {
+		if (path.isEmpty()) {
+			return path;
+		}
+		boolean leadingSlash = path.charAt(0) == '/';
+		boolean trailingSlash = path.length() > 1 && path.charAt(path.length() - 1) == '/';
+		java.util.ArrayDeque<String> segments = new java.util.ArrayDeque<>();
+		int len = path.length();
+		int i = 0;
+		while (i < len) {
+			while (i < len && path.charAt(i) == '/') {
+				i++;
+			}
+			if (i >= len) {
+				break;
+			}
+			int start = i;
+			while (i < len && path.charAt(i) != '/') {
+				i++;
+			}
+			int segLen = i - start;
+			if (segLen == 1 && path.charAt(start) == '.') {
+				trailingSlash = true;
+			} else if (segLen == 2 && path.charAt(start) == '.' && path.charAt(start + 1) == '.') {
+				if (!segments.isEmpty()) {
+					segments.removeLast();
+				}
+				trailingSlash = true;
+			} else {
+				segments.addLast(path.substring(start, i));
+				trailingSlash = (i < len && path.charAt(i) == '/');
+			}
+		}
+		if (segments.isEmpty()) {
+			return leadingSlash ? "/" : "";
+		}
+		StringBuilder sb = new StringBuilder(len);
+		for (String seg : segments) {
+			if (leadingSlash || sb.length() > 0) {
+				sb.append('/');
+			}
+			sb.append(seg);
+		}
+		if (trailingSlash) {
+			sb.append('/');
+		}
+		return sb.toString();
+	}
+
+	/**
 	 * This method checks if a URL is matched by the pattern in
 	 * {@link #getRelevantPathsConfigValue()}. The method is public.
 	 *
 	 * @param requestURI The path. Should be the result of
 	 *                   {@link HttpServletRequest#getRequestURI()}
 	 */
-	public boolean isRequestURIInRelevantPaths(String requestURI) {
-		// Local copy for thread safety
+	private boolean isNormalizedURIInRelevantPaths(String normalizedURI) {
 		Pattern relevant = this.relevantPaths;
+		return relevant != null && normalizedURI != null && relevant.matcher(normalizedURI).matches();
+	}
 
-		return relevant != null && relevant.matcher(requestURI).matches();
+	private boolean isNormalizedURIInNonRelevantPaths(String normalizedURI) {
+		Pattern nonrelevant = this.nonRelevantPaths;
+		return nonrelevant != null && normalizedURI != null && nonrelevant.matcher(normalizedURI).matches();
+	}
+
+	public boolean isRequestURIInRelevantPaths(String requestURI) {
+		return isNormalizedURIInRelevantPaths(normalizeRequestPath(requestURI));
 	}
 
 	/**
@@ -4476,10 +4645,7 @@ public class AntiDoSValve extends ValveBase {
 	 *                   {@link HttpServletRequest#getRequestURI()}
 	 */
 	public boolean isRequestURIInNonRelevantPaths(String requestURI) {
-		// Local copy for thread safety
-		Pattern nonrelevant = this.nonRelevantPaths;
-
-		return nonrelevant != null && nonrelevant.matcher(requestURI).matches();
+		return isNormalizedURIInNonRelevantPaths(normalizeRequestPath(requestURI));
 	}
 
 	/**
