@@ -582,7 +582,9 @@ public class CollectorPollerService {
 					surgeDetails.put("totalRequests", slot.totalRequests());
 					surgeDetails.put("blockedCounters", effectiveBlockedCounters);
 					surgeDetails.put("markedCounters", effectiveMarkedCounters);
-					String msg = "*Server:* `" + endpoint.getName() + "` • *Valve:* `" + valveName + "`\n"
+					String escapedServer = org.henbru.antidos.collector.notification.SlackPayloadFormatter.escapeSlackText(endpoint.getName());
+					String escapedValve = org.henbru.antidos.collector.notification.SlackPayloadFormatter.escapeSlackText(valveName);
+					String msg = "*Server:* `" + escapedServer + "` • *Valve:* `" + escapedValve + "`\n"
 							+ "• *Total requests in slot:* `" + String.format(java.util.Locale.US, "%,d", slot.totalRequests()) + "` (threshold: `"
 							+ String.format(java.util.Locale.US, "%,d", properties.getSurgeMinRequests()) + "`)\n"
 							+ "• *Blocked counters:* `" + effectiveBlockedCounters + "` • *Marked counters:* `" + effectiveMarkedCounters + "`";

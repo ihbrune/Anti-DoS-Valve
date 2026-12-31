@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.EndpointConfig;
+import org.henbru.antidos.collector.config.OutboundHttpClientFactory;
 import org.henbru.antidos.collector.model.ValveDetailsDto;
 import org.henbru.antidos.collector.model.ValveOverviewDto;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -306,7 +307,8 @@ public class ValveStatusClient {
 			}
 
 			HttpRequest request = builder.POST(HttpRequest.BodyPublishers.ofString(body.toString(), StandardCharsets.UTF_8)).build();
-			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			OutboundHttpClientFactory.BoundedHttpResponse response =
+					OutboundHttpClientFactory.sendBoundedString(httpClient, request, 32 * 1024 * 1024);
 
 			if (response.statusCode() == 401 || response.statusCode() == 403) {
 				throw new IOException("HTTP " + response.statusCode() + " Unauthorized: Invalid or missing mitigation token for " + base);
@@ -360,7 +362,8 @@ public class ValveStatusClient {
 			}
 
 			HttpRequest request = builder.GET().build();
-			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			OutboundHttpClientFactory.BoundedHttpResponse response =
+					OutboundHttpClientFactory.sendBoundedString(httpClient, request, 32 * 1024 * 1024);
 
 			String endpointName = endpoint != null ? endpoint.getName() : hostKey;
 			if (response.statusCode() == 401 || response.statusCode() == 403) {

@@ -198,6 +198,16 @@ class NotificationDispatcherServiceTest {
 		assertFalse(text.contains("<!channel>"));
 		assertFalse(text.contains("<!here>"));
 		assertFalse(text.contains("<!everyone>"));
+
+		// AUD-16: Pipe-labeled mentions, user/channel mentions, and phishing links are also neutralized
+		String sanitized = SlackPayloadFormatter.sanitizeSlackMrkdwn(
+				"*Alert* `ok` <!channel|urgent> <!here|ops> <@U12345> <#C99999|sec> <https://evil.example|Acknowledge>");
+		assertTrue(sanitized.contains("*Alert* `ok`"));
+		assertFalse(sanitized.contains("<!channel"));
+		assertFalse(sanitized.contains("<!here"));
+		assertFalse(sanitized.contains("<@U12345>"));
+		assertFalse(sanitized.contains("<#C99999"));
+		assertFalse(sanitized.contains("<https://evil.example"));
 	}
 
 	@Test

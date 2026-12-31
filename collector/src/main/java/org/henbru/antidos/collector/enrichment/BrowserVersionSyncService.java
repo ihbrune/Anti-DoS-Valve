@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.henbru.antidos.collector.config.CollectorProperties;
+import org.henbru.antidos.collector.config.OutboundHttpClientFactory;
 import org.henbru.antidos.collector.model.BrowserFamilyReference;
 import org.henbru.antidos.collector.model.BrowserReferenceOverviewDto;
 import org.henbru.antidos.collector.model.BrowserVersionEntry;
@@ -147,7 +148,8 @@ public class BrowserVersionSyncService {
 					.GET()
 					.build();
 
-			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+			OutboundHttpClientFactory.BoundedHttpResponse response =
+					OutboundHttpClientFactory.sendBoundedString(httpClient, request, 10 * 1024 * 1024);
 			if (response.statusCode() >= 200 && response.statusCode() < 300) {
 				JsonNode root = objectMapper.readTree(response.body());
 				JsonNode versionsNode = root.get("versions");
@@ -256,7 +258,8 @@ public class BrowserVersionSyncService {
 					.GET()
 					.build();
 
-			HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+			OutboundHttpClientFactory.BoundedHttpResponse response =
+					OutboundHttpClientFactory.sendBoundedString(httpClient, request, 10 * 1024 * 1024);
 			if (response.statusCode() >= 200 && response.statusCode() < 300) {
 				JsonNode root = objectMapper.readTree(response.body());
 				String stableStr = root.has("LATEST_FIREFOX_VERSION") ? root.get("LATEST_FIREFOX_VERSION").asString("") : "";

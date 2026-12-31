@@ -1,6 +1,8 @@
 package org.henbru.antidos.collector.config;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.Authenticator;
 import java.net.InetSocketAddress;
 import java.net.PasswordAuthentication;
@@ -9,9 +11,13 @@ import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.OptionalLong;
 import java.util.Set;
 
 import org.henbru.antidos.collector.notification.NotificationModels;
@@ -89,6 +95,47 @@ public final class OutboundHttpClientFactory {
 
 		log.info("Configured outbound HTTP proxy: {}:{} (nonProxyHosts={})", proxyHost, proxyPort, nonProxy);
 		return builder;
+	}
+
+	public record BoundedHttpResponse(int statusCode, String body) {}
+
+	/**
+	 * Executes an HTTP request and reads the UTF-8 response body up to {@code maxBytes},
+	 * rejecting oversized responses immediately (both via {@code Content-Length} and during
+	 * streaming) to prevent JVM heap exhaustion (OOM) from hostile or misbehaving endpoints.
+	 */
+	public static BoundedHttpResponse sendBoundedString(
+			HttpClient client,
+			HttpRequest request,
+			int maxBytes) throws IOException, InterruptedException {
+		HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+		try (InputStream in = response.body()) {
+			OptionalLong contentLength = response.headers().firstValueAsLong("Content-Length");
+			if (contentLength.isPresent() && contentLength.getAsLong() > maxBytes) {
+				throw new IOException("HTTP response Content-Length (" + contentLength.getAsLong()
+						+ " bytes) exceeds maximum allowed size of " + maxBytes + " bytes");
+			}
+			if (in == null) {
+				return new BoundedHttpResponse(response.statusCode(), "");
+			}
+			String body = readBoundedUtf8(in, maxBytes);
+			return new BoundedHttpResponse(response.statusCode(), body);
+		}
+	}
+
+	public static String readBoundedUtf8(InputStream in, int maxBytes) throws IOException {
+		ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(8192, Math.max(256, maxBytes)));
+		byte[] buf = new byte[8192];
+		long total = 0;
+		int read;
+		while ((read = in.read(buf)) != -1) {
+			total += read;
+			if (total > maxBytes) {
+				throw new IOException("HTTP response body exceeded maximum allowed size of " + maxBytes + " bytes");
+			}
+			out.write(buf, 0, read);
+		}
+		return out.toString(StandardCharsets.UTF_8);
 	}
 
 	static boolean matchesNonProxy(String host, Set<String> patterns) {

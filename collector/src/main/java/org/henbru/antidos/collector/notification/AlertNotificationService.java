@@ -34,9 +34,12 @@ public class AlertNotificationService {
 			return;
 		}
 		String safeOrg = (asOrg != null && !asOrg.isBlank()) ? asOrg.trim() : "Unknown Organization";
+		String escapedOrg = SlackPayloadFormatter.escapeSlackText(safeOrg);
+		String escapedReason = SlackPayloadFormatter.escapeSlackText(reason);
+		String escapedBatch = SlackPayloadFormatter.escapeSlackText(batchId);
 		int count = subnets != null ? subnets.size() : 0;
 		String sampleSubnets = (subnets != null && !subnets.isEmpty())
-				? String.join(", ", subnets.stream().limit(8).map(s -> "`" + s + "`").toList())
+				? String.join(", ", subnets.stream().limit(8).map(s -> "`" + SlackPayloadFormatter.escapeSlackText(s) + "`").toList())
 				: "`none`";
 		if (count > 8) {
 			sampleSubnets += " _(+" + (count - 8) + " more)_";
@@ -48,7 +51,7 @@ public class AlertNotificationService {
 				• *Batch ID:* `%s`
 				• *TTL:* %d minutes
 				• *Reason:* %s
-				""".formatted(count, asn, safeOrg, sampleSubnets, batchId, ttlMinutes, reason);
+				""".formatted(count, asn, escapedOrg, sampleSubnets, escapedBatch, ttlMinutes, escapedReason);
 
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("asn", asn);
@@ -74,9 +77,11 @@ public class AlertNotificationService {
 			return;
 		}
 		String safeOrg = (asOrg != null && !asOrg.isBlank()) ? asOrg.trim() : "Unknown Organization";
+		String escapedOrg = SlackPayloadFormatter.escapeSlackText(safeOrg);
+		String escapedReason = SlackPayloadFormatter.escapeSlackText(reason);
 		int count = subnets != null ? subnets.size() : 0;
 		String sampleSubnets = (subnets != null && !subnets.isEmpty())
-				? String.join(", ", subnets.stream().limit(8).map(s -> "`" + s + "`").toList())
+				? String.join(", ", subnets.stream().limit(8).map(s -> "`" + SlackPayloadFormatter.escapeSlackText(s) + "`").toList())
 				: "`none`";
 		if (count > 8) {
 			sampleSubnets += " _(+" + (count - 8) + " more)_";
@@ -87,7 +92,7 @@ public class AlertNotificationService {
 				• *Subnets:* %s
 				• *Reason:* %s
 				• *Note:* No live blocks pushed to Valves (Simulation Mode active).
-				""".formatted(count, asn, safeOrg, sampleSubnets, reason);
+				""".formatted(count, asn, escapedOrg, sampleSubnets, escapedReason);
 
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("asn", asn);
@@ -146,7 +151,7 @@ public class AlertNotificationService {
 				• *Operator:* `%s`
 				• *Reason:* %s
 				• *Status:* All dynamic blocks immediately removed from all Tomcat Valves across the fleet.
-				""".formatted(revokedCount, safeActor, safeReason);
+				""".formatted(revokedCount, SlackPayloadFormatter.escapeSlackText(safeActor), SlackPayloadFormatter.escapeSlackText(safeReason));
 
 		Map<String, Object> details = new LinkedHashMap<>();
 		details.put("revokedCount", revokedCount);

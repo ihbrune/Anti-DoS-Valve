@@ -322,4 +322,35 @@ class CrawlerSyncServiceTest {
 		// feed-failed was in status FAILED and should be attempted
 		verify(feedRepo).recordSyncFailure(eq("feed-failed"), anyString());
 	}
+
+	@Test
+	void cidrGuardrailsRejectOverbroadPrivateAndMalformedFeedEntries() {
+		CrawlerSyncService service = new CrawlerSyncService(
+				new CollectorProperties(),
+				mock(org.henbru.antidos.collector.storage.CrawlerFeedRepository.class),
+				mock(org.henbru.antidos.collector.storage.BotIpRangeRepository.class),
+				JsonMapper.builder().build()
+		);
+
+		// Valid public crawler / relay CIDRs (including large /14 IPv4 and /29 IPv6 blocks)
+		assertTrue(service.isValidCidrOrIp("198.51.100.0/24"));
+		assertTrue(service.isValidCidrOrIp("198.51.100.42"));
+		assertTrue(service.isValidCidrOrIp("172.224.0.0/14"));
+		assertTrue(service.isValidCidrOrIp("2001:db8::/32"));
+		assertTrue(service.isValidCidrOrIp("2001:db8::/29"));
+
+		// Rejected: overbroad poisoning prefixes, private/loopback/link-local ranges, and URLs
+		assertFalse(service.isValidCidrOrIp("0.0.0.0/0"));
+		assertFalse(service.isValidCidrOrIp("::/0"));
+		assertFalse(service.isValidCidrOrIp("198.0.0.0/8"));
+		assertFalse(service.isValidCidrOrIp("198.0.0.0/11"));
+		assertFalse(service.isValidCidrOrIp("2001:db8::/24"));
+		assertFalse(service.isValidCidrOrIp("10.0.0.0/24"));
+		assertFalse(service.isValidCidrOrIp("192.168.1.0/24"));
+		assertFalse(service.isValidCidrOrIp("127.0.0.1/32"));
+		assertFalse(service.isValidCidrOrIp("169.254.169.254/32"));
+		assertFalse(service.isValidCidrOrIp("fc00::/48"));
+		assertFalse(service.isValidCidrOrIp("fe80::/64"));
+		assertFalse(service.isValidCidrOrIp("https://example.com/ip-list.json"));
+	}
 }

@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 import org.henbru.antidos.collector.config.CollectorProperties;
 import org.henbru.antidos.collector.config.CrawlerFeedConfig;
+import org.henbru.antidos.collector.config.OutboundHttpClientFactory;
 import org.henbru.antidos.collector.model.BotIpRange;
 import org.henbru.antidos.collector.model.CrawlerFeed;
 import org.henbru.antidos.collector.model.IntelRange;
@@ -226,7 +227,7 @@ public class CrawlerSyncService {
 		));
 
 		int attempts = this.maxAttempts;
-		HttpResponse<String> response = null;
+		OutboundHttpClientFactory.BoundedHttpResponse response = null;
 		Exception lastException = null;
 
 		for (int attempt = 1; attempt <= attempts; attempt++) {
@@ -238,7 +239,7 @@ public class CrawlerSyncService {
 						.GET()
 						.build();
 
-				response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+				response = OutboundHttpClientFactory.sendBoundedString(httpClient, request, 50 * 1024 * 1024);
 
 				if (response.statusCode() >= 200 && response.statusCode() < 300) {
 					if (attempt > 1) {
@@ -289,6 +290,16 @@ public class CrawlerSyncService {
 		if (cidrs.isEmpty()) {
 			String error = "Feed returned 0 valid CIDR prefixes or IP addresses";
 			log.warn("Crawler feed '{}' returned 0 valid prefixes: {}. Retaining previously cached IP ranges.",
+					config.getName(), error);
+			crawlerFeedRepository.recordSyncFailure(config.getKey(), error);
+			if (intelSourceRepository != null) {
+				intelSourceRepository.recordSyncFailure(config.getKey(), error);
+			}
+			return false;
+		}
+		if (cidrs.size() > MAX_FEED_RANGES) {
+			String error = "Feed exceeded maximum allowed range count (" + cidrs.size() + " > " + MAX_FEED_RANGES + ")";
+			log.warn("Crawler feed '{}' rejected: {}. Retaining previously cached IP ranges.",
 					config.getName(), error);
 			crawlerFeedRepository.recordSyncFailure(config.getKey(), error);
 			if (intelSourceRepository != null) {
@@ -512,19 +523,40 @@ public class CrawlerSyncService {
 		}
 	}
 
+	static final int MIN_FEED_IPV4_PREFIX = 12;
+	static final int MIN_FEED_IPV6_PREFIX = 29;
+	static final int MAX_FEED_RANGES = 500_000;
+
 	boolean isValidCidrOrIp(String s) {
 		if (s == null) {
 			return false;
 		}
 		String clean = s.trim();
-		if (clean.isEmpty()) {
+		if (clean.isEmpty() || clean.length() > 64) {
 			return false;
 		}
-		if (clean.contains("/")) {
-			return clean.contains(".") || clean.contains(":");
+		String canonical = canonicalCidr(clean);
+		IpNetworkInfo net = IpNetworkUtil.parse(canonical);
+		if (net.v4Start() == null && net.v6Start() == null) {
+			return false;
 		}
-		IpNetworkInfo net = IpNetworkUtil.parse(clean);
-		return net.v4Start() != null || net.v6Start() != null;
+		int prefix = net.prefix();
+		if (net.version() == 4) {
+			if (prefix < MIN_FEED_IPV4_PREFIX || prefix > 32) {
+				return false;
+			}
+		} else if (net.version() == 6) {
+			if (prefix < MIN_FEED_IPV6_PREFIX || prefix > 128) {
+				return false;
+			}
+		} else {
+			return false;
+		}
+		// Reject private, loopback, link-local, or unspecified ranges in public crawler feeds
+		if (IpNetworkUtil.getPrivateNetworkDescription(canonical) != null) {
+			return false;
+		}
+		return true;
 	}
 
 	String canonicalCidr(String s) {

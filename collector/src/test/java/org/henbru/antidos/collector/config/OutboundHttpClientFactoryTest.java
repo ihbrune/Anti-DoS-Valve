@@ -61,4 +61,15 @@ class OutboundHttpClientFactoryTest {
 		assertTrue(OutboundHttpClientFactory.matchesNonProxy("api.corp.local", patterns));
 		assertFalse(OutboundHttpClientFactory.matchesNonProxy("hooks.slack.com", patterns));
 	}
+
+	@Test
+	void readBoundedUtf8EnforcesMaximumByteLimit() throws Exception {
+		byte[] okBytes = "hello-world".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		assertEquals("hello-world",
+				OutboundHttpClientFactory.readBoundedUtf8(new java.io.ByteArrayInputStream(okBytes), okBytes.length));
+
+		byte[] oversized = "x".repeat(1025).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+		assertThrows(java.io.IOException.class, () ->
+				OutboundHttpClientFactory.readBoundedUtf8(new java.io.ByteArrayInputStream(oversized), 1024));
+	}
 }

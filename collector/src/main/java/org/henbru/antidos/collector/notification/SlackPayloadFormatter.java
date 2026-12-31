@@ -115,10 +115,13 @@ public final class SlackPayloadFormatter {
 		attachment.put("ts", now.getEpochSecond());
 
 		Map<String, Object> payload = new LinkedHashMap<>();
-		payload.put("text", headline);
+		payload.put("text", escapeSlackText(headline));
 		payload.put("attachments", List.of(attachment));
 		return payload;
 	}
+
+	private static final java.util.regex.Pattern SLACK_SPECIAL_TOKEN_PATTERN =
+			java.util.regex.Pattern.compile("<([!@#][^>]*|https?://[^>]*|mailto:[^>]*)>", java.util.regex.Pattern.CASE_INSENSITIVE);
 
 	/**
 	 * Neutralizes Slack special sequences so untrusted strings (User-Agent, ASN org, error text, etc.)
@@ -136,17 +139,20 @@ public final class SlackPayloadFormatter {
 
 	/**
 	 * Sanitizes Slack mrkdwn messages while preserving deliberate formatting ({@code *bold*}, {@code `code`},
-	 * newlines) and preventing mass-mention sequences.
+	 * newlines) and neutralizing all mass mentions ({@code <!channel>}, {@code <!channel|label>},
+	 * {@code <!here>}, {@code <!everyone>}, {@code <!subteam...>}), user/channel mentions
+	 * ({@code <@U...>}, {@code <#C...>}), and injected links ({@code <https://...|label>}).
 	 */
 	public static String sanitizeSlackMrkdwn(String raw) {
 		if (raw == null || raw.isEmpty()) {
 			return "";
 		}
-		return raw
+		String replaced = raw
 				.replace("<!channel>", "@channel")
 				.replace("<!here>", "@here")
-				.replace("<!everyone>", "@everyone")
-				.replace("<!subteam", "&lt;!subteam");
+				.replace("<!everyone>", "@everyone");
+		return SLACK_SPECIAL_TOKEN_PATTERN.matcher(replaced)
+				.replaceAll(mr -> "&lt;" + java.util.regex.Matcher.quoteReplacement(mr.group(1)) + "&gt;");
 	}
 
 	private static String buildFooter(NotificationEvent event) {
